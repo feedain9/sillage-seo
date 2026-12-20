@@ -1,0 +1,35 @@
+name: Signaler un bug
+description: Décrire un comportement inattendu avec un exemple reproductible.
+labels: ['bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ce rapport est public. Utilisez la démo ou des données fictives.
+        Écartez les exports clients, bases SQLite, identifiants et captures sensibles.
+        Pour une faille de sécurité, suivez les indications de `SECURITY.md`.
+  - type: input
+    id: environnement
+    attributes:
+      label: Quelle version utilisez-vous ?
+      description: Précisez la version de Sillage ou le commit, le système, le processeur et la version de Node.js si vous lancez le projet depuis les sources.
+    validations:
+      required: true
+  - type: textarea
+    id: etapes
+    attributes:
+      label: Comment reproduire le problème ?
+      description: Indiquez les actions ou commandes, la limite du crawl et les options utiles.
+      placeholder: |
+        1. Ouvrir la démonstration.
+        2. Sélectionner le filtre des pages en 404.
+        3. Poser la question « Quelles pages pointent vers des 404 ? ».
+    validations:
+      required: true
+  - type: textarea
+    id: resultat
+    attributes:
+      label: Quel résultat avez-vous obtenu et qu’attendiez-vous ?
+      description: Indiquez les écarts observés et, si nécessaire, un message d’erreur anonymisé.
+    validations:
+      required: true

@@ -1,0 +1,163 @@
+# Architecture de Sillage 0.3
+
+**Le moteur local fait autorité sur les chiffres, les URL et le verdict.** Une question sélectionne un filtre sur un audit ou un contrôle entre deux audits. L’agent facultatif reçoit des compteurs et propose une explication. Il ne choisit ni les lignes du tableau ni le prochain site à explorer.
+
+## Du lancement à la réponse
+
+```mermaid
+flowchart LR
+  UI[Interface React] <-->|window.sillage| IPC[Preload et IPC]
+  IPC <-->|Commandes autorisées| Main[Processus principal Electron]
+  Main <--> Engine[Thread de collecte]
+  Engine --> Crawl[Exploration HTML et XML]
+  Engine <--> Progress[(File SQLite)]
+  Engine --> DB
+  Main <-->|Rendu facultatif| Render[Chromium isolé]
+  CLI[CLI Sillage] --> Crawl
+  Crawl -->|GET| Origin[Origine publique]
+  Crawl -->|Démonstration| Demo[Site en mémoire]
+  Main <-->|Audits et index| DB[(SQLite local)]
+  Main --> Audit[Règles et comptage]
+  CLI --> Audit
+  Audit -->|Filtre et résultats| Main
+  Main --> Diff[Comparaison locale]
+  CLI --> Diff
+  Diff --> Verdict[Règle et verdict]
+  Verdict --> Reports[Rapports JSON et CSV]
+  Main -->|Après confirmation| Agent[CLI Codex ou Claude Code]
+  Agent -->|Texte| Main
+```
+
+Le choix d’Electron et de TypeScript permet de partager les règles entre la fenêtre, les tests et la ligne de commande. Le processus principal coordonne les fichiers, le travail de collecte et les exécutables installés. Un thread dédié à la visite gère les requêtes HTTP et l’extraction. Aucun serveur HTTP local n’est nécessaire. Le compromis est le poids du moteur Chromium livré avec l’application. Un client Tauri réduirait la dépendance à ce moteur, au prix d’un portage de la couche privilégiée ou de la distribution d’un processus Node séparé.
+
+- [`desktop/bridge.ts`](../desktop/bridge.ts) décrit les commandes. [`preload.ts`](../desktop/preload.ts) expose des fonctions ciblées, sans accès direct à `ipcRenderer`. L’abonnement à la progression renvoie une fonction de désinscription.
+- [`desktop/main.ts`](../desktop/main.ts) vérifie la fenêtre, la trame principale et l’URL locale de l’émetteur. Il refuse les navigations, les nouvelles fenêtres et les demandes de permissions. La fenêtre active l’isolation de contexte et le bac à sable, sans intégration Node. La [politique de contenu](../desktop/index.html) limite les ressources de la page. Pour un durcissement ultérieur, étudier un protocole local dédié à la place de `file://` selon les [recommandations Electron](https://www.electronjs.org/docs/latest/tutorial/security).
+- Le processus principal sérialise `scan` et `ask`. Un `AbortController` permet d’arrêter le travail en cours. Les événements de progression indiquent le nombre d’URL traitées et l’URL courante. Suspendre une visite laisse un point de reprise. Annuler une demande au fournisseur interrompt le processus associé.
+- [`src/cli.ts`](../src/cli.ts) donne accès à la démonstration, au crawl, à l’état des fournisseurs et aux commandes `insights`, `compare` et `check`. Une question passée à `demo` ou `crawl` utilise le moteur local. La CLI travaille sur les fichiers fournis ou sur la démonstration, indépendamment de l’historique de la fenêtre.
+
+## Exploration et couverture
+
+[`src/crawler.ts`](../src/crawler.ts) parcourt les URL en largeur. Une `Map` conserve l’ordre de découverte et déduplique les adresses. L’origine est définie par le schéma, l’hôte et le port. Le fragment est retiré, les paramètres de requête restent significatifs. Un changement de HTTP vers HTTPS ou vers un autre sous-domaine sort du périmètre. Commencer directement à l’URL finale permet d’éviter de s’arrêter à une redirection externe.
+
+| Décision | Effet observable |
+|---|---|
+| Explorer uniquement des URL HTTP(S) publiques sans identifiants | Les adresses littérales sont filtrées. Pour chaque connexion, le résolveur de la socket rejette une liste DNS contenant une adresse non publique. Il fournit directement les adresses validées à Node. Les redirections sont examinées avant toute nouvelle requête. Voir les [précautions OWASP contre les requêtes vers des ressources internes](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html). |
+| Lire `/robots.txt` avant la première page | Les codes 404 et 410 permettent de continuer. Cinq redirections de même origine au maximum sont admises. Une règle inaccessible, une réponse inattendue ou un délai demandé supérieur à 30 secondes suspend le parcours. Cette politique est plus restrictive que certaines possibilités de la [RFC 9309, section 2.3.1](https://www.rfc-editor.org/rfc/rfc9309.html#section-2.3.1). |
+| Une requête à la fois avec `SillageBot/0.3` | Départs espacés d’au moins 500 ms, davantage si les règles le demandent. Une requête expire après 12 secondes. Le parcours des pages s’arrête sur 429 ou 503. |
+| Analyser le HTML initial avec `parse5` | Le moteur suit les liens internes de `a` et `area`. Il conserve les codes de réponse et les cibles de redirection. Dans ce mode, il n’exécute aucun script du site. Les liens créés uniquement [au rendu JavaScript](https://developers.google.com/search/docs/crawling-indexing/javascript/javascript-seo-basics) lui échappent. |
+
+[`src/demo.ts`](../src/demo.ts) remplace le transport réseau par un site en mémoire, y compris pour le fichier de règles. La file, l’extraction et les calculs suivent le même chemin que pour un site public. Les tests de démonstration ne valident donc ni le réseau réel ni les fournisseurs d’IA.
+
+## Collecte et reprise
+
+Le [contrôleur](../desktop/runner.ts) lance un [thread Node](../desktop/worker.ts) par visite. Ce thread reçoit les paramètres, écrit sa progression et archive l’audit dans SQLite. Les messages périodiques transportent le nombre de pages et l’adresse courante. L’interface reçoit la capture complète à la fin.
+
+Dans le dossier de données de Sillage, `en-cours.sqlite` contient une seule visite, indépendante de l’historique. Chaque transaction du [point de reprise](../src/checkpoint.ts) associe une fiche à ses nouvelles destinations. Les paramètres et la file sont vérifiés à la reprise. Le crawler relit les règles du site avant de continuer et repart de la première page non validée. Un fichier terminé reste récupérable si le processus s’arrête avant l’archivage. Le moteur réutilise un audit déjà archivé si URL initiale, date et capture JSON sont identiques. La fenêtre retire la progression après confirmation de l’archivage.
+
+Les [sitemaps et index XML](sitemaps.md) complètent la file après les liens de navigation et redirections. Un fichier illisible ou une limite atteinte affecte la couverture. La reprise conserve les URL déjà découvertes. Dans le CLI, `--checkpoint` permet de choisir une base distincte qui demeure sur disque après achèvement. Les deux modes peuvent donc garder des URL sensibles dans les fichiers SQLite. Voir [capacité et reprise](performance.md).
+
+## Rendu JavaScript de bureau
+
+Avec cette option, le thread envoie au [module de rendu](../desktop/render.ts) le HTML déjà téléchargé. Une fenêtre Chromium invisible le reçoit à son adresse d’origine via un [gestionnaire de protocole de session](https://www.electronjs.org/docs/latest/api/protocol). La partition en mémoire est distincte de celle de l’interface. Les données de stockage de cette partition sont effacées après chaque page. La fenêtre active le bac à sable, sans accès à Node ni au pont de l’application. Les ouvertures de fenêtres, téléchargements, navigations supplémentaires et demandes de permissions sont refusés.
+
+La session est placée hors ligne. Les scripts et les lectures de données GET autorisés sur la même origine sont demandés au thread de collecte, avec les mêmes contrôles DNS, règles d’exploration et délais que les documents. Le rendu de bureau impose 12 ressources, 8 Mio cumulés et 24 secondes au maximum. Il observe le DOM après le chargement, en attendant au moins 400 ms et la fin des demandes en cours. Seul le HTML sérialisé retourne à l’extracteur. Le code HTTP et les directives d’en-tête restent ceux de la réponse originale.
+
+Ce mode ne reproduit pas une navigation complète. Les scripts tiers, les interactions, les demandes tardives, les feuilles de style distantes et les sessions authentifiées peuvent modifier le résultat d’un navigateur ordinaire. Une lecture de ressource requise qui échoue peut produire `render`. Une ressource bloquée avant la demande peut laisser un DOM incomplet sans erreur visible. Pour contrôler un site, vérifier quelques pages représentatives avant d’augmenter la limite.
+
+## Modèle de données et sens des chiffres
+
+[`Crawl`](../src/types.ts) contient `seed`, `pages` et `truncated`. Les captures 0.2 ajoutent la date de fin UTC `created`, la limite d’URL `limit`, la version de collecte `rulesVersion` et les motifs de coupure `reasons`. En 0.3, `javascript` précise le mode de rendu et `sitemap` conserve le relevé XML facultatif. Chaque `Page` porte une URL, une profondeur de découverte, un statut HTTP éventuellement nul, un type de contenu, une redirection, une erreur, les métadonnées et les liens internes distincts. Un lien découvert peut viser une URL jamais demandée. Le statut de cette cible reste inconnu.
+
+[`audit()`](../src/audit.ts) reconstruit les groupes et un index inversé des liens. Sur un même audit, deux pages qui pointent vers une même 404 donnent **une cible** dans `notFound` et **deux sources** dans `incoming404`. Le filtre `broken` couvre les erreurs HTTP à partir de 400. Les groupes se recouvrent. Les additionner gonflerait le total.
+
+- Les contrôles de titres, descriptions, H1 et canoniques portent sur les pages HTML en 200 sans erreur. Les doublons de titres reposent sur l’égalité du texte extrait, sans rapprochement sémantique.
+- Une exclusion `robots` laisse le statut nul. Une erreur de transport ou de lecture est distincte d’une réponse HTTP en erreur. La directive générique `noindex` peut venir du HTML ou de `X-Robots-Tag`. Le booléen ne conserve pas sa provenance. [La présence dans l’index Google](https://developers.google.com/search/docs/crawling-indexing/block-indexing) reste inconnue.
+- `truncated` est vrai si le nouveau crawl a enregistré un motif de coupure. Il peut s’agir d’une limite de file ou d’extraction, d’un incident de transport, d’un refus temporaire du serveur ou de règles d’exploration inaccessibles. `linksTruncated` précise qu’une liste de liens a été coupée sur une page donnée. Une exclusion ordinaire par `robots.txt` ne suffit pas à rendre le crawl partiel. Les pages non reliées restent invisibles.
+
+## Maillage, redirections et textes identiques
+
+[`insights()`](../src/insights.ts) reconstruit les liens entrants et sortants. La [carte](../desktop/map.tsx) affiche les voisins directs de la page choisie et permet de parcourir les groupes suivants. Les liens vers la page elle-même sont exclus de ce dessin. Une redirection ne compte pas comme un lien de navigation.
+
+Le calcul des redirections suit les destinations de chaque départ, mémorise les fins déjà parcourues et extrait les cycles uniques. Une chaîne contient au moins deux sauts. Un chemin de plus de 32 sauts est résumé avec sa destination finale et son nombre de sauts. Les réponses manquantes restent inconnues.
+
+Pour chaque document HTML avec du texte, l’extracteur rapproche les espaces et normalise le corps en Unicode NFC. Il écarte les scripts, styles, modèles et blocs `noscript`. Il conserve le nombre de mots et une empreinte SHA-256 du texte. Les groupes réunissent les pages HTML en 200 de même empreinte. Des menus identiques ou des différences de balisage peuvent influencer ce résultat. Les anciens audits sans empreinte restent hors du calcul.
+
+## Historique et migration depuis la 0.1
+
+[`History`](../src/history.ts) ouvre `sillage.sqlite` sous `app.getPath('userData')`. L’ouverture et chaque sauvegarde passent par une transaction `BEGIN IMMEDIATE`. Une erreur provoque un retour en arrière. Un schéma plus récent que `PRAGMA user_version = 2` est refusé.
+
+| Table | Contenu et rôle |
+|---|---|
+| `audits` | Une ligne par audit, avec son identifiant, l’URL de départ, la date, le nombre de pages et le JSON d’origine. La liste ne lit pas le JSON. |
+| `audit_metadata` | Version de collecte, limite, indicateur de coupure et motifs. Pour un ancien audit, la version vaut `0.1` et les limites ou motifs inconnus restent nuls. |
+| `audit_links` | Un couple source-cible par audit et par nature de lien, `navigation` ou `redirect`. La clé primaire élimine les répétitions. Un index secondaire permet une recherche par cible. |
+
+À chaque ouverture, la migration recherche les audits sans métadonnées et reconstitue leurs index un instantané à la fois. Elle préserve les identifiants, les dates et le texte JSON de la 0.1. `get()` renvoie les données d’origine. `read()` les complète avec la version de collecte et la date conservée dans SQLite si elle manque au JSON. La suppression d’un audit entraîne celle des lignes associées par clé étrangère.
+
+L’application recharge encore les instantanés entiers pour les comparer en mémoire. Les index persistants ne remplacent pas le calcul des contrôles. Les mêmes fonctions d’analyse sont appliquées aux deux captures, y compris si elles proviennent de versions différentes. Pour reproduire exactement un diagnostic, conserver les deux captures, la règle et la version de Sillage utilisée.
+
+## Comparaison et non-régression
+
+[`compare()`](../src/compare.ts) exige le même mode de rendu et la même URL de départ, paramètres compris. Un changement d’adresse du sitemap est signalé comme une différence de couverture. Chaque page doit relever de la même origine et n’apparaître qu’une fois par audit. Si les deux dates sont disponibles, le premier audit ne peut pas être plus récent que le second. La fenêtre impose également des identifiants croissants. La paire `-1 → 0` désigne les deux audits fictifs en mémoire.
+
+Les dix contrôles de [`src/contracts.ts`](../src/contracts.ts) utilisent deux unités de comptage.
+
+| Unité | Contrôles | Exemple |
+|---|---|---|
+| Une page par URL | `notFound`, `broken`, `noindex`, `title`, `description`, `h1`, `canonical`, `redirects` | Une destination 404 apparaît une fois dans `notFound`, même si plusieurs pages y renvoient. |
+| Un couple source-cible de navigation interne | `links404` pour les 404, `linksBroken` pour les erreurs 4xx et 5xx | Deux pages pointant vers la même destination en erreur donnent deux liens. Une source pointant vers deux erreurs donne également deux liens. |
+
+Chaque ligne indique l’état, les statuts HTTP disponibles et le motif. `new` désigne une anomalie nouvellement démontrée et `persistent` une anomalie présente dans les deux audits. Pour une ligne `resolved`, le motif différencie le retrait du lien sur une source relue et le rétablissement de la cible. Une redirection ou une autre erreur ne suffit pas à prouver le rétablissement. `unknown` conserve les observations non vérifiables. L’absence d’un lien ne prouve son retrait que si la source a été relue en HTML 200 avec une liste complète. Dans un ancien audit 0.1 tronqué, la complétude de chaque liste reste inconnue.
+
+La comparaison signale une couverture partielle en cas de coupure, d’échec de lecture, d’absence de réponse vérifiée, de changement des exclusions `robots.txt` ou de ligne non vérifiée. Les contrôles de liens et de métadonnées HTML nécessitent aussi une page HTML 200 vérifiée dans chacun des audits. Une date manquante, des limites différentes ou un changement de version de collecte produisent des avertissements sans imposer à eux seuls un verdict incertain.
+
+Une règle JSON de version 1 contient exclusivement `version`, `name`, `check` et `threshold`. Le nom doit être non vide et limité à 120 caractères sans caractères de contrôle. Le seuil est un entier sûr positif ou nul. Le fichier est limité à 64 Kio. [`evaluate()`](../src/compare.ts) applique les décisions suivantes dans cet ordre.
+
+| Condition | Verdict | Code de `check` |
+|---|---|---|
+| Le nombre de lignes `new` dépasse strictement le seuil, même avec une couverture partielle | `fail` | 1 |
+| Le seuil est respecté mais la couverture est partielle ou une ligne reste non vérifiée | `unknown` | 2 |
+| Le seuil est respecté et le résultat est vérifiable | `pass` | 0 |
+| Entrée invalide, audits incompatibles ou échec de traitement | Aucun verdict valide | 3 |
+
+La commande `compare` renvoie 0 si le rapport a été produit et 3 en cas d’erreur. Employer `check` pour une décision en intégration continue. Les deux commandes lisent des captures JSON de 128 Mio maximum chacune. Un rapport de comparaison ou une réponse de chat ne possède pas le format d’une capture.
+
+## Du chat au contrôle
+
+[`insightAnswer()`](../src/insight-chat.ts) reconnaît les demandes concernant le graphe, les chaînes, les contenus dupliqués et le sitemap. Le chat peut ouvrir la vue concernée. Seule la synthèse chiffrée accompagne la question dans une demande d’explication externe.
+
+[`comparisonIntent()`](../src/comparison-chat.ts) combine le filtre local reconnu et les mots d’évolution, par exemple « Quels liens vers des 404 sont nouveaux ? ». Dans la fenêtre, la référence automatique est le dernier audit d’identifiant inférieur ayant exactement la même URL de départ. Il peut être partiel. Sans référence, Sillage le signale avant tout envoi à un agent.
+
+Le chat peut cibler un état précis. [L’écran de comparaison](../desktop/comparison.tsx) permet de changer de référence, de nommer la règle, d’ajuster son seuil et de la sauvegarder. La règle désigne le contrôle et le seuil, indépendamment de la question initiale. La recherche, la page affichée et le filtre d’état modifient seulement l’affichage. Le verdict et l’export s’appliquent à l’ensemble de la comparaison.
+
+## Consentement et limites de confiance
+
+| Action | Ce qui circule et ce qui reste |
+|---|---|
+| Lancer un crawl réel | Le résolveur DNS et le site reçoivent les requêtes nécessaires. La base conserve notamment les URL, leurs paramètres, les liens et les textes extraits. Sillage n’ajoute pas de chiffrement applicatif. |
+| Exporter un audit ou supprimer une entrée | Le JSON brut conserve les URL complètes, y compris les paramètres. Après confirmation, la suppression enlève l’audit et ses index de SQLite. Les exports et les sauvegardes du système restent indépendants. |
+| Exporter une comparaison | [`exportComparison()`](../src/exports.ts) masque par défaut les paramètres et fragments après calcul. Deux URL distinctes peuvent alors sembler identiques. Le domaine, les chemins et le nom de règle peuvent toujours contenir des informations sensibles. Désactiver le masquage dans la fenêtre ou passer `--include-query` conserve les URL intégrales. |
+| Poser une question locale | Des expressions régulières sélectionnent une intention et un filtre. Le mode local distingue spécifiquement les 404, sans interpréter arbitrairement chaque code HTTP ou combiner plusieurs critères. Il ne sollicite aucun modèle. |
+| Détecter un agent | [`providers()`](../src/providers.ts) appelle les commandes de version et d’état de connexion. Il ne renvoie à la fenêtre que l’identifiant du fournisseur, sa version et deux indicateurs. Cet état ne garantit ni quota ni compatibilité de toutes les options. |
+| Demander une explication externe | Pour chaque envoi, une boîte native affiche le fournisseur et le texte de `promptFor()`, `insightPrompt()` ou `comparisonPrompt()`. Annuler est le choix par défaut. Le texte comporte les consignes, les compteurs, le drapeau de couverture et la question saisie. Pour une comparaison, il précise le contrôle et le nombre d’observations et de cibles distinctes de chaque état. Aucune URL, aucun titre ni HTML du crawl n’est ajouté automatiquement. **Tout contenu collé dans la question est transmis.** |
+
+Un rapport de comparaison inclut la règle, le verdict, les observations, les réserves et la méthode de vérification. Le CSV entoure les valeurs de guillemets, double les guillemets internes et préfixe d’une apostrophe les cellules susceptibles d’être traitées comme des formules. Sans différence, une ligne récapitulative conserve le verdict avec des champs d’observation vides. Préférer le JSON pour les traitements automatisés.
+
+[`desktop/ui.tsx`](../desktop/ui.tsx) conserve les échanges en mémoire et sépare l’explication de l’agent du constat local. Chaque demande externe est autonome. Les messages précédents ne sont ni joints au texte envoyé ni sauvegardés dans la table des audits. L’exécution locale d’un programme de chat peut entraîner un traitement distant et consommer un quota. Les réglages de conservation du service et les politiques gérées de l’organisation sont distincts de l’historique de Sillage.
+
+Les agents sont lancés sans shell, dans un répertoire temporaire, avec un environnement réduit. La demande passe par l’entrée standard. Les exécutables résolus dans le `PATH` sont une dépendance de confiance. La fenêtre limite la question à 1 500 caractères. L’adaptateur plafonne la demande à 64 Kio, la sortie à 256 Kio et la réponse à 90 secondes. La sortie d’erreur brute est écartée. Une réponse incomplète ou invalide doit échouer sans introduire de résultat inventé.
+
+- [Codex en mode non interactif](https://learn.chatgpt.com/docs/non-interactive-mode) utilise `exec` avec session éphémère, bac à sable en lecture seule et sortie JSON par ligne. Le lancement ignore la configuration utilisateur et désactive explicitement plusieurs outils. En cas de besoin de conversations persistantes ou d’approbations interactives, réévaluer [Codex App Server](https://learn.chatgpt.com/docs/app-server) avec son transport local.
+- [Claude Code sans interface](https://code.claude.com/docs/en/headless) utilise `-p`, le mode sûr, le mode restreint, une liste vide d’outils intégrés et des restrictions MCP. Les [options du CLI](https://code.claude.com/docs/en/cli-reference) dépendent de la version. L’authentification appartient au binaire installé par l’utilisateur. Avant toute redistribution ou offre hébergée, revoir les [conditions publiées par Anthropic](https://code.claude.com/docs/en/legal-and-compliance).
+
+Ces options réduisent les capacités déléguées. Un programme local tiers dépend encore de son installation et des règles administratives. Traiter toute réponse comme du texte non fiable. Pour ajouter l’analyse de contenu, conserver une confirmation portant sur les extraits exacts, limiter les outils en dehors du modèle et tester des pages contenant des instructions hostiles. Voir les [mesures OWASP contre l’injection d’instructions](https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html).
+
+## Capacité et évolution
+
+La limite est réglable de 1 à 10 000 URL. La [fiche de mesures](performance.md) détaille les plafonds de données, de liens et de temps. La fenêtre affiche 100 pages à la fois, la comparaison 50 lignes et la carte des groupes de six voisins par côté. Le processus principal relit encore des captures complètes. Ouvrir et comparer deux gros audits simultanément peut occuper davantage de mémoire que la collecte seule. Les prochains essais devront mesurer le coût des transferts et de la sérialisation sur des sites denses.
+
+## Construction et vérification
+
+[`tooling/build.mjs`](../tooling/build.mjs) utilise esbuild pour produire le processus principal, le thread de collecte et le preload en CommonJS, l’interface navigateur et le manifeste sous `dist/app`. [`tooling/package.mjs`](../tooling/package.mjs) prépare l’icône, les licences des dépendances, celles d’Electron et de Chromium, puis le paquet ASAR et le DMG Apple Silicon. La signature ad hoc est destinée aux essais locaux. Une diffusion Mac signée avec Developer ID et notariée demanderait une chaîne de publication distincte.
+
+Après installation des dépendances, `npm run check` vérifie le format, les types et les tests sans appel à un modèle. `npm run test:desktop` exécute [le parcours de démonstration](../tooling/smoke.mjs) et [la migration d’un profil fictif 0.1](../tooling/migration-smoke.mjs). Les deux tests suivants contrôlent [le rendu Chromium](../tooling/test-render.ts) et [la reprise suivie d’une visite de 10 000 URL](../tooling/scan-smoke.mjs) sur un transport fictif, injecté uniquement dans une copie temporaire. Laisser `SILLAGE_LIVE_TEST` désactivé pour éviter un crawl réel. Le [guide de contribution](../CONTRIBUTING.md) précise les scénarios à couvrir.

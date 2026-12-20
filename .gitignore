@@ -1,0 +1,19 @@
+node_modules/
+dist/
+.env
+.env.*
+.DS_Store
+*.sqlite*
+coverage/
+.local/
+analyse/
+# Étude locale antérieure, séparée du code du projet
+/GHIDRA.md
+/SCREAMING-FROG.md
+/Ouvrir-Ghidra.command
+/scripts/ghidra/
+/scripts/analyser.sh
+/scripts/environnement.sh
+
+.impeccable/
+.paradev/

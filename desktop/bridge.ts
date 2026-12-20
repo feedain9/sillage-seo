@@ -1,0 +1,33 @@
+import type { Crawl } from '../src/types.ts'
+import type { Entry } from '../src/history.ts'
+import type { ChatReply } from '../src/comparison-chat.ts'
+import type { providers, Provider } from '../src/providers.ts'
+import type { Check, Rule, Comparison } from '../src/contracts.ts'
+
+export type ScanConfig = { javascript: boolean; sitemap?: string }
+export type Mode = 'local' | Provider
+export type Snapshot = { id: number; data: Crawl }
+export type Pair = { a: number; b: number }
+export type Bridge = {
+  list(): Promise<Entry[]>
+  open(id: number): Promise<Snapshot>
+  differences(pair: Pair, check: Check): Promise<Comparison>
+  saveRule(rule: Rule): Promise<boolean>
+  loadRule(): Promise<Rule | null>
+  saveReport(pair: Pair, rule: Rule, format: 'csv' | 'json', redact: boolean): Promise<boolean>
+  remove(id: number): Promise<Entry[]>
+  pending(): Promise<import('../src/checkpoint.ts').Pending | null>
+  discard(): Promise<boolean>
+  resume(): Promise<Snapshot>
+  scan(seed: string, limit: number, config: ScanConfig): Promise<Snapshot>
+  stop(): Promise<void>
+  providers(): ReturnType<typeof providers>
+  ask(id: number, question: string, mode: Mode): Promise<ChatReply>
+  export(id: number): Promise<boolean>
+  progress(cb: (total: number, url: string) => void): () => void
+}
+declare global {
+  interface Window {
+    sillage: Bridge
+  }
+}

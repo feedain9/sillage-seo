@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "name": "Aucun nouveau lien vers une 404",
+  "check": "links404",
+  "threshold": 0
+}

@@ -1,0 +1,30 @@
+name: Proposer une amélioration
+description: Expliquer le besoin et donner un exemple de résultat utile.
+labels: ['enhancement']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Utilisez uniquement des exemples fictifs. Pour signaler une faille de sécurité,
+        consultez `SECURITY.md` avant tout partage.
+  - type: textarea
+    id: besoin
+    attributes:
+      label: Quelle décision cherchez-vous à prendre ?
+      description: Décrivez le contexte de l’audit et ce qui vous manque aujourd’hui.
+      placeholder: Après une migration, je voudrais savoir quelles catégories ont perdu des liens entrants.
+    validations:
+      required: true
+  - type: textarea
+    id: exemple
+    attributes:
+      label: Comment vérifier que le besoin est couvert ?
+      description: Donnez un cas concret et le résultat attendu dans l’application, la CLI ou un rapport.
+      placeholder: Si trois pages renvoyaient vers /chaises et qu’il n’en reste qu’une, je veux retrouver les deux sources qui ont retiré leur lien.
+    validations:
+      required: true
+  - type: textarea
+    id: contraintes
+    attributes:
+      label: Quelles contraintes faut-il prendre en compte ?
+      description: Précisez les besoins de confidentialité, les volumes, les cas incomplets ou les solutions déjà essayées.

@@ -1,0 +1,205 @@
+import { spawn } from 'node:child_process'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { delimiter, isAbsolute, join, normalize, sep } from 'node:path'
+
+export type Provider = 'codex' | 'claude'
+type Status = { id: Provider; installed: boolean; connected: boolean; version: string }
+
+const codexDisabled = [
+  'shell_tool',
+  'shell_snapshot',
+  'hooks',
+  'plugins',
+  'apps',
+  'computer_use',
+  'browser_use',
+  'browser_use_external',
+  'in_app_browser',
+  'image_generation',
+  'view_image',
+  'memories',
+  'multi_agent_v2',
+  'goals',
+]
+const args: Record<Provider, string[]> = {
+  codex: [
+    'exec',
+    '--ignore-user-config',
+    '--ephemeral',
+    '--sandbox',
+    'read-only',
+    '--skip-git-repo-check',
+    '--no-subagents',
+    '--json',
+    ...codexDisabled.flatMap((feature) => ['--disable', feature]),
+    '-c',
+    'web_search="disabled"',
+    '-c',
+    'approval_policy="never"',
+    '-',
+  ],
+  claude: [
+    '-p',
+    '--safe-mode',
+    '--restricted',
+    '--tools',
+    '',
+    '--strict-mcp-config',
+    '--disallowedTools',
+    'mcp__*',
+    '--no-session-persistence',
+    '--output-format',
+    'json',
+  ],
+}
+
+// Exclure les exécutables injectés par npm dans le projet et les secrets du processus hôte.
+function environment(id: Provider): NodeJS.ProcessEnv {
+  const dirs = (process.env.PATH ?? '')
+    .split(delimiter)
+    .filter(isAbsolute)
+    .map(normalize)
+    .filter((dir) => dir !== process.cwd() && !dir.split(sep).includes('node_modules'))
+  const homeKey = id === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR'
+  return {
+    HOME: process.env.HOME,
+    PATH: dirs.join(delimiter),
+    LANG: 'en_US.UTF-8',
+    TMPDIR: process.env.TMPDIR,
+    [homeKey]: process.env[homeKey],
+  }
+}
+
+// Le CLI gère ses identifiants. Le prompt passe uniquement par stdin et stderr
+// n'est jamais propagé à l'interface (détails de compte ou de configuration).
+async function run(id: Provider, argv: string[], input?: string, signal?: AbortSignal) {
+  const cwd = await mkdtemp(join(tmpdir(), 'seo-chat-'))
+  const timeout = AbortSignal.timeout(input === undefined ? 5_000 : 90_000)
+  const stop = signal ? AbortSignal.any([signal, timeout]) : timeout
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      stop.throwIfAborted()
+      const child = spawn(id, argv, {
+        cwd,
+        env: environment(id),
+        shell: false,
+        detached: true,
+        stdio: ['pipe', 'pipe', 'ignore'],
+      })
+      const chunks: Buffer[] = []
+      let bytes = 0
+      let tooLarge = false
+      const terminate = () => {
+        // Le lanceur Codex peut avoir démarré un second processus.
+        if (!child.pid) return
+        try {
+          process.kill(-child.pid, 'SIGKILL')
+        } catch {
+          child.kill('SIGKILL')
+        }
+      }
+      stop.addEventListener('abort', terminate, { once: true })
+      child.stdout.on('data', (chunk: Buffer) => {
+        bytes += chunk.length
+        if (bytes <= 256 * 1024) chunks.push(chunk)
+        else if (!tooLarge) {
+          tooLarge = true
+          terminate()
+        }
+      })
+      // Un binaire qui quitte avant la lecture de stdin peut émettre EPIPE.
+      child.stdin.on('error', () => terminate())
+      child.stdout.on('error', () => terminate())
+      child.on('error', reject)
+      child.once('close', (code) => {
+        stop.removeEventListener('abort', terminate)
+        if (stop.aborted) reject(stop.reason)
+        else if (tooLarge) reject(new RangeError())
+        else if (code !== 0) reject(new Error())
+        else resolve(Buffer.concat(chunks).toString('utf8'))
+      })
+      child.stdin.end(input)
+    })
+  } finally {
+    await rm(cwd, { force: true, recursive: true })
+  }
+}
+
+async function connected(id: Provider, signal?: AbortSignal) {
+  if (id === 'claude') {
+    const raw = await run(
+      id,
+      ['--safe-mode', '--strict-mcp-config', 'auth', 'status', '--json'],
+      undefined,
+      signal,
+    )
+    return JSON.parse(raw)?.loggedIn === true
+  }
+  await run(id, ['login', 'status'], undefined, signal)
+  return true // Le code de sortie de codex login status indique l'état.
+}
+
+export async function providers(): Promise<Status[]> {
+  return Promise.all(
+    (['codex', 'claude'] as const).map(async (id) => {
+      const output = await run(id, ['--version']).catch(() => '')
+      const version = output.match(/\b\d+\.\d+\.\d+\b/)?.[0] ?? ''
+      return {
+        id,
+        version,
+        installed: Boolean(version),
+        connected: Boolean(version) && (await connected(id).catch(() => false)),
+      }
+    }),
+  )
+}
+
+function answer(id: Provider, output: string): string {
+  let text: unknown
+  if (id === 'claude') {
+    const event = JSON.parse(output)
+    if (event?.type === 'result' && event.is_error === false && event.subtype === 'success') {
+      text = event.result
+    }
+  } else {
+    let completed = false
+    for (const line of output.trim().split(/\r?\n/)) {
+      const event = JSON.parse(line)
+      if (event?.type === 'turn.failed' || event?.type === 'error') throw new Error()
+      if (event?.type === 'item.completed' && event.item?.type === 'agent_message') {
+        text = event.item.text
+      }
+      if (event?.type === 'turn.completed') completed = true
+    }
+    if (!completed) throw new Error()
+  }
+  if (typeof text !== 'string' || !text.trim()) throw new Error()
+  return text.trim()
+}
+
+export async function askAgent(
+  provider: Provider,
+  prompt: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (provider !== 'codex' && provider !== 'claude') throw new Error('Assistant inconnu.')
+  if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 64 * 1024) {
+    throw new Error('La demande doit contenir entre 1 octet et 64 Kio.')
+  }
+  const name = provider === 'codex' ? 'Codex' : 'Claude Code'
+  const login = provider === 'codex' ? 'codex login' : 'claude auth login'
+  const ready = !signal?.aborted && (await connected(provider, signal).catch(() => false))
+  if (signal?.aborted) throw new Error('Demande annulée.')
+  if (!ready) throw new Error(`${name} indisponible. Vérifiez son installation et lancez « ${login} ».`)
+  try {
+    return answer(provider, await run(provider, args[provider], prompt, signal))
+  } catch (error) {
+    if (signal?.aborted) throw new Error('Demande annulée.')
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new Error(`${name} n’a pas répondu dans les 90 secondes.`)
+    }
+    if (error instanceof RangeError) throw new Error(`Réponse de ${name} trop volumineuse.`)
+    throw new Error(`Échec de ${name}. Vérifiez la version du CLI, la connexion et le quota.`)
+  }
+}

@@ -1,0 +1,965 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  Search,
+  Play,
+  Square,
+  ChevronDown,
+  ChevronRight,
+  ArrowUp,
+  ArrowUpRight,
+  ArrowDownToLine,
+  PanelRight,
+  Globe2,
+  Trash2,
+  RotateCw,
+  X,
+  Sparkles,
+  Link2Off,
+  Link2,
+  CornerDownRight,
+  AlertCircle,
+  ShieldCheck,
+  Layers3,
+  CircleCheck,
+  History,
+  MessagesSquare,
+  FlaskConical,
+  Bot,
+  LoaderCircle,
+  ArrowRight,
+  Check,
+  SlidersHorizontal,
+  ArrowRightLeft,
+  MousePointer2,
+  FileSearch,
+  GitCompareArrows,
+  ListChecks,
+  Network,
+  Settings2,
+  Pause,
+  ChevronLeft,
+  Route,
+  Copy,
+  ListTree,
+} from 'lucide-react'
+import { ScanOptions } from './scan-options.tsx'
+import { MapScreen } from './map.tsx'
+import type { Pending } from '../src/checkpoint.ts'
+import { mapLabels, type MapTab } from '../src/insight-chat.ts'
+import { ComparisonScreen } from './comparison.tsx'
+import { checkByFilter, type Focus, type ChatReply } from '../src/comparison-chat.ts'
+import { partialReasons } from '../src/coverage.ts'
+import { audit, labels, keys, type Filter } from '../src/audit.ts'
+import type { Entry } from '../src/history.ts'
+import type { Page } from '../src/types.ts'
+import type { Mode, Snapshot, ScanConfig } from './bridge.ts'
+import './ui.css'
+
+const api = window.sillage
+const agents = { local: 'Analyse locale', codex: 'Codex', claude: 'Claude Code' }
+const questions = [
+  'Quelles pages pointent vers des 404 ?',
+  'Quels liens vers des 404 sont nouveaux ?',
+  'Y a-t-il des contenus dupliqués ?',
+  'Quelles URL sont en noindex ?',
+]
+const glyphs = [Link2Off, GitCompareArrows, Copy, FileSearch]
+type Message = ChatReply & { question: string; mode: Mode }
+function errorText(e: unknown) {
+  return (
+    String(e)
+      .split('Error: ')
+      .pop()
+      ?.replace('AbortError: The operation was aborted', 'Opération annulée.') || 'Erreur.'
+  )
+}
+const pretty = (url: string) => {
+  const u = new URL(url)
+  try {
+    return decodeURI(u.pathname + u.search)
+  } catch {
+    return u.pathname + u.search
+  }
+}
+function Badge({ p }: { p: Page }) {
+  const status = p.status
+  const cls = !status ? 'gray' : status >= 400 ? 'red' : status >= 300 ? 'amber' : 'green'
+  return (
+    <span className={'badge ' + cls}>{status ?? (p.error === 'robots' ? 'Bloquée' : 'Échec')}</span>
+  )
+}
+
+function PageLinks({
+  title,
+  urls,
+  pages,
+  inspect,
+}: {
+  title: string
+  urls: string[]
+  pages: Map<string, Page>
+  inspect: (p: Page) => void
+}) {
+  const [cursor, setCursor] = useState(0)
+  return (
+    <div>
+      <h3>
+        {title} · {urls.length}
+      </h3>
+      {urls.slice(cursor, cursor + 50).map((url) => {
+        const target = pages.get(url)
+        return (
+          <button
+            className="target"
+            key={url}
+            disabled={!target}
+            onClick={() => target && inspect(target)}
+          >
+            <Link2 size={14} />
+            <span>{pretty(url)}</span>
+            {target ? <Badge p={target} /> : <small>Non explorée</small>}
+          </button>
+        )
+      })}
+      {urls.length > 50 && (
+        <footer>
+          <button disabled={cursor === 0} onClick={() => setCursor(cursor - 50)}>
+            Précédent
+          </button>
+          {cursor + 1}–{Math.min(cursor + 50, urls.length)}
+          <button disabled={cursor + 50 >= urls.length} onClick={() => setCursor(cursor + 50)}>
+            Suivant
+          </button>
+        </footer>
+      )}
+    </div>
+  )
+}
+function App() {
+  const [snapshot, setSnapshot] = useState<Snapshot>()
+  const [entries, setEntries] = useState<Entry[]>([])
+  const [address, setAddress] = useState('')
+  const [limit, setLimit] = useState(20)
+  const [map, setMap] = useState<{ tab: MapTab; url?: string }>()
+  const [paused, setPaused] = useState<Pending | null>(null)
+  const [config, setConfig] = useState<ScanConfig>({ javascript: false })
+  const [settings, setSettings] = useState(false)
+  const [cursor, setCursor] = useState(0)
+  const size = 100
+  const [busy, setBusy] = useState<'scan' | 'ask' | null>(null)
+  const [progress, setProgress] = useState({ total: 0, url: '' })
+  const [notice, setNotice] = useState('')
+  const [panel, setPanel] = useState(true)
+  const [filter, setFilter] = useState<Filter>('all')
+  const [term, setTerm] = useState('')
+  const [selected, setSelected] = useState<Page>()
+  const [question, setQuestion] = useState('')
+  const [messages, setMessages] = useState<Message[]>([])
+  const [mode, setMode] = useState<Mode>('local')
+  const [options, setOptions] = useState(false)
+  const [comparison, setComparison] = useState<Focus>()
+  const [statuses, setStatuses] = useState<Awaited<ReturnType<typeof api.providers>>>([])
+  const input = useRef<HTMLInputElement>(null)
+  const chat = useRef<HTMLDivElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const data = snapshot?.data
+  const results = useMemo(() => data && audit(data), [data])
+  const pages = useMemo(() => new Map(data?.pages.map((p) => [p.url, p])), [data])
+  const match = useMemo(() => {
+    const q = term.trim().toLowerCase()
+    const rows = results?.groups[filter] ?? []
+    return q ? rows.filter((p) => (p.url + ' ' + p.title).toLowerCase().includes(q)) : rows
+  }, [term, results, filter])
+  function view(f: Filter) {
+    setCursor(0)
+    setTerm('')
+    setSelected(undefined)
+    setFilter(f)
+    list.current?.scrollTo(0, 0)
+  }
+  function show(s: Snapshot) {
+    setSnapshot(s)
+    setConfig({
+      javascript: s.id ? !!s.data.javascript : false,
+      sitemap: s.id ? s.data.sitemap?.url : undefined,
+    })
+    if (s.id && s.data.limit) setLimit(s.data.limit)
+    setAddress(s.id ? s.data.seed : '')
+    view('all')
+    setMessages([])
+    setQuestion('')
+    setNotice('')
+  }
+  async function load(id: number) {
+    try {
+      show(await api.open(id))
+    } catch (e) {
+      setNotice(errorText(e))
+    }
+  }
+  useEffect(() => {
+    void api
+      .pending()
+      .then(setPaused)
+      .catch((e) => setNotice(errorText(e)))
+    void api.list().then((items) => {
+      setEntries(items)
+      void load(items[0]?.id ?? 0)
+    })
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOptions(false)
+        setSelected(undefined)
+      }
+      if (e.metaKey && e.key === 'l') {
+        input.current?.select()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    const off = api.progress((total, url) => setProgress({ total, url }))
+    return () => {
+      off()
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [])
+  useEffect(() => {
+    if (chat.current) chat.current.scrollTop = chat.current.scrollHeight
+  }, [messages, busy, panel])
+  async function start(resume = false) {
+    if (busy) return
+    if (!resume && paused) {
+      setNotice('Reprends ou supprime le crawl en pause avant une nouvelle visite.')
+      return
+    }
+    const value = (resume ? paused?.seed : address)?.trim()
+    if (!value) {
+      input.current?.focus()
+      setNotice('Saisis l’adresse publique du site à explorer.')
+      return
+    }
+    const seed = /^[\w+.-]+:/.test(value) ? value : 'https://' + value
+    const xml = config.sitemap ? URL.parse(config.sitemap, seed) : undefined
+    if (!resume && config.sitemap && (!xml || xml.origin !== URL.parse(seed)?.origin)) {
+      setNotice('Le sitemap doit avoir la même origine que le site. Vérifie les options du crawl.')
+      return
+    }
+    if (resume && paused) {
+      setLimit(paused.limit)
+      setAddress(paused.seed)
+      setConfig({ javascript: paused.javascript, sitemap: paused.sitemap })
+    }
+    setBusy('scan')
+    setProgress({ total: resume ? (paused?.total ?? 0) : 0, url: seed })
+    setNotice('')
+    setSelected(undefined)
+    try {
+      show(
+        resume
+          ? await api.resume()
+          : await api.scan(seed, limit, { javascript: config.javascript, sitemap: xml?.href }),
+      )
+      setEntries(await api.list())
+    } catch (e) {
+      setNotice(errorText(e) === 'Crawl suspendu.' ? '' : errorText(e))
+    } finally {
+      try {
+        setPaused(await api.pending())
+      } catch (e) {
+        setNotice(errorText(e))
+      }
+      setBusy(null)
+    }
+  }
+  async function ask(raw: string) {
+    const q = raw.trim()
+    if (!q || !snapshot || busy) return
+    setBusy('ask')
+    setNotice('')
+    setQuestion('')
+    setOptions(false)
+    try {
+      const item = await api.ask(snapshot.id, q, mode)
+      setMessages((items) => [...items, { ...item, question: q, mode }])
+      if (!item.focus && !item.map) view(item.filter)
+    } catch (e) {
+      setQuestion(q)
+      setNotice(errorText(e))
+    } finally {
+      setBusy(null)
+    }
+  }
+  async function remove(id: number) {
+    const after = await api.remove(id)
+    setEntries(after)
+    if (id === snapshot?.id && !after.some((e) => e.id === id)) await load(after[0]?.id ?? 0)
+  }
+  const filters = ['all', 'broken', 'redirects', 'noindex', 'robots', 'failed'] as const
+  const column = (f: Filter) => (
+    <button key={f} className={'navitem ' + (f === filter ? 'chosen' : '')} onClick={() => view(f)}>
+      <span className={'dot ' + f} />
+      <span>{labels[f]}</span>
+      <b>{results?.groups[f].length ?? 0}</b>
+    </button>
+  )
+  const count = data?.pages.length || 0
+  const good = results?.groups.success.length || 0
+  const metrics = [
+    { label: 'URL recensées', n: count, icon: Layers3, style: 'teal', key: 'all' },
+    { label: 'Succès 2xx', n: good, icon: CircleCheck, style: 'green', key: 'success' },
+    {
+      label: 'Redirections',
+      n: results?.groups.redirects.length || 0,
+      icon: ArrowRightLeft,
+      style: 'amber',
+      key: 'redirects',
+    },
+    {
+      label: 'Erreurs HTTP',
+      n: results?.groups.broken.length || 0,
+      icon: AlertCircle,
+      style: 'red',
+      key: 'broken',
+    },
+  ] as const
+  const domain = data ? new URL(data.seed).hostname : ''
+  const active = statuses.find((s) => s.id === mode)
+  const items = match.slice(cursor, cursor + size)
+  if (map && data)
+    return (
+      <MapScreen
+        data={data}
+        initial={map.tab}
+        startUrl={map.url}
+        close={() => setMap(undefined)}
+        inspect={(url) => {
+          setMap(undefined)
+          setSelected(pages.get(url))
+        }}
+      />
+    )
+  if (comparison && snapshot)
+    return (
+      <ComparisonScreen
+        active={snapshot}
+        entries={entries}
+        focus={comparison}
+        close={() => setComparison(undefined)}
+      />
+    )
+  return (
+    <div className={'app ' + (panel ? '' : 'wide')}>
+      {settings && (
+        <ScanOptions
+          config={config}
+          save={(next) => {
+            setSettings(false)
+            setConfig(next)
+            setNotice('')
+          }}
+          close={() => setSettings(false)}
+        />
+      )}
+      <header>
+        <div className="brand">
+          <img src="./icon.svg" width="31" alt="" />
+          Sillage
+        </div>
+        <form
+          className="launch"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void start()
+          }}
+        >
+          <div className="urlinput">
+            <Globe2 size={16} />
+            <input
+              ref={input}
+              aria-label="Adresse du site"
+              value={address}
+              disabled={!!busy}
+              spellCheck={false}
+              onChange={(e) => {
+                if (address !== e.target.value && config.sitemap?.includes('://'))
+                  setConfig({ ...config, sitemap: undefined })
+                setAddress(e.target.value)
+              }}
+              placeholder="https://votre-site.fr"
+            />
+            <label className="limit">
+              <select
+                aria-label="Limite du crawl"
+                disabled={!!busy}
+                value={limit}
+                onChange={(e) => setLimit(+e.target.value)}
+              >
+                {[...new Set([1, 10, 20, 50, 100, 500, 1000, 5000, 10000, limit])]
+                  .sort((a, b) => a - b)
+                  .map((n) => (
+                    <option key={n} value={n}>
+                      {n.toLocaleString('fr-FR')} URL
+                    </option>
+                  ))}
+              </select>
+              <ChevronDown size={13} />
+            </label>
+          </div>
+          <button
+            type="button"
+            className={'configure' + (config.sitemap || config.javascript ? ' on' : '')}
+            aria-label="Options du crawl"
+            title="Options du crawl · Sitemap et JavaScript"
+            disabled={!!busy}
+            onClick={() => setSettings(true)}
+          >
+            <Settings2 size={17} />
+            {config.javascript && <span>JS</span>}
+            {config.sitemap && <span>XML</span>}
+          </button>
+          {busy === 'scan' ? (
+            <button className="primary" type="button" onClick={() => api.stop()}>
+              <Pause size={13} />
+              Suspendre
+            </button>
+          ) : (
+            <button className="primary" disabled={!!busy}>
+              <Play size={13} fill="currentColor" />
+              Lancer le crawl
+            </button>
+          )}
+        </form>
+        <button
+          className="compareLink"
+          disabled={!!busy || !data}
+          onClick={() => setMap({ tab: 'graph' })}
+        >
+          <Network size={16} /> Maillage
+        </button>
+        <button
+          className="compareLink"
+          disabled={!!busy || !snapshot}
+          onClick={() => setComparison({ check: 'links404' })}
+        >
+          <GitCompareArrows size={16} /> Comparer
+        </button>
+        <button
+          className="toolbar"
+          title="Afficher ou masquer le chat"
+          aria-label="Afficher ou masquer le chat"
+          onClick={() => setPanel(!panel)}
+        >
+          <PanelRight size={19} />
+        </button>
+      </header>
+      <aside className="nav">
+        <div className="navscroll">
+          <h4>Exploration</h4>
+          {filters.map(column)}
+          <h4>Contenu</h4>
+          {(['title', 'description', 'h1', 'duplicate', 'canonical'] as Filter[]).map(column)}
+          <h4>Analyse du site</h4>
+          {(
+            [
+              ['chains', 'Chaînes et boucles', Route],
+              ['duplicates', 'Contenus dupliqués', Copy],
+              ['sitemap', 'Sitemap', ListTree],
+            ] as const
+          ).map(([tab, label, Icon]) => (
+            <button
+              className="navitem"
+              key={tab}
+              disabled={!!busy || !data}
+              onClick={() => setMap({ tab })}
+            >
+              <Icon size={15} />
+              {label}
+            </button>
+          ))}
+          <h4>
+            <History size={13} />
+            Historique
+          </h4>
+          <button
+            className={'navitem ' + (snapshot?.id === 0 ? 'chosen' : '')}
+            disabled={!!busy}
+            onClick={() => load(0)}
+          >
+            <FlaskConical size={15} />
+            Démonstration
+          </button>
+          {entries.map((item) => (
+            <div key={item.id} className={'saved ' + (snapshot?.id === item.id ? 'chosen' : '')}>
+              <button disabled={!!busy} onClick={() => load(item.id)} title={item.seed}>
+                <strong>{new URL(item.seed).hostname}</strong>
+                <small>
+                  {new Date(item.created).toLocaleString('fr-FR', {
+                    month: 'short',
+                    day: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}{' '}
+                  · {item.total} URL
+                </small>
+              </button>
+              <button
+                title="Supprimer l’audit"
+                aria-label="Supprimer l’audit"
+                disabled={!!busy}
+                onClick={() => remove(item.id)}
+              >
+                <Trash2 size={14} />
+              </button>
+            </div>
+          ))}
+        </div>
+        <div className="local">
+          <ShieldCheck size={16} />
+          Stockage local
+        </div>
+      </aside>
+      <main>
+        {busy === 'scan' && (
+          <div className="notice" role="status">
+            <LoaderCircle className="spin" size={16} />
+            <strong>
+              {progress.total} / {limit}
+            </strong>
+            <span>{progress.url}</span>
+          </div>
+        )}
+        {paused && busy !== 'scan' && (
+          <div className="notice paused" role="status">
+            <Pause size={15} />
+            <span title={paused.seed}>
+              En pause · {paused.total} / {paused.limit} URL · {new URL(paused.seed).hostname}
+            </span>
+            <button disabled={!!busy} onClick={() => void start(true)}>
+              <Play size={13} /> Reprendre
+            </button>
+            <button
+              disabled={!!busy}
+              aria-label="Supprimer la progression"
+              onClick={() =>
+                void api
+                  .discard()
+                  .then((ok) => {
+                    if (ok) {
+                      setPaused(null)
+                      setNotice('')
+                    }
+                  })
+                  .catch((e) => setNotice(errorText(e)))
+              }
+            >
+              <Trash2 size={14} />
+            </button>
+          </div>
+        )}
+        {notice && (
+          <div role="alert" className="notice warn">
+            <AlertCircle size={16} />
+            <span>{notice}</span>
+            <button aria-label="Fermer" onClick={() => setNotice('')}>
+              <X size={15} />
+            </button>
+          </div>
+        )}
+        <div className="heading">
+          <div>
+            <h1>{domain}</h1>
+            {snapshot?.id === 0 && <span className="demo">Démo</span>}
+          </div>
+          <button
+            className="export"
+            disabled={!snapshot}
+            onClick={() => snapshot && api.export(snapshot.id).catch((e) => setNotice(errorText(e)))}
+          >
+            <ArrowDownToLine size={15} />
+            Exporter
+          </button>
+        </div>
+        <div className="subtitle">
+          {snapshot?.id === 0 ? 'Site fictif · Données de démonstration' : data?.seed}
+          {data?.javascript ? ' · Rendu JavaScript' : ''}
+          {data?.sitemap ? ' · Sitemap XML' : ''}
+        </div>
+        {data?.truncated && (
+          <div className="partialReasons">
+            <AlertCircle size={13} />
+            <span>Analyse partielle{partialReasons(data) ? ' · ' + partialReasons(data) : ''}</span>
+          </div>
+        )}
+        <section className="metrics">
+          {metrics.map((m) => (
+            <button key={m.key} onClick={() => view(m.key)}>
+              <span>
+                <m.icon size={15} className={m.style} />
+                {m.label}
+              </span>
+              <b>{m.n}</b>
+            </button>
+          ))}
+        </section>
+        <div className="tableTools">
+          <label className="selectfilter">
+            <SlidersHorizontal size={15} />
+            <select aria-label="Filtre" value={filter} onChange={(e) => view(e.target.value as Filter)}>
+              {keys.map((f) => (
+                <option key={f} value={f}>
+                  {labels[f]}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={14} />
+          </label>
+          <label className="search">
+            <Search size={15} />
+            <input
+              aria-label="Rechercher"
+              type="search"
+              value={term}
+              onChange={(e) => {
+                setTerm(e.target.value)
+                setCursor(0)
+                list.current?.scrollTo(0, 0)
+              }}
+              placeholder="Rechercher une URL ou un titre"
+            />
+          </label>
+        </div>
+        <div ref={list} className="table">
+          <div className="row cols">
+            <span>Chemin</span>
+            <span>Statut</span>
+            <span>Titre de page</span>
+            <span title="Profondeur">Prof.</span>
+            <span />
+          </div>
+          {items.map((p) => (
+            <button key={p.url} className="row" onClick={() => setSelected(p)}>
+              <span title={p.url}>{pretty(p.url)}</span>
+              <span>
+                <Badge p={p} />
+              </span>
+              <span title={p.title}>{p.title || '—'}</span>
+              <span>{p.depth}</span>
+              <ChevronRight size={14} />
+            </button>
+          ))}
+          {!items.length && (
+            <div className="empty">
+              <FileSearch size={24} />
+              <p>Aucune URL pour cette sélection.</p>
+              <button onClick={() => view('all')}>Réinitialiser les filtres</button>
+            </div>
+          )}
+        </div>
+        <footer>
+          <span>
+            {match.length} sur {count} URL
+          </span>
+          {match.length > size ? (
+            <span className="paginate">
+              <button
+                aria-label="Page précédente"
+                disabled={cursor === 0}
+                onClick={() => {
+                  setCursor(cursor - size)
+                  list.current?.scrollTo(0, 0)
+                }}
+              >
+                <ChevronLeft size={15} />
+              </button>
+              {cursor + 1}–{Math.min(cursor + size, match.length)}
+              <button
+                aria-label="Page suivante"
+                disabled={cursor + size >= match.length}
+                onClick={() => {
+                  setCursor(cursor + size)
+                  list.current?.scrollTo(0, 0)
+                }}
+              >
+                <ChevronRight size={15} />
+              </button>
+            </span>
+          ) : (
+            <span>
+              <MousePointer2 size={13} />
+              Sélectionne une ligne pour voir ses liens
+            </span>
+          )}
+        </footer>
+        {selected && results && (
+          <div className="veil" onClick={() => setSelected(undefined)}>
+            <section
+              key={selected.url}
+              className="detail"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-label="Détail de la page"
+            >
+              <div className="detailHead">
+                <Badge p={selected} />
+                <button aria-label="Fermer la fiche" onClick={() => setSelected(undefined)}>
+                  <X size={18} />
+                </button>
+              </div>
+              <h2>{pretty(selected.url)}</h2>
+              <p>{selected.url}</p>
+              {selected.error && (
+                <p>
+                  {selected.error === 'robots'
+                    ? 'Exploration interdite par robots.txt.'
+                    : selected.error === 'render'
+                      ? 'Rendu JavaScript incomplet. Essaie le HTML initial.'
+                      : selected.error === 'tls'
+                        ? 'Certificat HTTPS non vérifiable.'
+                        : 'Ressource inaccessible ou trop volumineuse.'}
+                </p>
+              )}
+              {selected.redirect && <p>Redirection vers {selected.redirect}</p>}
+              <button
+                className="export"
+                onClick={() => {
+                  setSelected(undefined)
+                  setMap({ tab: 'graph', url: selected.url })
+                }}
+              >
+                <Network size={15} />
+                Voir le maillage
+              </button>
+              <dl>
+                {[
+                  ['Titre', selected.title],
+                  ['Description', selected.description],
+                  ['H1', selected.h1.join(' · ')],
+                  ['Canonique', selected.canonical],
+                  ['Mots', selected.wordCount?.toLocaleString('fr-FR')],
+                  [
+                    'Noindex',
+                    selected.status === null ? 'Inconnu' : selected.noindex ? 'Oui' : 'Non détecté',
+                  ],
+                ].map(([label, v]) => (
+                  <div key={label}>
+                    <dt>{label}</dt>
+                    <dd>{v || '—'}</dd>
+                  </div>
+                ))}
+              </dl>
+              {[
+                { title: 'Liens cassés', urls: selected.links.filter((l) => results.brokenSet.has(l)) },
+                { title: 'Pages sources', urls: results.sources.get(selected.url) || [] },
+                { title: 'Liens internes', urls: selected.links },
+              ].map((block) => (
+                <PageLinks
+                  key={block.title}
+                  title={block.title}
+                  urls={block.urls}
+                  pages={pages}
+                  inspect={setSelected}
+                />
+              ))}
+            </section>
+          </div>
+        )}
+      </main>
+      {panel && (
+        <aside className="assistant">
+          <div className="chatHead">
+            <MessagesSquare size={17} />
+            <strong>Assistant</strong>
+            <button
+              title="Nouvelle discussion"
+              aria-label="Nouvelle discussion"
+              disabled={!!busy}
+              onClick={() => {
+                setMessages([])
+                setQuestion('')
+                setOptions(false)
+              }}
+            >
+              <RotateCw size={15} />
+            </button>
+          </div>
+          <div ref={chat} className="chat" aria-live="polite">
+            {!messages.length && (
+              <div className="welcome">
+                <div className="spark">
+                  <Sparkles size={24} />
+                </div>
+                <h2>Interroge ton crawl</h2>
+                <p>Retrouve les pages à corriger et ouvre les URL qui justifient chaque résultat.</p>
+                {questions.map((q, i) => {
+                  const Icon = glyphs[i]
+                  return (
+                    <button disabled={!!busy} key={q} className="suggest" onClick={() => ask(q)}>
+                      <Icon size={16} />
+                      <span>{q}</span>
+                      <ArrowUpRight size={14} />
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+            {messages.map((m, i) => (
+              <div key={i} className="turn">
+                <div className="bubble">{m.question}</div>
+                <p className="by">
+                  <Sparkles size={14} />
+                  Analyse locale
+                </p>
+                <p>{m.text}</p>
+                <button
+                  className="evidence"
+                  disabled={!!busy}
+                  onClick={() =>
+                    m.map ? setMap({ tab: m.map }) : m.focus ? setComparison(m.focus) : view(m.filter)
+                  }
+                >
+                  <CornerDownRight size={15} />
+                  {m.map
+                    ? mapLabels[m.map]
+                    : m.focus
+                      ? 'Voir la comparaison'
+                      : labels[m.filter] + ' · ' + m.count}
+                  <ArrowRight size={14} />
+                </button>
+                {!m.focus && checkByFilter[m.filter] && (
+                  <button
+                    className="toRule"
+                    disabled={!!busy}
+                    onClick={() => setComparison({ check: checkByFilter[m.filter]! })}
+                  >
+                    <ListChecks size={15} /> Créer un contrôle
+                  </button>
+                )}
+                {m.explanation && (
+                  <>
+                    <p className="by">
+                      <Bot size={15} />
+                      {agents[m.mode]} · Interprétation IA
+                    </p>
+                    <p>{m.explanation}</p>
+                  </>
+                )}
+              </div>
+            ))}
+            {busy === 'ask' && (
+              <p className="by">
+                <LoaderCircle className="spin" size={15} />
+                Analyse en cours…
+              </p>
+            )}
+          </div>
+          <div className="composer">
+            {options && (
+              <div className="options">
+                <div className="chatHead">
+                  <strong>Mode de réponse</strong>
+                  <button
+                    title="Actualiser les connexions"
+                    onClick={() => api.providers().then(setStatuses)}
+                  >
+                    <RotateCw size={15} />
+                  </button>
+                </div>
+                {(Object.keys(agents) as Mode[]).map((k) => {
+                  const s = statuses.find((s) => s.id === k)
+                  return (
+                    <button
+                      key={k}
+                      onClick={() => {
+                        setMode(k)
+                        setOptions(false)
+                      }}
+                    >
+                      <span>
+                        {agents[k]}
+                        <small>
+                          {k === 'local'
+                            ? 'Filtres et compteurs hors ligne'
+                            : !s
+                              ? 'Vérification…'
+                              : s.connected
+                                ? 'Connecté · ' + s.version
+                                : s.installed
+                                  ? 'Déconnecté · ' + s.version
+                                  : 'CLI non détecté'}
+                        </small>
+                      </span>
+                      {k === mode && <Check size={16} />}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+            {mode !== 'local' && active && !active.connected && (
+              <p className="login">
+                {!active.installed ? 'Installe le CLI officiel. ' : ''}Dans le Terminal, lance{' '}
+                <code>{mode === 'codex' ? 'codex login' : 'claude auth login'}</code> puis actualise les
+                connexions.
+              </p>
+            )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                void ask(question)
+              }}
+            >
+              <textarea
+                maxLength={1500}
+                aria-label="Question"
+                rows={2}
+                placeholder="Pose une question sur ce crawl…"
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    void ask(question)
+                  }
+                }}
+              />
+              <div>
+                <button
+                  type="button"
+                  disabled={!!busy}
+                  aria-expanded={options}
+                  onClick={() => {
+                    if (!options) void api.providers().then(setStatuses)
+                    setOptions(!options)
+                  }}
+                >
+                  <span className={'dot ' + (mode === 'local' || active?.connected ? 'ok' : '')} />
+                  {agents[mode]}
+                  <ChevronDown size={13} />
+                </button>
+                {busy === 'ask' ? (
+                  <button
+                    type="button"
+                    aria-label="Arrêter"
+                    className="send"
+                    onClick={() => api.stop()}
+                  >
+                    <Square size={14} />
+                  </button>
+                ) : (
+                  <button aria-label="Envoyer" className="send" disabled={!!busy || !question.trim()}>
+                    <ArrowUp size={18} />
+                  </button>
+                )}
+              </div>
+            </form>
+            <small>
+              {mode === 'local'
+                ? 'Sans IA · Aucune donnée envoyée'
+                : 'Question et compteurs après confirmation'}
+            </small>
+          </div>
+        </aside>
+      )}
+    </div>
+  )
+}
+createRoot(document.getElementById('root')!).render(<App />)

@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import { askAgent, providers, type Provider } from '../src/providers.ts'
+
+// PATH isolé. Aucun compte réel, réseau ou CLI installé n'est utilisé par la suite.
+async function fixture(t: TestContext, binaries: Provider[] = ['codex', 'claude']) {
+  const dir = await mkdtemp(join(tmpdir(), 'seo-fake-cli-'))
+  const previous = process.env
+  process.env = { PATH: dir, HOME: dir, SECRET_FOR_TEST: 'non transmissible' }
+  t.after(async () => {
+    process.env = previous
+    await rm(dir, { recursive: true, force: true })
+  })
+  for (const id of binaries) {
+    await writeFile(
+      join(dir, id),
+      `#!${process.execPath}
+const fs = require('node:fs')
+const assert = require('node:assert/strict')
+const cli = require('node:path').basename(process.argv[1])
+const args = process.argv.slice(2)
+const send = data => console.log(JSON.stringify(data))
+const stdin = fs.readFileSync(0, 'utf8')
+assert.equal(process.env.SECRET_FOR_TEST, undefined)
+assert.deepEqual(fs.readdirSync('.'), [])
+if (args[0] === '--version') {
+  console.log(cli + ' 1.2.3')
+} else if (args.includes('status')) {
+  assert.equal(stdin, '')
+  const loggedIn = !fs.existsSync(process.env.HOME + '/logout')
+  if (cli === 'claude') {
+    send({loggedIn, email: 'privé@example.com'})
+  } else {
+    console.error('donnée de compte à ignorer')
+    process.exitCode = loggedIn ? 0 : 1
+  }
+} else {
+  assert.equal(args.includes(stdin), false)
+  if (cli === 'claude') {
+    for (const flag of ['-p', '--safe-mode', '--restricted', '--strict-mcp-config', '--no-session-persistence']) {
+      assert(args.includes(flag))
+    }
+    assert.equal(args[args.indexOf('--tools') + 1], '')
+    assert.equal(args[args.indexOf('--disallowedTools') + 1], 'mcp__*')
+    assert.equal(args[args.indexOf('--output-format') + 1], 'json')
+  } else {
+    for (const flag of ['exec', '--ephemeral', '--ignore-user-config', '--skip-git-repo-check',
+      '--no-subagents', '--json', 'web_search="disabled"', 'approval_policy="never"']) {
+      assert(args.includes(flag))
+    }
+    for (const feature of ['shell_tool', 'hooks', 'plugins', 'apps', 'image_generation', 'browser_use', 'view_image']) {
+      assert.equal(args[args.indexOf(feature) - 1], '--disable')
+    }
+    assert.equal(args[args.indexOf('--sandbox') + 1], 'read-only')
+    assert.equal(args.at(-1), '-')
+  }
+  if (stdin === 'grand') console.log('x'.repeat(300000))
+  else if (stdin === 'attente') setTimeout(() => {}, 8000)
+  else if (stdin === 'invalide') console.log('bruit confidentiel')
+  else if (stdin === 'échec') {
+    console.error('détail confidentiel')
+    process.exitCode = 1
+  } else if (cli === 'claude') {
+    send({type: 'result', subtype: 'success', is_error: stdin === 'erreur', result: stdin})
+  } else {
+    send({type: 'thread.started', thread_id: 'privé'})
+    send({type: 'item.completed', item: {type: 'reasoning', text: 'raisonnement privé'}})
+    send({type: 'item.completed', item: {type: 'agent_message', text: 'brouillon'}})
+    send({type: 'item.completed', item: {type: 'agent_message', text: stdin}})
+    if (stdin !== 'coupure') send({type: stdin === 'erreur' ? 'turn.failed' : 'turn.completed'})
+  }
+}
+`,
+      { mode: 0o700 },
+    )
+  }
+  return dir
+}
+
+test('renvoie des états sans données de compte et distingue absence et déconnexion', async (t) => {
+  const dir = await fixture(t)
+  assert.deepEqual(await providers(), [
+    { id: 'codex', installed: true, connected: true, version: '1.2.3' },
+    { id: 'claude', installed: true, connected: true, version: '1.2.3' },
+  ])
+  await writeFile(join(dir, 'logout'), '')
+  await rm(join(dir, 'codex'))
+  assert.deepEqual(await providers(), [
+    { id: 'codex', installed: false, connected: false, version: '' },
+    { id: 'claude', installed: true, connected: false, version: '1.2.3' },
+  ])
+  await assert.rejects(askAgent('claude', 'test'), /claude auth login/)
+  await assert.rejects(askAgent('codex', 'test'), /codex login/)
+})
+
+test('transmet le texte par stdin et ne renvoie que le résultat final', async (t) => {
+  await fixture(t)
+  const prompt = 'Résultats ?\n--option "$HOME" ; $(false)'
+  assert.equal(await askAgent('codex', prompt), prompt)
+  assert.equal(await askAgent('claude', prompt), prompt)
+})
+
+test('rejette les échecs, le JSON invalide et les sorties partielles sans fuite des journaux', async (t) => {
+  await fixture(t)
+  for (const id of ['codex', 'claude'] as const) {
+    for (const input of ['invalide', 'échec', 'erreur']) {
+      await assert.rejects(
+        askAgent(id, input),
+        /^Error: Échec de (Claude Code|Codex)\. Vérifiez la version du CLI, la connexion et le quota\.$/,
+      )
+    }
+  }
+  await assert.rejects(askAgent('codex', 'coupure'), /Échec/)
+})
+
+test('refuse les entrées non valides et limite les sorties', async (t) => {
+  await fixture(t)
+  await assert.rejects(askAgent('/autre' as Provider, 'test'), /inconnu/)
+  await assert.rejects(askAgent('codex', 'é'.repeat(33000)), /64 Kio/)
+  await assert.rejects(askAgent('claude', 'grand'), /volumineuse/)
+})
+
+test('annule une demande avant et pendant son exécution', { timeout: 5000 }, async (t) => {
+  await fixture(t)
+  await assert.rejects(askAgent('codex', 'test', AbortSignal.abort()), /annulée/)
+  await assert.rejects(askAgent('claude', 'attente', AbortSignal.timeout(350)), /annulée/)
+})

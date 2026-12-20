@@ -1,0 +1,59 @@
+# Contribuer à Sillage
+
+Suivre la [procédure de démarrage](README.md#démarrer-depuis-le-dépôt) avec Node.js 24.13+ et npm. Lire [l’architecture](docs/architecture.md) pour distinguer les observations d’un audit, les différences entre deux audits et le verdict d’une règle.
+
+## Vérifier hors ligne
+
+Une fois les dépendances et Electron installés, lancer les commandes suivantes depuis la racine du dépôt. `npm run check` vérifie le format, TypeScript et les tests. `npm run format` permet de corriger la mise en forme.
+
+```sh
+npm run check
+node src/cli.ts compare --demo
+env -u SILLAGE_LIVE_TEST npm run test:desktop
+```
+
+Le parcours Electron utilise des profils temporaires. Il vérifie la démonstration, le chat local, les filtres, le changement de seuil, la lecture et l’écriture de règles, les exports et la migration d’une base fictive 0.1. Les tests de connecteurs utilisent des exécutables simulés. Aucun compte IA n’est nécessaire pour ces vérifications.
+
+Pour tester le comportement en intégration continue, exécuter `node src/cli.ts check --demo`. **Le code 1 est attendu** avec la règle par défaut. Deux nouveaux liens pointent vers une même cible 404. La commande `compare` produit le rapport et renvoie 0 si le traitement réussit.
+
+## Ajouter un contrôle SEO
+
+1. Décrire le cas utilisateur et la différence entre observation, recommandation et absence de données.
+2. Ajouter des pages HTML fictives ou un graphe minimal dans `tests/`. Tester le cas normal, l’anomalie et la couverture partielle.
+3. Pour un filtre d’audit, ajouter son calcul et son libellé dans `src/audit.ts`. Utiliser le même filtre pour le compteur, le tableau et la CLI.
+4. Pour une comparaison, déclarer le contrôle dans `src/contracts.ts` et son unité de comptage dans `src/compare.ts`. Distinguer une cible, une page source et un couple source-cible. Vérifier les quatre états, notamment le retrait du lien sur une source relue et le cas d’une cible jamais revisitée.
+5. Relier les questions reconnues au contrôle dans `src/comparison-chat.ts`. Vérifier que la fenêtre, la CLI et les exports retrouvent les mêmes lignes. Si le texte transmis à un agent évolue, mettre à jour les tests de confidentialité et l’aperçu du consentement.
+
+Pour changer le seuil d’un contrôle existant, une règle JSON suffit. Les seuls champs admis sont `version` (1), `name`, `check` et `threshold`. Un fichier de règle peut peser jusqu’à 64 Kio. Tester la valeur exacte du seuil et son dépassement. Seules les lignes `new` comptent. Le dépassement donne une régression même si la couverture est partielle. Sinon, des données insuffisantes doivent produire le code 2, un succès le code 0 et une entrée invalide le code 3.
+
+## Préserver l’historique et les exports
+
+Toute modification du schéma SQLite doit conserver les identifiants, les dates et le texte des instantanés existants. Utiliser une transaction, tester deux ouvertures successives, la suppression en cascade et le retour en arrière en cas d’erreur. Une information absente d’un ancien audit reste inconnue. Les tests de référence sont dans [`tests/history.test.ts`](tests/history.test.ts) et [`tooling/migration-smoke.mjs`](tooling/migration-smoke.mjs).
+
+Pour les rapports, vérifier le masquage des paramètres d’URL **après** le calcul, le maintien des observations distinctes, l’option `--include-query` et la neutralisation des formules CSV. L’export brut d’un audit contient les paramètres et les métadonnées d’origine. Employer des données fictives, même pour les tests d’erreur.
+
+## Ajouter un fournisseur
+
+Utiliser un protocole public ou un binaire officiel installé par l’utilisateur. Conserver l’authentification chez le fournisseur. Vérifier les conditions d’intégration de l’éditeur. Couvrir les cas de déconnexion, d’annulation, de dépassement de délai, de résultat incomplet et de refus de l’utilisateur. Les tests de routine ne doivent jamais dépenser le quota d’un compte.
+
+## Partager une modification
+
+Indiquer la version du système, la version de Node, les tests exécutés et les limites observées. Utiliser uniquement des exemples fictifs dans les rapports publics. Ne pas joindre de sauvegardes SQLite, exports clients, identifiants, fichiers propriétaires ou extraits décompilés. Expliquer l’origine de chaque nouvelle dépendance et vérifier sa licence.
+
+Pour tester le parcours réel facultatif sur une page publique de l’IANA, exécuter `SILLAGE_LIVE_TEST=1 npm run test:desktop`. Ce test utilise un profil temporaire distinct et n’appelle aucun modèle.
+
+Pour vérifier le paquet Apple Silicon, tester les deux parcours avec le binaire effectivement généré.
+
+```sh
+npm run package:mac
+env -u ELECTRON_RUN_AS_NODE -u SILLAGE_LIVE_TEST node tooling/smoke.mjs dist/Sillage-darwin-arm64/Sillage.app
+env -u ELECTRON_RUN_AS_NODE node tooling/migration-smoke.mjs dist/Sillage-darwin-arm64/Sillage.app
+```
+
+## Vérifier un changement de collecte
+
+Le script `npm run benchmark` reconstruit deux sites synthétiques de 1 000 et 10 000 URL. Il vérifie la reprise, l’intégrité du graphe et l’archivage. Comparer les résultats avec les [conditions de mesure](docs/performance.md). Un test de reprise après arrêt brutal utilise un processus enfant et une base jetable.
+
+Les tests de bureau incluent un rendu Chromium avec un script et du JSON, ainsi qu’un cycle complet de suspension, fermeture, redémarrage et reprise. Le transport fictif de ce dernier est injecté dans un répertoire temporaire par le test. Aucune option de l’application distribuée ne permet d’activer ce transport.
+
+Pour une nouvelle version, suivre le [guide de distribution](docs/distribution.md). Pour signaler une vulnérabilité, lire [SECURITY.md](SECURITY.md) avant de créer une issue.

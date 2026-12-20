@@ -1,0 +1,79 @@
+import { useEffect, useRef, useState } from 'react'
+import { Check, CodeXml, FileCode2, X } from 'lucide-react'
+import type { ScanConfig } from './bridge.ts'
+
+export function ScanOptions({
+  config,
+  save,
+  close,
+}: {
+  config: ScanConfig
+  save: (config: ScanConfig) => void
+  close: () => void
+}) {
+  const [javascript, setJavascript] = useState(config.javascript)
+  const [sitemap, setSitemap] = useState(config.sitemap ?? '')
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const node = dialog.current!
+    node.showModal()
+    return () => node.close()
+  }, [])
+  return (
+    <dialog aria-labelledby="opts-title" ref={dialog} onCancel={close} className="scanOptions">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          save({ javascript, sitemap: sitemap.trim() || undefined })
+        }}
+      >
+        <div>
+          <h2 id="opts-title">Options du crawl</h2>
+          <button type="button" aria-label="Fermer les options" onClick={close}>
+            <X size={18} />
+          </button>
+        </div>
+        <label htmlFor="xml">
+          <FileCode2 size={17} />
+          Sitemap XML <small>Facultatif</small>
+        </label>
+        <input
+          id="xml"
+          type="text"
+          spellCheck={false}
+          placeholder="/sitemap.xml"
+          maxLength={4096}
+          value={sitemap}
+          onChange={(e) => setSitemap(e.target.value)}
+        />
+        <p>
+          Indique un chemin ou une adresse du même site. Sillage explore d’abord les liens, puis les URL
+          supplémentaires du sitemap dans la limite choisie.
+        </p>
+        <label htmlFor="js">
+          <CodeXml size={17} />
+          Rendu JavaScript
+          <input
+            id="js"
+            type="checkbox"
+            checked={javascript}
+            onChange={(e) => setJavascript(e.target.checked)}
+          />
+        </label>
+        <p>
+          Chromium exécute les scripts dans une session isolée. Les scripts et données du même site
+          peuvent entraîner des requêtes supplémentaires. Les ressources tierces sont bloquées.
+        </p>
+        <div>
+          <button type="button" className="export" onClick={close}>
+            Annuler
+          </button>
+          <button className="primary">
+            <Check size={16} />
+            Appliquer
+          </button>
+        </div>
+      </form>
+    </dialog>
+  )
+}

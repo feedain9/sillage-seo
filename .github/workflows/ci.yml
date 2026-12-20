@@ -1,0 +1,31 @@
+name: Vérifications de Sillage
+
+'on':
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS ARM64 · Node 24
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      SILLAGE_LIVE_TEST: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+          architecture: arm64
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm exec -- install-electron
+      - run: npm run check
+      - run: npm run test:desktop
+      - run: npm run package:mac
