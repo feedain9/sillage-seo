@@ -1,3 +1,5 @@
+import { SessionMenu, SessionHelp, useSessions } from './sessions.tsx'
+import { agentNames as agents } from '../src/session.ts'
 import { Workspace } from './workspace.tsx'
 import { PanelsTopLeft } from 'lucide-react'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
@@ -30,7 +32,6 @@ import {
   Bot,
   LoaderCircle,
   ArrowRight,
-  Check,
   SlidersHorizontal,
   ArrowRightLeft,
   MousePointer2,
@@ -59,7 +60,6 @@ import type { Mode, Snapshot, ScanConfig } from './bridge.ts'
 import './ui.css'
 
 const api = window.sillage
-const agents = { local: 'Analyse locale', codex: 'Codex', claude: 'Claude Code', ollama: 'Ollama' }
 const questions = [
   'Quelles pages pointent vers des 404 ?',
   'Quels liens vers des 404 sont nouveaux ?',
@@ -145,16 +145,9 @@ function App() {
   const [limit, setLimit] = useState(20)
   const [tools, setTools] = useState(false)
   const [automatic, setAutomatic] = useState(false)
-  const [models, setModels] = useState<string[]>([])
-  const [model, setModel] = useState('')
+  const session = useSessions()
+  const { mode, models, model, setModel } = session
   const [evidence, setEvidence] = useState<ChatReply['evidence']>()
-  function refreshModels() {
-    void api.providers().then(setStatuses)
-    void api.ollamaModels().then((items) => {
-      setModels(items)
-      setModel((current) => (items.includes(current) ? current : (items[0] ?? '')))
-    })
-  }
   const [map, setMap] = useState<{ tab: MapTab; url?: string }>()
   const [paused, setPaused] = useState<Pending | null>(null)
   const [config, setConfig] = useState<ScanConfig>({ javascript: false })
@@ -170,10 +163,8 @@ function App() {
   const [selected, setSelected] = useState<Page>()
   const [question, setQuestion] = useState('')
   const [messages, setMessages] = useState<Message[]>([])
-  const [mode, setMode] = useState<Mode>('local')
   const [options, setOptions] = useState(false)
   const [comparison, setComparison] = useState<Focus>()
-  const [statuses, setStatuses] = useState<Awaited<ReturnType<typeof api.providers>>>([])
   const input = useRef<HTMLInputElement>(null)
   const chat = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -308,6 +299,7 @@ function App() {
       if (!item.focus && !item.map) view(item.filter, item.evidence)
     } catch (e) {
       setQuestion(q)
+      if (mode === 'codex' || mode === 'claude') void session.refresh()
       setNotice(errorText(e))
     } finally {
       setBusy(null)
@@ -347,7 +339,6 @@ function App() {
     },
   ] as const
   const domain = data ? new URL(data.seed).hostname : ''
-  const active = statuses.find((s) => s.id === mode)
   const items = match.slice(cursor, cursor + size)
   if (tools && snapshot)
     return (
@@ -923,48 +914,7 @@ function App() {
             )}
           </div>
           <div className="composer">
-            {options && (
-              <div className="options">
-                <div className="chatHead">
-                  <strong>Mode de réponse</strong>
-                  <button title="Actualiser les connexions" onClick={refreshModels}>
-                    <RotateCw size={15} />
-                  </button>
-                </div>
-                {(Object.keys(agents) as Mode[]).map((k) => {
-                  const s = statuses.find((s) => s.id === k)
-                  return (
-                    <button
-                      key={k}
-                      onClick={() => {
-                        setMode(k)
-                        setOptions(false)
-                      }}
-                    >
-                      <span>
-                        {agents[k]}
-                        <small>
-                          {k === 'local'
-                            ? 'Filtres et compteurs hors ligne'
-                            : k === 'ollama'
-                              ? models.length
-                                ? models.length + ' modèle(s) sur ce Mac'
-                                : 'Vérifie Ollama et tes modèles'
-                              : !s
-                                ? 'Vérification…'
-                                : s.connected
-                                  ? 'Connecté · ' + s.version
-                                  : s.installed
-                                    ? 'Déconnecté · ' + s.version
-                                    : 'CLI non détecté'}
-                        </small>
-                      </span>
-                      {k === mode && <Check size={16} />}
-                    </button>
-                  )
-                })}
-              </div>
-            )}
+            {options && <SessionMenu state={session} close={() => setOptions(false)} />}
             {mode === 'ollama' &&
               (models.length ? (
                 <label className="ollamaModel">
@@ -986,12 +936,8 @@ function App() {
                   puis actualise les connexions.
                 </p>
               ))}
-            {mode !== 'local' && active && !active.connected && (
-              <p className="login">
-                {!active.installed ? 'Installe le CLI officiel. ' : ''}Dans le Terminal, lance{' '}
-                <code>{mode === 'codex' ? 'codex login' : 'claude auth login'}</code> puis actualise les
-                connexions.
-              </p>
+            {session.missing && (
+              <SessionHelp key={session.missing} id={session.missing} state={session} />
             )}
             <form
               onSubmit={(e) => {
@@ -1019,18 +965,14 @@ function App() {
                   disabled={!!busy}
                   aria-expanded={options}
                   onClick={() => {
-                    if (!options) refreshModels()
+                    if (!options) {
+                      void session.refresh()
+                      if (mode === 'ollama') void session.refreshModels()
+                    }
                     setOptions(!options)
                   }}
                 >
-                  <span
-                    className={
-                      'dot ' +
-                      (mode === 'local' || (mode === 'ollama' && model) || active?.connected
-                        ? 'ok'
-                        : '')
-                    }
-                  />
+                  <span className={'dot ' + (mode !== 'ollama' || model ? 'ok' : '')} />
                   {agents[mode]}
                   <ChevronDown size={13} />
                 </button>
@@ -1051,11 +993,13 @@ function App() {
               </div>
             </form>
             <small>
-              {mode === 'local'
-                ? 'Sans IA · Aucune donnée envoyée'
-                : mode === 'ollama'
-                  ? 'Envoi local après confirmation'
-                  : 'Question et compteurs après confirmation'}
+              {session.checking && !session.sessions.length && session.choice === 'auto'
+                ? 'Vérification des sessions du Mac…'
+                : mode === 'local'
+                  ? 'Sans IA · Aucune donnée envoyée'
+                  : mode === 'ollama'
+                    ? 'Envoi local après confirmation'
+                    : 'Session du Mac · envoi après confirmation'}
             </small>
           </div>
         </aside>

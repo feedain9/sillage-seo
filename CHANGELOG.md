@@ -1,5 +1,12 @@
 # Historique des versions
 
+## 0.4.1 · 20 décembre 2026
+
+- Le chat reconnaît les sessions actives de Codex et Claude Code au démarrage. Il retient le mode choisi sur le Mac et permet d’actualiser la connexion après authentification dans le Terminal.
+- Chaque aperçu permet de répondre localement à la question sans perdre le choix de l’assistant. Une session explicitement choisie et déconnectée ne provoque aucun transfert vers un autre fournisseur.
+- Ollama reste disponible sous **Autres modèles**. La détection automatique ne contacte plus son serveur.
+- Les tests Electron reproduisent la déconnexion et le retour d’une session avec des exécutables fictifs.
+
 ## 0.4.0 · 20 décembre 2026
 
 - Le chat combine statuts, liens, profondeur, texte et critères SEO. Chaque sélection peut être rouverte. Ollama rejoint Codex et Claude Code pour les explications facultatives.

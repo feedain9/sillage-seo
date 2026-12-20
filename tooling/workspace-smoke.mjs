@@ -105,6 +105,8 @@ try {
   }
   await click('Retour au crawl')
   await click('Analyse locale')
+  assert.equal(await win.locator('.options button').filter({ hasText: 'Ollama' }).count(), 0)
+  await click('Autres modèles')
   await win.locator('.options button').filter({ hasText: 'Ollama' }).click()
   if (process.env.SILLAGE_TEST_OLLAMA === '1') {
     await win.getByLabel('Modèle Ollama').selectOption('qwen2.5:0.5b')

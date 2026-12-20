@@ -33,9 +33,15 @@ import type { Mode, Pair, ScanConfig } from './bridge.ts'
 
 process.env.PATH = [
   join(homedir(), '.local/bin'),
+  join(homedir(), '.npm-global/bin'),
+  join(homedir(), '.volta/bin'),
+  join(homedir(), '.bun/bin'),
+  join(homedir(), '.nvm/current/bin'),
+  join(homedir(), '.local/share/fnm/aliases/default/bin'),
   '/opt/homebrew/bin',
   '/usr/local/bin',
-  process.env.PATH,
+  // Finder does not inherit the login shell. Do not discover CLIs in a project's PATH on startup.
+  ...(app.isPackaged ? ['/usr/bin', '/bin'] : [process.env.PATH]),
 ].join(':')
 const url = pathToFileURL(join(__dirname, 'index.html')).href
 let win: BrowserWindow | null = null
@@ -327,12 +333,15 @@ function register() {
           detail:
             (mode === 'ollama'
               ? 'Modèle local ' + model + ' sur 127.0.0.1:11434. Vérifie le contenu transmis.\n\n'
-              : 'La connexion du logiciel installé sera utilisée. Cet envoi peut consommer ton quota. Vérifie le contenu transmis.\n\n') +
+              : 'La session de ' +
+                name +
+                ' sur ce Mac sera utilisée. Cette demande peut consommer ton quota. Vérifie le contenu transmis.\n\n') +
             prompt,
-          buttons: ['Annuler', 'Envoyer'],
+          buttons: ['Annuler', 'Envoyer', 'Analyse locale'],
           defaultId: 0,
           cancelId: 0,
         })
+        if (response === 2) return result
         if (response !== 1) throw new Error('Envoi annulé.')
         return {
           ...result,

@@ -9,7 +9,16 @@ import { askAgent, providers, type Provider } from '../src/providers.ts'
 async function fixture(t: TestContext, binaries: Provider[] = ['codex', 'claude']) {
   const dir = await mkdtemp(join(tmpdir(), 'seo-fake-cli-'))
   const previous = process.env
-  process.env = { PATH: dir, HOME: dir, SECRET_FOR_TEST: 'non transmissible' }
+  process.env = {
+    PATH: dir,
+    HOME: dir,
+    SECRET_FOR_TEST: 'non transmissible',
+    CODEX_HOME: join(dir, 'profil-codex'),
+    CLAUDE_CONFIG_DIR: join(dir, 'profil-claude'),
+    OPENAI_API_KEY: 'fictif',
+    ANTHROPIC_API_KEY: 'fictif',
+    CLAUDE_CODE_OAUTH_TOKEN: 'fictif',
+  }
   t.after(async () => {
     process.env = previous
     await rm(dir, { recursive: true, force: true })
@@ -24,7 +33,9 @@ const cli = require('node:path').basename(process.argv[1])
 const args = process.argv.slice(2)
 const send = data => console.log(JSON.stringify(data))
 const stdin = fs.readFileSync(0, 'utf8')
-assert.equal(process.env.SECRET_FOR_TEST, undefined)
+for(const key of ['SECRET_FOR_TEST','OPENAI_API_KEY','ANTHROPIC_API_KEY','CLAUDE_CODE_OAUTH_TOKEN']) assert.equal(process.env[key],undefined)
+assert.equal(process.env.CODEX_HOME,cli==='codex'?process.env.HOME+'/profil-codex':undefined)
+assert.equal(process.env.CLAUDE_CONFIG_DIR,cli==='claude'?process.env.HOME+'/profil-claude':undefined)
 assert.deepEqual(fs.readdirSync('.'), [])
 if (args[0] === '--version') {
   console.log(cli + ' 1.2.3')

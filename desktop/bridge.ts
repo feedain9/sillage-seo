@@ -1,14 +1,15 @@
+import type { Mode } from '../src/session.ts'
 import type { GoogleBridge } from '../src/google-types.ts'
 import type { ReportOptions } from '../src/report.ts'
 import type { Job, ScheduleAction } from '../src/schedule.ts'
 import type { Crawl } from '../src/types.ts'
 import type { Entry } from '../src/history.ts'
 import type { ChatReply } from '../src/comparison-chat.ts'
-import type { providers, Provider } from '../src/providers.ts'
+import type { providers } from '../src/providers.ts'
 import type { Check, Rule, Comparison } from '../src/contracts.ts'
 
 export type ScanConfig = { javascript: boolean; sitemap?: string }
-export type Mode = 'local' | 'ollama' | Provider
+export type { Mode } from '../src/session.ts'
 export type Snapshot = { id: number; data: Crawl }
 export type Pair = { a: number; b: number }
 export type Bridge = GoogleBridge & {

@@ -15,15 +15,38 @@ Dans le champ de l’assistant, essayer les formulations suivantes sur la démon
 
 Chaque réponse conserve son propre bouton de résultats. L’utiliser pour retrouver les lignes après une autre question. La recherche réduit ces lignes, la croix retire la sélection et un clic sur une ligne ouvre les détails. Les règles reconnaissent des constructions françaises et des critères précis. Chaque question est analysée séparément. Vérifier les filtres interprétés, surtout avec une formulation ambiguë ou des données partielles.
 
-## Demander une explication
+## Utiliser sa session sur le Mac
 
-**Analyse locale** fonctionne sans modèle. Pour demander un commentaire, sélectionner Codex, Claude Code ou Ollama dans le menu sous le champ. L’aperçu indique exactement la consigne et les compteurs proposés. Vérifier le texte de la question, qui peut lui-même contenir des noms, URL ou informations confidentielles. Une annulation empêche l’envoi.
+Au premier démarrage, le chat interroge les logiciels installés sur le Mac. Cette vérification ne demande aucune génération. L’application n’a pas de formulaire de clé ou de mot de passe. Elle lance le programme officiel qui gère sa propre connexion. Le fournisseur reçoit les demandes confirmées et les décompte selon le compte utilisé.
+
+| Mode choisi | Au prochain démarrage |
+|---|---|
+| Automatique | Codex si connecté, sinon Claude Code si connecté. Sans session disponible, les règles locales répondent. |
+| Codex ou Claude Code | Le logiciel choisi est conservé. Si sa session est indisponible, le chat reste en local jusqu’à la reconnexion. |
+| Analyse locale | Aucun modèle requis. Les états des logiciels sont vérifiés seulement si on ouvre le menu. |
+
+Le menu sous le champ de question permet de changer de mode et d’actualiser les connexions. Si un logiciel installé est déconnecté, le sélectionner, copier sa commande de connexion, la lancer dans le Terminal et suivre les indications du logiciel. Revenir dans Sillage puis cliquer sur **Vérifier** si nécessaire. Pour changer de compte, effectuer l’opération dans le logiciel concerné.
+
+| Programme | Vérifier dans le Terminal | Ouvrir une session |
+|---|---|---|
+| [Codex](https://developers.openai.com/codex/auth/) | `codex login status` | `codex login` |
+| [Claude Code](https://code.claude.com/docs/en/cli-reference) | `claude auth status` | `claude auth login` |
+
+Ne jamais publier la sortie brute des commandes d’état, qui peut contenir des informations de compte. Le menu expose uniquement le nom et la version du logiciel, sa détection et son état de connexion. Un logiciel connecté peut encore refuser une demande selon son quota, sa version ou la politique de l’organisation. Les [conditions d’Anthropic](https://code.claude.com/docs/en/legal-and-compliance) s’appliquent à l’utilisation de Claude Code.
+
+### Si le Terminal et Sillage affichent des états différents
+
+Vérifier l’emplacement du CLI avec `command -v codex` ou `command -v claude`. Depuis le Finder, Sillage cherche dans les emplacements habituels de macOS, Homebrew, `~/.local/bin`, `~/.npm-global/bin`, Volta, Bun et les liens courants NVM ou fnm. Un alias défini dans le shell n’est pas un exécutable. Pour un profil personnalisé, lancer l’exécutable de Sillage depuis un environnement qui définit `CODEX_HOME` ou `CLAUDE_CONFIG_DIR` avec un chemin absolu. Seul le logiciel concerné reçoit son propre chemin de profil. Les clés d’API ou jetons du shell ne sont pas transmis aux processus.
+
+### Confirmer une question
+
+L’aperçu indique le fournisseur, les consignes, les compteurs et la question. Vérifier tout contenu collé dans le texte. **Annuler** ferme l’aperçu sans envoi et rend la question modifiable. **Analyse locale** utilise les règles locales pour ce tour. **Envoyer** appelle le programme sélectionné et affiche son commentaire après les observations locales. Une demande refusée ou interrompue n’est jamais rejouée chez un autre fournisseur.
 
 ## Utiliser Ollama
 
 Installer [Ollama](https://ollama.com/download/mac) séparément. Avec le service local actif, télécharger un modèle compatible avec la mémoire disponible. Par exemple, pour un essai léger dans le Terminal, lancer `ollama pull qwen2.5:0.5b`. Ce petit modèle convient à un essai de connexion. Vérifier ses explications avec les observations locales avant d’agir.
 
-1. Dans le menu des modes de réponse, actualiser les connexions et choisir **Ollama**.
+1. Sous le champ de question, ouvrir **Autres modèles → Ollama**. Le mode automatique ne teste pas le serveur Ollama.
 2. Sélectionner un modèle installé, poser une question et lire l’aperçu.
 3. Après confirmation, comparer le commentaire fourni par le modèle aux URL sélectionnées par Sillage.
 

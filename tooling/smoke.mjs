@@ -13,7 +13,7 @@ try {
   app = await electron.launch({
     executablePath: built ? resolve(built, 'Contents/MacOS/Sillage') : executable,
     args: [...(built ? [] : [resolve('dist/app')]), '--user-data-dir=' + profile],
-    env: { ...process.env, HOME: profile, PATH: '/usr/bin:/bin' },
+    env: { TMPDIR: profile, HOME: profile, PATH: '/usr/bin:/bin' },
     timeout: 20000,
   })
   const win = await app.firstWindow({ timeout: 15000 })

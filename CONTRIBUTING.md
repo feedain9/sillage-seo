@@ -50,11 +50,12 @@ env -u ELECTRON_RUN_AS_NODE -u SILLAGE_LIVE_TEST node tooling/smoke.mjs dist/Sil
 env -u ELECTRON_RUN_AS_NODE node tooling/migration-smoke.mjs dist/Sillage-darwin-arm64/Sillage.app
 env -u ELECTRON_RUN_AS_NODE node tooling/workspace-smoke.mjs dist/Sillage-darwin-arm64/Sillage.app
 env -u ELECTRON_RUN_AS_NODE node tooling/google-smoke.mjs dist/Sillage-darwin-arm64/Sillage.app
+env -u ELECTRON_RUN_AS_NODE node tooling/session-smoke.mjs dist/Sillage-darwin-arm64/Sillage.app
 ```
 
 ## Vérifier les connecteurs
 
-`npm run test:desktop` utilise des profils jetables. Le parcours Google simule l’import d’un jeton, l’annulation de la confirmation et les réponses des trois services. Le client MCP interroge le serveur compilé sur des données fictives. Les tests de routine ne demandent aucune génération à un modèle.
+`npm run test:desktop` utilise des profils jetables. Le parcours des sessions utilise deux exécutables fictifs. Il teste la sélection, la confirmation, la reconnexion, le mode hors ligne et la persistance du choix. Le parcours Google simule l’import d’un jeton, l’annulation de la confirmation et les réponses des trois services. Le client MCP interroge le serveur compilé sur des données fictives. Les tests de routine ne demandent aucune génération à un modèle.
 
 Pour tester Ollama sur une machine disposant du modèle local `qwen2.5:0.5b`, lancer `SILLAGE_TEST_OLLAMA=1 node tooling/workspace-smoke.mjs` après la compilation. Ce test accepte automatiquement la confirmation pour une question fixe sur la démonstration. Ne jamais utiliser un profil réel ni activer cette option sur un service non maîtrisé.
 

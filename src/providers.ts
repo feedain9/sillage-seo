@@ -61,13 +61,16 @@ function environment(id: Provider): NodeJS.ProcessEnv {
     .filter(isAbsolute)
     .map(normalize)
     .filter((dir) => dir !== process.cwd() && !dir.split(sep).includes('node_modules'))
+  // Only delegate the CLI's own profile directory. Never parse credential files or pass host API keys.
   const homeKey = id === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR'
+  const profile = process.env[homeKey]
+  if (profile && !isAbsolute(profile)) throw new Error('Dossier du profil non absolu.')
   return {
     HOME: process.env.HOME,
     PATH: dirs.join(delimiter),
     LANG: 'en_US.UTF-8',
     TMPDIR: process.env.TMPDIR,
-    [homeKey]: process.env[homeKey],
+    [homeKey]: profile || undefined,
   }
 }
 

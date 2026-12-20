@@ -1,6 +1,6 @@
 # Sillage
 
-**Sillage 0.4.0 est un crawler SEO open source pour Mac Apple Silicon.** Explorez un site public, interrogez les données en français et retrouvez les pages qui justifient chaque diagnostic. Programmez une nouvelle visite pour vérifier les corrections. Le moteur, les rapports et la démonstration fonctionnent sans compte.
+**Sillage 0.4.1 est un crawler SEO open source pour Mac Apple Silicon.** Explorez un site public, interrogez les données en français et retrouvez les pages qui justifient chaque diagnostic. Programmez une nouvelle visite pour vérifier les corrections. Sillage peut utiliser la session de Codex ou de Claude Code déjà ouverte sur le Mac. Le moteur, les rapports et la démonstration fonctionnent sans compte.
 
 [**Télécharger la version Mac et les sources**](https://github.com/feedain9/sillage-seo/releases/latest) · [Vérifications GitHub Actions](https://github.com/feedain9/sillage-seo/actions/workflows/ci.yml)
 
@@ -26,7 +26,7 @@ Ouvrir **Outils** en haut de la fenêtre. La démonstration permet de tester les
 
 | Objectif | Parcours |
 |---|---|
-| Interroger les données | [Chat et Ollama](docs/chat.md) · combiner un statut, une profondeur et des défauts SEO. Demander une explication facultative à Ollama, Codex ou Claude Code. |
+| Interroger les données | [Chat, Codex et Claude Code](docs/chat.md) · combiner un statut, une profondeur et des défauts SEO. Demander une explication avec la session de son choix. |
 | Explorer un audit depuis un agent | [Serveur MCP](docs/mcp.md) · sept outils de consultation sur une capture. Le lancement d’un crawl demande une autorisation de domaine au démarrage du serveur. |
 | Croiser trafic et technique | [Google](docs/google.md) · afficher les clics Search Console, les sessions GA4 et les résultats de laboratoire PageSpeed Insights en face de chaque URL. |
 | Examiner l’accès des robots IA | [Audit GEO](docs/geo.md) · voir les décisions de robots.txt, les données structurées et les références externes observées. Ces signaux ne prédisent aucune citation. |
@@ -70,18 +70,17 @@ Un dépassement prouvé déclenche une régression même si une partie du site r
 
 ## Choisir le mode de réponse
 
-Le bouton **Analyse locale** se trouve sous le champ de question.
+Le sélecteur sous le champ de question affiche le mode actif. Au premier lancement, **Automatique** demande aux deux logiciels installés leur état de connexion. Il choisit Codex si sa session est active, puis Claude Code si seul celui-ci est connecté. Sans session, le chat utilise **Analyse locale**. Le [guide de connexion](docs/chat.md#utiliser-sa-session-sur-le-mac) détaille les profils et le dépannage.
 
 | Mode | Fonctionnement |
 |---|---|
 | Analyse locale | Des règles reconnaissent certaines questions en français et ouvrent le filtre associé, sans appel à un modèle. Essayer « bilan », « quels titres sont dupliqués ? » ou « quelles pages sont en noindex ? ». |
-| Ollama | [Choisir un modèle installé](docs/chat.md#utiliser-ollama) et confirmer l’envoi à la boucle locale. |
 | Codex | Utilise le [CLI officiel](https://learn.chatgpt.com/docs/non-interactive-mode) installé séparément. Connexion dans le Terminal avec `codex login`. |
 | Claude Code | Utilise le [CLI officiel](https://code.claude.com/docs/en/headless) installé séparément. Connexion dans le Terminal avec `claude auth login`. Consulter les [conditions d’Anthropic](https://code.claude.com/docs/en/legal-and-compliance) pour la mise à disposition dans un produit tiers. |
 
-Le menu permet d’actualiser les connexions. Les deux CLI sont facultatifs. Ils gardent la gestion de leurs identifiants. Le projet ne les redistribue pas. Les options utilisées ont été préparées pour Codex 0.179.0 et Claude Code 2.1.353. Le compte, la version du CLI et les politiques de l’organisation peuvent limiter leur utilisation.
+Sillage mémorise le mode choisi. Si le logiciel sélectionné se déconnecte, le chat repasse en local et permet de vérifier la reconnexion. L’option **Autres modèles** donne accès à [Ollama](docs/chat.md#utiliser-ollama) sur demande. Les deux CLI sont facultatifs. Ils gardent la gestion de leurs identifiants. Le projet ne les redistribue pas. Les options utilisées ont été préparées pour Codex 0.179.0 et Claude Code 2.1.353. Le compte, la version du CLI et les politiques de l’organisation peuvent limiter leur utilisation.
 
-**Avant chaque envoi**, une boîte de dialogue affiche la question, les consignes et les compteurs. L’appel au fournisseur peut consommer son quota. Le texte saisi est transmis intégralement, y compris les informations que l’on y colle. Sillage n’ajoute automatiquement ni le nom de domaine, ni les URL, ni le HTML. Chaque question est indépendante. L’explication IA reste distincte des lignes sélectionnées par les règles locales.
+**Avant chaque envoi**, une boîte de dialogue affiche la question, les consignes et les compteurs. Choisir **Analyse locale** dans cet aperçu pour traiter cette question sur le Mac sans changer sa préférence. **Envoyer** peut consommer le quota du fournisseur. Le texte saisi est transmis intégralement, y compris les informations que l’on y colle. Sillage n’ajoute automatiquement ni le nom de domaine, ni les URL, ni le HTML. Chaque question est indépendante. L’explication IA reste distincte des lignes sélectionnées par les règles locales.
 
 ## Périmètre du crawl
 
