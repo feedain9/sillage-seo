@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
 import executable from 'electron'
+import { promptFor } from '../src/audit.ts'
+import { demo } from '../src/demo.ts'
 
 const profile = await mkdtemp(join(tmpdir(), 'sillage-sessions-'))
 const bin = join(profile, '.local', 'bin')
@@ -58,6 +60,7 @@ const claudeCatalog = {
   },
 }
 const question = 'Montre les 301'
+const expectedPrompt = promptFor(await demo(), question) + '\n' + JSON.stringify({ resultats: 2 })
 const errors = []
 let app
 delete process.env.ELECTRON_RUN_AS_NODE
@@ -148,15 +151,10 @@ async function start() {
       if (process.env.HOME !== profile) throw new Error('Profil inattendu')
       process.env.PATH = bin
       BrowserWindow.getAllWindows()[0].setSize(1080, 680)
-      globalThis.previews = []
-      dialog.showMessageBox = async (_window, options) => {
-        globalThis.previews.push(options)
-        const allowed = globalThis.allowOnce
-        globalThis.allowOnce = undefined
-        if (allowed === 'local') return { response: options.buttons.indexOf('Analyse locale') }
-        if (!allowed || !options.message.includes(allowed) || process.env.PATH !== bin)
-          return { response: 0 }
-        return { response: options.buttons.indexOf('Envoyer') }
+      globalThis.dialogs = 0
+      dialog.showMessageBox = async () => {
+        globalThis.dialogs++
+        return { response: 0 }
       }
     },
     { profile, bin },
@@ -245,7 +243,11 @@ async function resetChoice(win) {
   assert.equal(await mode(win).getAttribute('data-effort'), '')
 }
 
-async function checkArguments(id, preview, custom) {
+async function noDialog() {
+  assert.equal(await app.evaluate(() => globalThis.dialogs), 0, 'Le chat doit envoyer sans dialogue')
+}
+
+async function checkArguments(id, custom) {
   const args = (await readFile(join(profile, id + '.args'), 'utf8')).trimEnd().split('\n')
   const values = (flag) => args.flatMap((arg, i) => (arg === flag ? [args[i + 1]] : []))
   assert.deepEqual(values('--model'), custom ? [models[id]] : [])
@@ -255,27 +257,42 @@ async function checkArguments(id, preview, custom) {
     assert.equal(reasoning.length, 1)
     assert.match(reasoning[0], /^model_reasoning_effort=(?:"high"|high)$/)
   } else assert.deepEqual(reasoning, [])
-  assert.equal(preview.detail.includes(models[id]), custom)
-  assert.equal(preview.detail.includes('high'), custom)
+  assert.ok(!args.includes(question))
+  const prompt = await readFile(join(profile, id + '.prompt'), 'utf8')
+  assert.equal(prompt, expectedPrompt)
+  assert.ok(!prompt.includes(marker))
+  assert.doesNotMatch(prompt, /maison-orme|https?:|\/boutique|\/soldes|Résultat fictif/i)
 }
 
-async function submit(win, id) {
+async function submit(win, id, click = false) {
   const next = await win.locator('.turn').count()
+  assert.equal(await app.evaluate(() => process.env.PATH), bin)
+  assert.equal(await mode(win).getAttribute('data-provider'), id ?? 'local')
+  const destination = win.locator('#chat-destination')
+  assert.equal(
+    await destination.innerText(),
+    id ? 'Question et compteurs envoyés à ' + labels[id] : 'Sans IA · Aucune donnée envoyée',
+  )
   if (id) {
     const status = await win.evaluate(() => window.sillage.providers())
     assert.ok(!JSON.stringify(status).includes(marker))
     assert.ok(status.some((s) => s.id === id && s.version === versions[id] && s.connected))
-    await app.evaluate((_e, name) => {
-      globalThis.allowOnce = name
-    }, labels[id])
   }
   const input = win.getByLabel('Question', { exact: true })
   await input.fill(question)
-  await input.press('Enter')
+  const send = win.getByRole('button', { name: 'Envoyer', exact: true })
+  if (click) await send.click()
+  else {
+    await win.locator('.composer .send[aria-label="Envoyer"]:enabled').waitFor()
+    await input.press('Enter')
+  }
   return next
 }
 async function ask(win, id, custom = false) {
-  const next = await submit(win, id)
+  const before = await readFile(log, 'utf8')
+  // Pour chaque fournisseur, le bouton envoie le modèle choisi et Entrée teste les réglages par défaut.
+  const next = await submit(win, id, custom)
+  await win.locator('.turn').nth(next).locator('.evidence').waitFor()
   if (id) {
     const turn = win.locator('.turn').nth(next)
     await turn.getByText('Résultat fictif ' + id, { exact: true }).waitFor()
@@ -285,13 +302,12 @@ async function ask(win, id, custom = false) {
       assert.ok(caption.includes(selectedModel))
       assert.match(caption, /élevée/i)
     } else assert.match(caption, /par défaut/i)
-    const preview = await app.evaluate(() => globalThis.previews.at(-1))
-    const prompt = await readFile(join(profile, id + '.prompt'), 'utf8')
-    assert.ok(prompt.includes(question) && preview.detail.includes(prompt))
-    assert.ok(!prompt.includes('maison-orme.test') && !JSON.stringify(preview).includes(marker))
-    await checkArguments(id, preview, custom)
+    await checkArguments(id, custom)
   }
   await win.locator('.composer form button[aria-expanded]:enabled').waitFor()
+  await noDialog()
+  assert.equal(await win.locator('.turn').count(), next + 1)
+  assert.equal(await readFile(log, 'utf8'), before + (id ? id + '\n' : ''))
   assert.ok(!(await win.locator('body').innerText()).includes(marker))
 }
 
@@ -299,7 +315,6 @@ async function ask(win, id, custom = false) {
 // locale pour ce tour préserve l’assistant actif et le nombre d’envois.
 async function refusal(win, id) {
   const calls = await readFile(log, 'utf8')
-  const count = await app.evaluate(() => globalThis.previews.length)
   await writeFile(join(profile, 'refused'), '')
   const next = await submit(win, id)
   const kind = id === 'claude' ? 'quota' : 'rate_limit'
@@ -322,7 +337,7 @@ async function refusal(win, id) {
   await win.locator('.turn').nth(next).locator('.evidence').waitFor()
   await notice.waitFor({ state: 'hidden' })
   assert.equal(await win.locator('.turn').nth(next).locator('.responseModel').count(), 0)
-  assert.equal(await app.evaluate(() => globalThis.previews.length), count + 1)
+  await noDialog()
   assert.equal(await readFile(log, 'utf8'), calls + id + '\n')
   await checkChoice(win, id, true)
 }
@@ -332,24 +347,14 @@ try {
   let win = await start()
   await checkChoice(win, 'claude', false)
   await setChoice(win, 'claude')
-  await ask(win)
-  const previews = await app.evaluate(() => globalThis.previews)
-  assert.equal(previews.length, 1)
-  assert.ok(previews[0].detail.includes(question) && previews[0].message.includes('Claude Code'))
-  assert.equal(previews[0].cancelId, 0)
-  assert.equal(previews[0].defaultId, 0)
-  assert.deepEqual(previews[0].buttons, ['Annuler', 'Envoyer', 'Analyse locale'])
+  // Un saut de ligne et la répétition de la touche Entrée ne soumettent pas le brouillon.
+  const draft = win.getByLabel('Question', { exact: true })
+  await draft.fill(question)
+  await draft.press('Shift+Enter')
+  await draft.dispatchEvent('keydown', { key: 'Enter', repeat: true })
+  assert.equal(await draft.inputValue(), question + '\n')
+  await noDialog()
   assert.equal(await win.locator('.turn').count(), 0)
-  assert.equal(await readFile(log, 'utf8'), '')
-  await app.evaluate(() => {
-    globalThis.allowOnce = 'local'
-  })
-  await ask(win)
-  await win.getByText('2 sur 24 URL', { exact: true }).waitFor()
-  await selected(win, 'claude')
-  assert.equal(await win.locator('.turn').count(), 1)
-  assert.equal(await win.locator('.responseModel').count(), 0)
-  assert.equal(await app.evaluate(() => globalThis.previews.length), 2)
   assert.equal(await readFile(log, 'utf8'), '')
   await ask(win, 'claude', true)
   await refusal(win, 'claude')
@@ -366,7 +371,7 @@ try {
   await setChoice(win, 'codex')
   await ask(win, 'codex', true)
   await refusal(win, 'codex')
-  // Un changement de fournisseur conserve la question et attend une nouvelle confirmation.
+  // Changer de fournisseur conserve la question sans la renvoyer.
   await writeFile(join(profile, 'refused'), '')
   await submit(win, 'codex')
   await win.locator('.chatFailure').getByRole('button', { name: 'Passer à Claude Code' }).click()
@@ -381,6 +386,7 @@ try {
 
   assert.equal(await win.locator('html').getAttribute('data-theme'), 'dark')
   await win.getByRole('button', { name: 'Activer le thème clair' }).click()
+  await noDialog()
   await app.close()
   win = await start()
   assert.equal(await win.locator('html').getAttribute('data-theme'), 'light')
@@ -396,7 +402,7 @@ try {
   await model(win, 'claude').waitFor({ state: 'hidden' })
   await closeMenu(win)
   await checkChoice(win, 'codex', true)
-  // Le compte expire après l’aperçu. Le passage au mode local doit garder
+  // Le compte expire pendant la demande. Le passage au mode local doit garder
   // l’alerte et le brouillon, sans basculer la question chez Claude.
   await writeFile(join(profile, 'expire'), '')
   await submit(win, 'codex')
@@ -419,7 +425,7 @@ try {
   await win.locator('.login code').getByText('codex login', { exact: true }).waitFor()
   await ask(win)
   await win.getByText('2 sur 24 URL', { exact: true }).waitFor()
-  assert.equal(await app.evaluate(() => globalThis.previews.length), 1)
+  await noDialog()
   assert.equal(await readFile(log, 'utf8'), secondCalls)
   await writeFile(join(profile, 'codex-login'), '')
   await win.locator('.login').getByRole('button', { name: 'Vérifier', exact: true }).click()
@@ -438,6 +444,7 @@ try {
   await openModes(win)
   await option(win, 'Analyse locale').click()
   await selected(win, 'local')
+  await noDialog()
   await app.close()
   await writeFile(join(profile, 'no-catalog'), '')
   win = await start()
@@ -449,7 +456,7 @@ try {
   assert.ok(!(await win.evaluate(() => JSON.stringify(localStorage))).includes(marker))
   await ask(win)
   await win.getByText('2 sur 24 URL', { exact: true }).waitFor()
-  assert.equal(await app.evaluate(() => globalThis.previews.length), 0)
+  await noDialog()
   assert.equal(await readFile(log, 'utf8'), secondCalls + 'claude\ncodex\n')
   // Le catalogue a disparu. Le CLI doit fonctionner avec ses propres valeurs.
   await openModes(win)
@@ -473,7 +480,7 @@ try {
     .filter({ hasText: /Modèle indisponible/ })
     .first()
     .waitFor()
-  assert.equal(await app.evaluate(() => globalThis.previews.length), 0)
+  await noDialog()
   await resetChoice(win)
   await ask(win, 'codex')
   await rm(join(profile, 'no-catalog'))
@@ -483,9 +490,10 @@ try {
   await closeMenu(win)
   await checkChoice(win, 'codex', false)
   assert.equal(await readFile(log, 'utf8'), secondCalls + 'claude\ncodex\ncodex\n')
+  await noDialog()
   assert.deepEqual(errors, [])
   console.log(
-    'OK · menu, recherche, favoris, raccourcis, réflexion, quota, limite temporaire, brouillon, confirmation, mode local et reconnexion',
+    'OK · menu, recherche, favoris, raccourcis, réflexion, quota, limite temporaire, brouillon, envoi direct sans dialogue, mode local et reconnexion',
   )
 } finally {
   await app?.close()

@@ -19,6 +19,11 @@ try {
     timeout: 20000,
   })
   const win = await app.firstWindow({ timeout: 15000 })
+  // Exclure les CLI du Mac des essais du chat local, même si Finder les détecte.
+  await app.evaluate((_electron, dir) => {
+    if (process.env.HOME !== dir) throw new Error('Profil inattendu')
+    process.env.PATH = dir
+  }, profile)
   const errors = []
   win.on('pageerror', (e) => errors.push(e.message))
   win.setDefaultTimeout(7500)
@@ -112,14 +117,8 @@ try {
     await win.locator('.modelTrigger[data-provider=ollama]').click()
     await win.locator('.ollamaChoice').filter({ hasText: 'qwen2.5:0.5b' }).click()
     await app.evaluate(({ dialog }) => {
-      dialog.showMessageBox = async (_win, opts) => {
-        if (
-          !opts.message.includes('Ollama sur ce Mac') ||
-          !opts.detail.includes('qwen2.5:0.5b') ||
-          opts.detail.includes('maison-orme.test')
-        )
-          throw new Error('Modèle ou message inattendu.')
-        return { response: 1 }
+      dialog.showMessageBox = async () => {
+        throw new Error('Confirmation inattendue dans le chat.')
       }
     })
     await ask('Montre les 301', 2)

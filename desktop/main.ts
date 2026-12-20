@@ -28,7 +28,7 @@ import {
 import { pending } from '../src/checkpoint.ts'
 import { insightAnswer, insightPrompt } from '../src/insight-chat.ts'
 import { clearCheckpoint, runScan } from './runner.ts'
-import { validateOptions, requestedOptions, extendedEffort } from '../src/model-options.ts'
+import { validateOptions } from '../src/model-options.ts'
 import { ProviderError } from '../src/provider-errors.ts'
 import { providers, askAgent, modelCatalog } from '../src/providers.ts'
 import type { Mode, Pair, ScanConfig } from './bridge.ts'
@@ -313,13 +313,10 @@ function register() {
         if (mode === 'local') return result
         if (mode !== 'claude' && mode !== 'codex' && mode !== 'ollama')
           throw new Error('Assistant inconnu.')
-        const name =
-          mode === 'ollama' ? 'Ollama sur ce Mac' : mode === 'codex' ? 'Codex' : 'Claude Code'
         if (mode === 'ollama' && (!model || typeof model !== 'string'))
           throw new Error('Choisis un modèle Ollama installé.')
         const catalog = mode === 'ollama' ? undefined : await modelCatalog(mode)
         const options = catalog ? validateOptions(catalog, { model, effort }) : undefined
-        const summary = catalog && options ? requestedOptions(catalog, options) : ''
         signal.throwIfAborted()
         const prompt = result.map
           ? insightPrompt(result.text, question)
@@ -334,26 +331,6 @@ function register() {
                     google: googleResult ? googleSummary(win!, id) : undefined,
                   })
                 : '')
-        const { response } = await dialog.showMessageBox(win!, {
-          type: 'question',
-          message: 'Envoyer la question et les compteurs à ' + name + ' ?',
-          detail:
-            (mode === 'ollama'
-              ? 'Modèle local ' + model + ' sur 127.0.0.1:11434. Vérifie le contenu transmis.\n\n'
-              : 'La session de ' +
-                name +
-                ' sur ce Mac sera utilisée. Cette demande peut consommer ton quota.\n\n' +
-                summary +
-                (extendedEffort(effort)
-                  ? '\nCe niveau peut prendre plus de temps et consommer davantage de quota.'
-                  : '') +
-                '\n\nVérifie le contenu transmis.\n\n') + prompt,
-          buttons: ['Annuler', 'Envoyer', 'Analyse locale'],
-          defaultId: 0,
-          cancelId: 0,
-        })
-        if (response === 2) return result
-        if (response !== 1) return { failure: { kind: 'cancelled', message: 'Envoi annulé.' } }
         try {
           const explanation =
             mode === 'ollama'

@@ -67,14 +67,3 @@ export function validateOptions(catalog: Catalog, options: ModelOptions) {
     throw new Error('Niveau de réflexion indisponible pour ce modèle.')
   return { model, effort }
 }
-export function requestedOptions(catalog: Catalog, { model, effort }: ModelOptions) {
-  const info = modelInfo(catalog, model)
-  const defaultModel = info?.label.replace(/^Par défaut(?:\s*·\s*)?/i, '')
-  const modelText = model
-    ? info?.label && info.label !== model
-      ? info.label + ' (' + model + ')'
-      : model
-    : 'Par défaut du CLI' + (defaultModel ? ' · ' + defaultModel : '')
-  const effortText = effort ? effortName(effort) + ' (' + effort + ')' : 'Par défaut du CLI'
-  return 'Modèle demandé · ' + modelText + '\nRéflexion demandée · ' + effortText
-}

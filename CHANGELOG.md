@@ -1,5 +1,10 @@
 # Historique des versions
 
+## 0.4.5 · 20 décembre 2026
+
+- Le chat transmet la question et les compteurs au logiciel affiché dès l’appui sur Entrée, le clic sur la flèche ou le choix d’une suggestion. La fenêtre de confirmation du chat est supprimée. Le mode **Analyse locale** reste disponible avant l’envoi et après un refus.
+- La répétition de la touche Entrée ne renvoie pas la demande. Les alertes de quota restent visibles dans le chat. Les confirmations Google et celles des suppressions sont conservées.
+
 ## 0.4.4 · 20 décembre 2026
 
 - Le chat conserve la question en cas d’erreur et distingue le quota d’utilisation, la limite de requêtes, la facturation, les droits, la connexion, la configuration et les problèmes de modèle. Le message inclut un horaire de reprise si le service le communique.

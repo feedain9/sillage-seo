@@ -1,6 +1,6 @@
 # Sillage
 
-**Sillage 0.4.4 est un crawler SEO open source pour Mac Apple Silicon.** Explorez un site public, interrogez les données en français et retrouvez les pages qui justifient chaque diagnostic. Programmez une nouvelle visite pour vérifier les corrections. Sillage peut utiliser la session de Codex ou de Claude Code déjà ouverte sur le Mac. Le moteur, les rapports et la démonstration fonctionnent sans compte.
+**Sillage 0.4.5 est un crawler SEO open source pour Mac Apple Silicon.** Explorez un site public, interrogez les données en français et retrouvez les pages qui justifient chaque diagnostic. Programmez une nouvelle visite pour vérifier les corrections. Sillage peut utiliser la session de Codex ou de Claude Code déjà ouverte sur le Mac. Le moteur, les rapports et la démonstration fonctionnent sans compte.
 
 [**Télécharger la version Mac et les sources**](https://github.com/feedain9/sillage-seo/releases/latest) · [Vérifications GitHub Actions](https://github.com/feedain9/sillage-seo/actions/workflows/ci.yml)
 
@@ -12,7 +12,7 @@ Le DMG est une version de test signée localement, sans notarisation Apple. macO
 
 ## Essayer en une minute
 
-Ouvrir **Sillage** et choisir **Démonstration**. Le bouton soleil ou lune en haut à droite permet de passer du thème sombre au thème clair. Le Mac mémorise ce choix. Les deux visites fictives du même site comportent chacune 24 URL et fonctionnent sans connexion.
+Ouvrir **Sillage** et choisir **Démonstration**. Pour un essai sans appel à un modèle, choisir **Mode de réponse → Analyse locale** dans le menu du chat. Le bouton soleil ou lune en haut à droite permet de passer du thème sombre au thème clair. Le Mac mémorise ce choix. Les deux visites fictives du même site comportent chacune 24 URL et fonctionnent sans connexion.
 
 1. Choisir **Maillage**, puis `/collection`. Sélectionner la cible rouge `/lampe-iris` pour voir les deux pages qui pointent vers elle. **Inspecter la page** ouvre sa fiche.
 2. Ouvrir **Chaînes et boucles**. La première chaîne passe par `/boutique` avant d’arriver sur `/collection`. La boucle relie `/soldes` à `/promotions`.
@@ -35,7 +35,7 @@ Ouvrir **Outils** en haut de la fenêtre. La démonstration permet de tester les
 
 ![Mesures Search Console, GA4 et PageSpeed par URL sur des données fictives](docs/google.png)
 
-Les archives SQLite restent sur le Mac. Les requêtes Google et les explications par un modèle nécessitent une confirmation. Configurer MCP donne au client choisi un accès persistant aux résultats de la capture. Lire les [limites de confidentialité](docs/architecture.md#consentement-et-limites-de-confiance) avant de connecter un compte ou un audit réel.
+Les archives SQLite restent sur le Mac. Les requêtes Google nécessitent une confirmation. Le chat envoie directement les questions au fournisseur affiché. Pour garder les échanges sur le Mac, choisir **Mode de réponse → Analyse locale** avant de poser une question. Configurer MCP donne au client choisi un accès persistant aux résultats de la capture. Lire les [limites de confidentialité](docs/architecture.md#consentement-et-limites-de-confiance) avant de connecter un compte ou un audit réel.
 
 ## Auditer un site
 
@@ -84,7 +84,7 @@ Avec **Codex** ou **Claude Code**, un seul menu regroupe les fournisseurs, les f
 
 Sillage mémorise le mode choisi. Si le logiciel sélectionné se déconnecte, le chat repasse en local et permet de vérifier la reconnexion. L’option **Autres modèles** donne accès à [Ollama](docs/chat.md#utiliser-ollama) sur demande. Les deux CLI sont facultatifs. Ils gardent la gestion de leurs identifiants. Le projet ne les redistribue pas. Les options utilisées ont été préparées pour Codex 0.179.0 et Claude Code 2.1.353. Le compte, la version du CLI et les politiques de l’organisation peuvent limiter leur utilisation.
 
-**Avant chaque envoi**, une boîte de dialogue affiche la question, les consignes et les compteurs. Choisir **Analyse locale** dans cet aperçu pour traiter cette question sur le Mac sans changer sa préférence. **Envoyer** peut consommer le quota du fournisseur. Le texte saisi est transmis intégralement, y compris les informations que l’on y colle. Sillage n’ajoute automatiquement ni le nom de domaine, ni les URL, ni le HTML. Chaque question est indépendante. L’explication IA reste distincte des lignes sélectionnées par les règles locales.
+**Entrée**, la flèche d’envoi ou un clic sur une question suggérée transmettent directement la question et les compteurs au fournisseur indiqué sous le champ. **Maj + Entrée** insère un saut de ligne. Pour éviter de consommer du quota, sélectionner **Analyse locale** avant l’envoi. Le texte saisi est transmis intégralement, y compris les informations que l’on y colle. Sillage n’ajoute automatiquement ni le nom de domaine, ni les URL, ni le HTML. Chaque question est indépendante. L’explication IA reste distincte des lignes sélectionnées par les règles locales.
 
 ## Périmètre du crawl
 

@@ -1,5 +1,6 @@
 import { ModelMenu, ModelTrigger, useModelPicker } from './model-picker.tsx'
 import { SessionHelp, useSessions } from './sessions.tsx'
+import { extendedEffort } from '../src/model-options.ts'
 import { agentNames as agents } from '../src/session.ts'
 import { Workspace } from './workspace.tsx'
 import { PanelsTopLeft, Sun, Moon } from 'lucide-react'
@@ -1066,6 +1067,7 @@ function App() {
               <textarea
                 maxLength={1500}
                 aria-label="Question"
+                aria-describedby="chat-destination"
                 rows={2}
                 placeholder="Pose une question sur ce crawl…"
                 value={question}
@@ -1077,7 +1079,7 @@ function App() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault()
-                    void ask(question)
+                    if (!e.repeat) void ask(question)
                   }
                 }}
               />
@@ -1111,14 +1113,23 @@ function App() {
                 )}
               </div>
             </form>
-            <small>
+            <small
+              id="chat-destination"
+              title={
+                picker.provider
+                  ? extendedEffort(picker.options.effort)
+                    ? 'Ce niveau de réflexion peut prendre plus de temps et consommer davantage de quota.'
+                    : 'Chaque envoi peut consommer le quota de ton compte.'
+                  : undefined
+              }
+            >
               {session.checking && !session.sessions.length && session.choice === 'auto'
                 ? 'Vérification des sessions du Mac…'
                 : mode === 'local'
                   ? 'Sans IA · Aucune donnée envoyée'
                   : mode === 'ollama'
-                    ? 'Envoi local après confirmation'
-                    : 'Session du Mac · envoi après confirmation'}
+                    ? 'Ollama · traitement sur ce Mac'
+                    : 'Question et compteurs envoyés à ' + agents[mode]}
             </small>
           </div>
         </aside>

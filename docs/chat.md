@@ -1,6 +1,6 @@
 # Poser une question au crawl
 
-Dans le champ de l’assistant, essayer les formulations suivantes sur la démonstration.
+Pour essayer la démonstration sans appel à un modèle, choisir **Mode de réponse → Analyse locale** en bas à gauche du champ de question. Essayer ensuite les formulations suivantes.
 
 | Question | Ce que l’on peut vérifier |
 |---|---|
@@ -17,7 +17,7 @@ Chaque réponse conserve son propre bouton de résultats. L’utiliser pour retr
 
 ## Utiliser sa session sur le Mac
 
-Au premier démarrage, le chat interroge les logiciels installés sur le Mac. Cette vérification ne demande aucune génération. L’application n’a pas de formulaire de clé ou de mot de passe. Elle lance le programme officiel qui gère sa propre connexion. Le fournisseur reçoit les demandes confirmées et les décompte selon le compte utilisé.
+Au premier démarrage, le chat interroge les logiciels installés sur le Mac. Cette vérification ne demande aucune génération. L’application n’a pas de formulaire de clé ou de mot de passe. Elle lance le programme officiel qui gère sa propre connexion. Chaque envoi à un fournisseur peut consommer du quota sur le compte utilisé.
 
 | Mode choisi | Au prochain démarrage |
 |---|---|
@@ -45,7 +45,7 @@ Vérifier l’emplacement du CLI avec `command -v codex` ou `command -v claude`.
 1. Cliquer sur le bouton en bas à gauche du champ de question. Dans le menu, choisir l’onglet **Claude Code** ou **Codex**. La consultation d’un autre catalogue conserve le modèle actif.
 2. Saisir une partie du nom et cliquer sur un modèle. Au clavier, utiliser les flèches puis **Entrée**, ou **⌘1** à **⌘9** pour les neuf premières lignes visibles dans les résultats. Le choix du modèle active son fournisseur. L’étoile d’une ligne ajoute ou retire un favori. L’onglet étoile rassemble les favoris des sessions connectées.
 3. Déplacer le curseur pour modifier la **Réflexion**, à la souris ou avec les flèches. Le libellé affiche le niveau demandé. **Auto** suit la valeur du logiciel lorsqu’elle est connue. La flèche à côté du niveau rétablit l’effort par défaut. Changer de modèle le rétablit aussi. Le curseur apparaît uniquement si le modèle annonce des niveaux de réflexion compatibles.
-4. Cliquer dans le champ de question pour fermer le menu. **Échap** efface d’abord une recherche en cours, puis ferme le menu. Essayer **Montre les 301** sur la démonstration et vérifier les réglages dans l’aperçu. Choisir **Analyse locale** pour obtenir les deux URL sans envoyer la question au fournisseur.
+4. Cliquer dans le champ de question pour fermer le menu. **Échap** efface d’abord une recherche en cours, puis ferme le menu. Vérifier le modèle et l’effort affichés. Pour retrouver les deux URL de la démonstration sans contacter le fournisseur, choisir **Analyse locale** avant d’envoyer **Montre les 301**.
 
 ![Exemple de catalogue fictif dans le menu du chat](modeles.png)
 
@@ -55,13 +55,15 @@ Un effort plus élevé peut allonger l’attente et consommer davantage de quota
 
 Les modèles viennent du [catalogue Codex](https://developers.openai.com/codex/app-server/) ou des [informations de modèle de Claude Code](https://code.claude.com/docs/en/agent-sdk/typescript#modelinfo). Sillage filtre les noms de passerelles privées et les identifiants personnalisés. En cas d’indisponibilité du catalogue, les valeurs par défaut restent utilisables. Pour Claude Code, des alias génériques sont aussi proposés, avec un avertissement. Les niveaux de réflexion restent désactivés jusqu’au retour du catalogue. Voir les [paramètres de Codex](https://developers.openai.com/codex/config-reference/) et les [niveaux d’effort de Claude Code](https://code.claude.com/docs/en/model-config#adjust-effort-level).
 
-### Confirmer une question
+### Envoyer une question
 
-L’aperçu indique le fournisseur, les réglages demandés, les consignes, les compteurs et la question. Vérifier tout contenu collé dans le texte. **Annuler** ferme l’aperçu sans envoi et rend la question modifiable. **Analyse locale** utilise les règles locales pour ce tour. **Envoyer** appelle le programme sélectionné et affiche son commentaire après les observations locales. Une demande refusée ou interrompue n’est jamais rejouée chez un autre fournisseur.
+Le destinataire est indiqué sous le champ. **Entrée**, le bouton **Envoyer** ou un clic sur une suggestion transmettent directement la question et les compteurs au logiciel actif. **Maj + Entrée** ajoute une ligne. Tout texte collé dans la question fait partie de l’envoi. Sillage ne joint automatiquement ni les URL, ni le HTML, ni les échanges antérieurs.
+
+**Arrêter** interrompt une demande en cours. Une demande refusée ou interrompue n’est jamais rejouée chez un autre fournisseur. Pour rester sur le Mac, choisir **Mode de réponse → Analyse locale** avant de poser la question.
 
 ## Comprendre un refus ou une interruption
 
-L’alerte apparaît dans le chat et la question reste modifiable. **Analyse locale** traite cette question sur le Mac. Si l’autre logiciel est connecté, **Passer à Codex** ou **Passer à Claude Code** peut être proposé. Cette action ne transmet rien. Pour utiliser la nouvelle session, relire la question, puis l’envoyer et confirmer l’aperçu.
+L’alerte apparaît dans le chat et la question reste modifiable. **Analyse locale** traite cette question sur le Mac. Si l’autre logiciel est connecté, **Passer à Codex** ou **Passer à Claude Code** peut être proposé. Cette action ne transmet rien. Pour utiliser la nouvelle session, relire la question puis cliquer sur **Envoyer**.
 
 | Message | Action |
 |---|---|
@@ -82,8 +84,8 @@ Une demande annulée remet le texte dans le champ. L’arrêt d’une générati
 Installer [Ollama](https://ollama.com/download/mac) séparément. Avec le service local actif, télécharger un modèle compatible avec la mémoire disponible. Par exemple, pour un essai léger dans le Terminal, lancer `ollama pull qwen2.5:0.5b`. Ce petit modèle convient à un essai de connexion. Vérifier ses explications avec les observations locales avant d’agir.
 
 1. Ouvrir le menu, puis **Mode de réponse → Autres modèles → Ollama**. Le mode automatique ne teste pas le serveur Ollama.
-2. Sélectionner un modèle installé, poser une question et lire l’aperçu.
-3. Après confirmation, comparer le commentaire fourni par le modèle aux URL sélectionnées par Sillage.
+2. Sélectionner un modèle installé et poser une question.
+3. Comparer le commentaire fourni par le modèle aux URL sélectionnées par Sillage.
 
 Le connecteur interroge [la liste des modèles](https://docs.ollama.com/api/tags) sur `127.0.0.1:11434`. Il écarte les modèles marqués distants ou cloud et vérifie à nouveau la sélection avant [l’appel de chat](https://docs.ollama.com/api/chat). Aucun outil n’est fourni au modèle. Sillage ne suit pas les redirections. Il faut faire confiance au service qui écoute sur ce port. Pour désactiver les fonctions cloud du service, consulter la [configuration d’Ollama](https://docs.ollama.com/faq) et le réglage `OLLAMA_NO_CLOUD=1`.
 

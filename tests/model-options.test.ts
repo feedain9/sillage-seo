@@ -8,7 +8,6 @@ import {
   fallbackCatalog,
   isEffort,
   isModelId,
-  requestedOptions,
   validateOptions,
 } from '../src/model-options.ts'
 
@@ -55,15 +54,7 @@ test('les choix par défaut restent disponibles sans catalogue et aucun niveau n
   )
 })
 
-test('le résumé du consentement distingue les valeurs implicites et explicites', () => {
-  assert.equal(
-    requestedOptions(catalog, defaults),
-    'Modèle demandé · Par défaut du CLI · GPT Test\nRéflexion demandée · Par défaut du CLI',
-  )
-  assert.equal(
-    requestedOptions(catalog, { model: 'gpt-test', effort: 'high' }),
-    'Modèle demandé · GPT Test (gpt-test)\nRéflexion demandée · Élevée (high)',
-  )
+test('les niveaux de réflexion prolongés ont un libellé et un délai adaptés', () => {
   assert.equal(effortName('xhigh'), 'Très élevée')
   assert.equal(extendedEffort('high'), false)
   for (const level of ['xhigh', 'max', 'ultra', 'persistent']) assert.equal(extendedEffort(level), true)

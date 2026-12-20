@@ -17,6 +17,11 @@ try {
     timeout: 20000,
   })
   const win = await app.firstWindow({ timeout: 15000 })
+  // Exclure les CLI du Mac des essais du chat local, même si Finder les détecte.
+  await app.evaluate((_electron, dir) => {
+    if (process.env.HOME !== dir) throw new Error('Profil inattendu')
+    process.env.PATH = dir
+  }, profile)
   const errors = []
   win.on('pageerror', (e) => errors.push(e.message))
   win.on('console', (m) => {

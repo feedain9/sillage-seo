@@ -12,7 +12,7 @@ node src/cli.ts compare --demo
 env -u SILLAGE_LIVE_TEST npm run test:desktop
 ```
 
-Le parcours Electron utilise des profils temporaires. Il vérifie la démonstration, le chat local, les filtres, le changement de seuil, la lecture et l’écriture de règles, les exports et la migration d’une base fictive 0.1. Les tests de connecteurs utilisent des exécutables simulés. Ils vérifient les refus de quota, une limite temporaire, une session expirée et le maintien du brouillon sans nouvelle transmission. Pour l’interface, suivre le [guide visuel](docs/interface.md). Le [parcours des sessions](tooling/session-smoke.mjs) couvre les catalogues, le choix du modèle et du niveau de réflexion, les arguments transmis après confirmation, le retour aux valeurs par défaut et la persistance des préférences. Aucun compte IA n’est nécessaire pour ces vérifications.
+Le parcours Electron utilise des profils temporaires. Il vérifie la démonstration, le chat local, les filtres, le changement de seuil, la lecture et l’écriture de règles, les exports et la migration d’une base fictive 0.1. Les tests de connecteurs utilisent des exécutables simulés. Ils vérifient les refus de quota, une limite temporaire, une session expirée et le maintien du brouillon sans nouvelle transmission. Pour l’interface, suivre le [guide visuel](docs/interface.md). Le [parcours des sessions](tooling/session-smoke.mjs) couvre les catalogues, le choix du modèle et du niveau de réflexion, l’envoi direct par clic ou au clavier, le retour aux valeurs par défaut et la persistance des préférences. Aucun compte IA n’est nécessaire pour ces vérifications.
 
 Pour tester le comportement en intégration continue, exécuter `node src/cli.ts check --demo`. **Le code 1 est attendu** avec la règle par défaut. Deux nouveaux liens pointent vers une même cible 404. La commande `compare` produit le rapport et renvoie 0 si le traitement réussit.
 
@@ -22,7 +22,7 @@ Pour tester le comportement en intégration continue, exécuter `node src/cli.ts
 2. Ajouter des pages HTML fictives ou un graphe minimal dans `tests/`. Tester le cas normal, l’anomalie et la couverture partielle.
 3. Pour un filtre d’audit, ajouter son calcul et son libellé dans `src/audit.ts`. Utiliser le même filtre pour le compteur, le tableau et la CLI.
 4. Pour une comparaison, déclarer le contrôle dans `src/contracts.ts` et son unité de comptage dans `src/compare.ts`. Distinguer une cible, une page source et un couple source-cible. Vérifier les quatre états, notamment le retrait du lien sur une source relue et le cas d’une cible jamais revisitée.
-5. Relier les questions reconnues au contrôle dans `src/comparison-chat.ts`. Vérifier que la fenêtre, la CLI et les exports retrouvent les mêmes lignes. Si le texte transmis à un agent évolue, mettre à jour les tests de confidentialité et l’aperçu du consentement.
+5. Relier les questions reconnues au contrôle dans `src/comparison-chat.ts`. Vérifier que la fenêtre, la CLI et les exports retrouvent les mêmes lignes. Si le texte transmis à un agent évolue, mettre à jour les tests de confidentialité et la description des données envoyées.
 
 Pour changer le seuil d’un contrôle existant, une règle JSON suffit. Les seuls champs admis sont `version` (1), `name`, `check` et `threshold`. Un fichier de règle peut peser jusqu’à 64 Kio. Tester la valeur exacte du seuil et son dépassement. Seules les lignes `new` comptent. Le dépassement donne une régression même si la couverture est partielle. Sinon, des données insuffisantes doivent produire le code 2, un succès le code 0 et une entrée invalide le code 3.
 
@@ -55,9 +55,9 @@ env -u ELECTRON_RUN_AS_NODE node tooling/session-smoke.mjs dist/Sillage-darwin-a
 
 ## Vérifier les connecteurs
 
-`npm run test:desktop` utilise des profils jetables. Le parcours des sessions utilise deux exécutables fictifs. Il teste la sélection, la confirmation, la reconnexion, le mode hors ligne et la persistance du choix. Le parcours Google simule l’import d’un jeton, l’annulation de la confirmation et les réponses des trois services. Le client MCP interroge le serveur compilé sur des données fictives. Les tests de routine ne demandent aucune génération à un modèle.
+`npm run test:desktop` utilise des profils jetables. Le parcours des sessions utilise deux exécutables fictifs. Il teste la sélection, l’absence de fenêtre de confirmation dans le chat, la reconnexion, le mode hors ligne et la persistance du choix. Le parcours Google simule l’import d’un jeton, l’annulation de la confirmation et les réponses des trois services. Le client MCP interroge le serveur compilé sur des données fictives. Les tests de routine ne demandent aucune génération à un modèle.
 
-Pour tester Ollama sur une machine disposant du modèle local `qwen2.5:0.5b`, lancer `SILLAGE_TEST_OLLAMA=1 node tooling/workspace-smoke.mjs` après la compilation. Ce test accepte automatiquement la confirmation pour une question fixe sur la démonstration. Ne jamais utiliser un profil réel ni activer cette option sur un service non maîtrisé.
+Pour tester Ollama sur une machine disposant du modèle local `qwen2.5:0.5b`, lancer `SILLAGE_TEST_OLLAMA=1 node tooling/workspace-smoke.mjs` après la compilation. Ce test envoie une question fixe au modèle local sur les données de démonstration. Ne jamais utiliser un profil réel ni activer cette option sur un service non maîtrisé.
 
 ## Vérifier un changement de collecte
 
