@@ -28,7 +28,7 @@ const config = await json(join(desktop, 'tauri.conf.json'))
 const name = 'Sillage Native'
 const appName = name + '.app'
 const executable = 'sillage-native'
-const expected = '0.5.0-beta.1'
+const expected = '0.5.0-beta.2'
 if (
   config.productName !== name ||
   config.identifier !== 'org.sillage.native' ||
@@ -187,7 +187,8 @@ try {
   await copyResources(join(desktop, 'resources'), resources)
   for (const file of [binary, node]) {
     await chmod(file, 0o755)
-    run('/usr/bin/lipo', '-verify_arch', 'arm64', file)
+    // Apple lipo consumes every argument after -verify_arch as an architecture.
+    run('/usr/bin/lipo', file, '-verify_arch', 'arm64')
   }
   await writeFile(
     plist,
@@ -204,7 +205,7 @@ try {
   <key>CFBundleName</key><string>${name}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.5.0</string>
-  <key>CFBundleVersion</key><string>5001</string>
+  <key>CFBundleVersion</key><string>5002</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key><string>14.5</string>
   <key>NSHighResolutionCapable</key><true/>

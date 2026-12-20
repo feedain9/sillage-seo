@@ -1,5 +1,9 @@
 # Historique des versions
 
+## Sillage Native 0.5.0-beta.2 · 20 décembre 2026
+
+- Le script de création du DMG vérifie les deux exécutables ARM64 avec la syntaxe de `lipo` acceptée par Xcode 26.6. Cette version est la première bêta distribuée sur GitHub.
+
 ## Sillage Native 0.5.0-beta.1 · 20 décembre 2026
 
 - Une application Tauri distincte reprend l’interface React. Elle embarque Node.js pour la collecte HTTP et les assistants. Rust gère la file de découverte, l’historique SQLite, les groupes de contenus identiques, les chaînes et boucles de redirection et la couverture du sitemap.

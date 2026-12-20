@@ -1,4 +1,4 @@
-# Sillage Native 0.5.0-beta.1 sur Mac
+# Sillage Native 0.5.0-beta.2 sur Mac
 
 **Sillage Native s’installe à côté de Sillage classique 0.4.6.** La bêta permet de visiter un site à partir du HTML envoyé par le serveur, d’examiner les résultats et d’interroger le crawl. Les deux applications ont des historiques distincts.
 
@@ -12,7 +12,7 @@
 
 ## Installer la bêta
 
-Sur un Mac Apple Silicon (arm64) sous macOS 14.5 ou version ultérieure, télécharger `Sillage-Native-0.5.0-beta.1-arm64.dmg` depuis la [liste des versions](https://github.com/feedain9/sillage-seo/releases). Ouvrir le DMG, faire glisser **Sillage Native.app** dans **Applications**, éjecter l’image puis ouvrir **Sillage Native**. Le repère **Rust · Bêta locale** se trouve en bas de la barre latérale.
+Sur un Mac Apple Silicon (arm64) sous macOS 14.5 ou version ultérieure, télécharger `Sillage-Native-0.5.0-beta.2-arm64.dmg` depuis la [liste des versions](https://github.com/feedain9/sillage-seo/releases). Ouvrir le DMG, faire glisser **Sillage Native.app** dans **Applications**, éjecter l’image puis ouvrir **Sillage Native**. Le repère **Rust · Bêta locale** se trouve en bas de la barre latérale.
 
 La signature est locale et la bêta ne bénéficie pas de la notarisation Apple. Si macOS bloque l’ouverture de l’application téléchargée, la [compilation locale](#compiler-et-tester) permet de construire l’application depuis les sources.
 
@@ -56,7 +56,7 @@ npm run test:native
 npm run package:native
 ```
 
-Le paquet produit contient le programme Rust, l’interface React, le service Node et leurs licences. Le script écrit l’application dans `dist/native/Sillage Native.app` et l’image disque dans `dist/Sillage-Native-0.5.0-beta.1-arm64.dmg`.
+Le paquet produit contient le programme Rust, l’interface React, le service Node et leurs licences. Le script écrit l’application dans `dist/native/Sillage Native.app` et l’image disque dans `dist/Sillage-Native-0.5.0-beta.2-arm64.dmg`.
 
 ## Mesurer la parité et les performances
 
