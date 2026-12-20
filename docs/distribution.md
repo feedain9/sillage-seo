@@ -2,26 +2,24 @@
 
 ## Partager les sources
 
-Le ZIP contient les sources de la version et les fichiers de collaboration sous `.github`. Le bundle Git contient la branche `main` et le tag `v0.3.0`. La copie destinée au partage démarre par un commit collectif et ne transporte aucun dépôt distant. Elle constitue un point de départ pour les prochaines contributions.
-
-Pour ouvrir le bundle dans un dossier neuf sur un Mac avec Git, utiliser les commandes suivantes depuis le dossier contenant le fichier.
+Cloner le [dépôt public](https://github.com/feedain9/sillage-seo) avec `git clone https://github.com/feedain9/sillage-seo.git`. Le ZIP contient les sources et les fichiers de collaboration sous `.github`. Le bundle conserve l’historique Git et permet une copie hors ligne.
 
 ```sh
-git clone Sillage-0.3.0.bundle Sillage
+git clone Sillage-0.4.0.bundle Sillage
 cd Sillage
 git fsck --full
 git status
 git tag --list
 ```
 
-Git configure alors le fichier local comme dépôt d’origine. Pour héberger le projet, partir d’un dépôt vide et remplacer cette origine par son adresse. Vérifier la visibilité choisie avant de publier la branche et le tag. Pour les versions suivantes, conserver l’historique de cette branche. Les modifications apportées ailleurs après création du bundle doivent être intégrées explicitement.
+Après le clonage hors ligne, Git utilise le fichier local comme origine. Pour récupérer les mises à jour du dépôt public, exécuter `git remote set-url origin https://github.com/feedain9/sillage-seo.git` puis `git fetch --tags`.
 
 ## Vérifications d’une version
 
 1. Vérifier les informations de version dans le manifeste npm, le fichier de verrouillage et [l’historique des versions](../CHANGELOG.md). Partir d’un arbre Git propre.
 2. Sur Mac Apple Silicon, reprendre [les instructions de démarrage](../README.md#démarrer-depuis-le-dépôt) puis exécuter `npm run test:desktop` et `npm run benchmark`. Conserver les conditions de mesure avec les résultats.
 3. Vérifier les licences de toutes les dépendances embarquées et les [mentions tierces](../third-party/README.md). Examiner les changements des CLI facultatifs. Ne joindre aucun identifiant, contenu client ou fichier de progression.
-4. Exécuter `npm run package:mac`. Vérifier les deux parcours avec le binaire du DMG selon [le guide de contribution](../CONTRIBUTING.md). Tester une installation propre et une mise à niveau sur des profils de test.
+4. Exécuter `npm run package:mac`. Vérifier les parcours de bureau avec le binaire du DMG selon [le guide de contribution](../CONTRIBUTING.md). Tester une installation propre et une mise à niveau sur des profils de test.
 5. Pour une diffusion du binaire au public, prévoir la signature Developer ID et la [notarisation Apple](https://www.electronjs.org/docs/latest/tutorial/code-signing). La commande fournie utilise une signature ad hoc locale. Les restrictions de macOS sur les téléchargements peuvent donc empêcher l’ouverture du DMG sur un autre Mac.
 
 ### Produire les archives depuis une branche publique
@@ -32,12 +30,12 @@ Les commandes suivantes supposent que le tag existe et que `main` pointe sur le 
 version=$(node -p "require('./package.json').version")
 mkdir -p dist
 git archive --prefix="Sillage-$version/" --format=zip -o "dist/Sillage-$version-sources.zip" "v$version"
-git bundle create "dist/Sillage-$version.bundle" HEAD refs/heads/main "refs/tags/v$version"
+git bundle create "dist/Sillage-$version.bundle" HEAD refs/heads/main --tags
 git bundle verify "dist/Sillage-$version.bundle"
 cp dist/Sillage-arm64.dmg "dist/Sillage-$version-arm64.dmg"
 cd dist
-shasum -a 256 "Sillage-$version-sources.zip" "Sillage-$version.bundle" "Sillage-$version-arm64.dmg" > SHA256SUMS.txt
-shasum -a 256 -c SHA256SUMS.txt
+shasum -a 256 "Sillage-$version-sources.zip" "Sillage-$version.bundle" "Sillage-$version-arm64.dmg" > "SHA256SUMS-$version.txt"
+shasum -a 256 -c "SHA256SUMS-$version.txt"
 ```
 
 ## Préparer GitHub

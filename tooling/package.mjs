@@ -99,7 +99,7 @@ try {
     icon: await makeIcon(work),
     // Garder les mentions accessibles dans Contents/Resources sans devoir extraire app.asar.
     ignore: /^\/Licenses(?:\/|$)/,
-    extraResource: [licenses],
+    extraResource: [licenses, join(dist, 'sillage-mcp.cjs')],
   })
 
   const app = join(output, 'Sillage.app')

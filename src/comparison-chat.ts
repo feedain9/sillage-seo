@@ -14,7 +14,11 @@ export const checkByFilter: Partial<Record<Filter, Check>> = {
   redirects: 'redirects',
 }
 export type Focus = { check: Check; change?: Change; baseline?: number }
-export type ChatReply = Reply & { focus?: Focus; map?: import('./insight-chat.ts').MapTab }
+export type ChatReply = Reply & {
+  evidence?: { label: string; urls: string[] }
+  focus?: Focus
+  map?: import('./insight-chat.ts').MapTab
+}
 export function comparisonIntent(question: string, filter: Filter): Focus | undefined {
   const q = question.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
   if (

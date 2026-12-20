@@ -1,4 +1,7 @@
-import { readFile, stat } from 'node:fs/promises'
+import { geoAudit, geoAnswer } from './geo.ts'
+import { queryAnswer } from './query.ts'
+import { defaultReportOptions, reportHtml } from './report.ts'
+import { jsonFile, loadCrawl } from './snapshot.ts'
 import { parseArgs } from 'node:util'
 import { demo, demoBefore } from './demo.ts'
 import { crawl } from './crawler.ts'
@@ -21,6 +24,9 @@ const help = `Sillage · node src/cli.ts <commande>
   demo [question]
   crawl <URL> [limite] [question] [--sitemap URL] [--checkpoint progression.sqlite]
   insights <audit.json> | --demo
+  geo <audit.json> | --demo
+  report <audit.json> | --demo [options.json]
+  mcp [--snapshot audit.json | --history sillage.sqlite --id N] [--allow-origin URL]
   providers
   compare <avant.json> <apres.json> [regle.json] [--csv] [--include-query]
   check   <avant.json> <apres.json> [regle.json] [--csv] [--include-query]
@@ -39,109 +45,6 @@ Règle par défaut    ${JSON.stringify(defaultRule)}
 Contrôles           ${Object.keys(checks).join(', ')}
 Codes de compare    0 rapport produit, 3 erreur
 Codes de check      0 succès, 1 régression, 2 données insuffisantes, 3 erreur`
-
-async function jsonFile(path: string, limit: number, label: string): Promise<unknown> {
-  const file = await stat(path).catch(() => null)
-  if (!file?.isFile() || file.size > limit) throw new Error(label + ' inaccessible ou trop volumineux.')
-  try {
-    return JSON.parse((await readFile(path, 'utf8')).replace(/^\uFEFF/, ''))
-  } catch {
-    throw new Error(label + ' illisible ou JSON invalide.')
-  }
-}
-
-function record(input: unknown): input is Record<string, unknown> {
-  return !!input && typeof input === 'object' && !Array.isArray(input)
-}
-
-function urlOf(value: unknown): URL | null {
-  if (typeof value !== 'string' || value.length > 4096) return null
-  const url = URL.parse(value)
-  if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null
-  return url
-}
-
-function bounded(value: unknown, min: number, max: number) {
-  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
-}
-
-function isCrawl(data: unknown): data is Crawl {
-  if (!record(data) || typeof data.truncated !== 'boolean' || !Array.isArray(data.pages)) return false
-  const seed = urlOf(data.seed)
-  if (!seed || !bounded(data.pages.length, 1, 10000)) return false
-  if (data.limit !== undefined && !bounded(data.limit, data.pages.length, 10000)) return false
-  if (
-    data.created !== undefined &&
-    (typeof data.created !== 'string' ||
-      !/^\d{4}-\d\d-\d\dT/.test(data.created) ||
-      !Number.isFinite(Date.parse(data.created)))
-  )
-    return false
-  if (data.rulesVersion !== undefined && typeof data.rulesVersion !== 'string') return false
-  if (
-    data.reasons !== undefined &&
-    (!Array.isArray(data.reasons) || !data.reasons.every((x) => typeof x === 'string'))
-  )
-    return false
-
-  if (data.javascript !== undefined && typeof data.javascript !== 'boolean') return false
-  if (data.sitemap !== undefined) {
-    const xml = data.sitemap
-    if (
-      !record(xml) ||
-      urlOf(xml.url)?.origin !== seed.origin ||
-      !Array.isArray(xml.urls) ||
-      xml.urls.length > 10000 ||
-      !xml.urls.every((u) => urlOf(u)?.origin === seed.origin) ||
-      !bounded(xml.files, 0, 25) ||
-      !bounded(xml.skipped, 0, Number.MAX_SAFE_INTEGER) ||
-      !Array.isArray(xml.errors) ||
-      !xml.errors.every((e) => typeof e === 'string')
-    )
-      return false
-  }
-  const seen = new Set<string>()
-  for (const page of data.pages) {
-    if (!record(page)) return false
-    const url = urlOf(page.url)
-    if (!url || url.origin !== seed.origin || seen.has(url.href)) return false
-    seen.add(url.href)
-    if (!bounded(page.depth, 0, 9999) || (page.status !== null && !bounded(page.status, 100, 599)))
-      return false
-    if (
-      typeof page.noindex !== 'boolean' ||
-      (page.contentHash !== undefined &&
-        (typeof page.contentHash !== 'string' || page.contentHash.length > 128)) ||
-      (page.wordCount !== undefined && !bounded(page.wordCount, 0, Number.MAX_SAFE_INTEGER)) ||
-      (page.linksTruncated !== undefined && typeof page.linksTruncated !== 'boolean')
-    )
-      return false
-    if (
-      !['title', 'description', 'canonical', 'redirect', 'contentType', 'error'].every(
-        (k) => typeof page[k] === 'string',
-      )
-    )
-      return false
-    if ((page.canonical && !urlOf(page.canonical)) || (page.redirect && !urlOf(page.redirect)))
-      return false
-    if (!Array.isArray(page.h1) || page.h1.length > 50 || !page.h1.every((x) => typeof x === 'string'))
-      return false
-    if (
-      !Array.isArray(page.links) ||
-      page.links.length > 1000 ||
-      !page.links.every((x) => urlOf(x)?.origin === seed.origin)
-    )
-      return false
-  }
-  return seen.has(seed.href)
-}
-
-async function loadCrawl(path: string, label: string) {
-  const data = await jsonFile(path, 128 * 1024 * 1024, label)
-  if (!isCrawl(data))
-    throw new Error(label + ' invalide. Fournis une capture de crawl complète au format JSON.')
-  return data
-}
 
 async function compareFiles(cmd: 'compare' | 'check', args: string[]) {
   const { values, positionals } = parseArgs({
@@ -174,6 +77,16 @@ async function main() {
   if (!cmd || [cmd, ...args].some((arg) => arg === '--help' || arg === '-h')) return console.log(help)
   if (cmd === 'compare' || cmd === 'check') return compareFiles(cmd, args)
   if (cmd === 'providers') return console.log(JSON.stringify(await providers(), null, 2))
+  if (cmd === 'mcp') return (await import('./mcp.ts')).startMcp(args)
+  if (cmd === 'geo' || cmd === 'report') {
+    if (!args.length || args.length > (cmd === 'geo' ? 1 : 2)) throw new Error(help)
+    const data = args[0] === '--demo' ? await demo() : await loadCrawl(args[0], 'Audit')
+    if (cmd === 'geo') return console.log(JSON.stringify(geoAudit(data), null, 2))
+    const options = args[1] ? await jsonFile(args[1], maxRuleBytes, 'Options du rapport') : {}
+    if (!options || typeof options !== 'object' || Array.isArray(options))
+      throw new Error('Options du rapport invalides.')
+    return console.log(reportHtml(data, { ...defaultReportOptions, ...options }))
+  }
   if (cmd === 'insights') {
     if (args.length !== 1) throw new Error(help)
     const data = args[0] === '--demo' ? await demo() : await loadCrawl(args[0], 'Audit')
@@ -225,6 +138,8 @@ async function main() {
   }
   if (!positionals.length) return console.log(JSON.stringify(data, null, 2))
   const question = positionals.join(' ')
+  const selection = geoAnswer(data, question) ?? queryAnswer(data, question)
+  if (selection) return console.log(JSON.stringify(selection, null, 2))
   const report = insightAnswer(data, question)
   if (report)
     return console.log(

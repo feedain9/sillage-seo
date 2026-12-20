@@ -1,5 +1,14 @@
 # Historique des versions
 
+## 0.4.0 · 20 décembre 2026
+
+- Le chat combine statuts, liens, profondeur, texte et critères SEO. Chaque sélection peut être rouverte. Ollama rejoint Codex et Claude Code pour les explications facultatives.
+- Les clients MCP peuvent lire les résultats d’une démonstration ou d’un audit choisi, avec masquage des paramètres des URL par défaut.
+- Le panneau Google rapproche les données de Search Console, GA4 et PageSpeed Insights. Une démonstration autonome permet de tester les mesures et les exports sans compte.
+- Les nouvelles visites enregistrent les signaux GEO. Les rapports personnalisés s’exportent en HTML et PDF.
+- Le planificateur effectue les visites quotidiennes et hebdomadaires dans l’application. La référence automatique respecte le mode de rendu.
+- Les audits archivés restent lisibles. Terminer tout crawl en pause en 0.3 avant la mise à niveau, car le format de collecte a évolué.
+
 ## 0.3.0 · 20 décembre 2026
 
 - Le crawler accepte jusqu’à 10 000 URL. La collecte de bureau s’exécute dans un thread dédié. Elle tient un point de reprise SQLite en cas de suspension ou de fermeture.

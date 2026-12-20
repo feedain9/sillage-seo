@@ -1,0 +1,225 @@
+.geoPanel {
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+}
+.geoPanel > p,
+.geoEvidence p,
+.geoEvidence li {
+  line-height: 1.55;
+  color: #52666b;
+  font-size: 12.5px;
+}
+.geoPanel > p {
+  margin-top: 7px;
+}
+.geoPanel .geoMissing {
+  padding: 9px 13px;
+  background: #fff2de;
+  color: #8f5711;
+  border-radius: 8px;
+}
+.geoStats,
+.geoGrid,
+.geoControls,
+.geoCells {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+}
+.geoStats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 19px 0;
+}
+.geoStats button {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 12px 14px;
+  align-items: flex-start;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: left;
+  height: 100%;
+  font-size: 12px;
+  color: #51636b;
+}
+.geoStats strong {
+  font-size: 23px;
+  font-weight: 630;
+  letter-spacing: -0.7px;
+  color: var(--teal);
+}
+.geoStats small {
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--mute);
+  letter-spacing: normal;
+}
+.geoStats button:hover,
+.geoList button:hover,
+.geoPager button:hover {
+  background: var(--soft);
+}
+.geoStats button[aria-pressed='true'],
+.geoList button[aria-pressed='true'] {
+  background: var(--pale);
+  color: var(--teal);
+  font-weight: 570;
+}
+.geoStats button[aria-pressed='true'] {
+  border-color: #9fcfbe;
+}
+.geoControls {
+  grid-template-columns: 1fr 1fr minmax(160px, 1.3fr);
+}
+.geoControls select,
+.geoControls label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  appearance: auto;
+  padding: 0 10px;
+  border: 1px solid #d8e1e1;
+  border-radius: 8px;
+  height: 34px;
+  background: white;
+  font-size: 12.5px;
+  min-width: 0;
+}
+.geoControls label:focus-within {
+  border-color: var(--teal);
+}
+.geoGrid {
+  grid-template-columns: minmax(0, 1.2fr) minmax(320px, 1fr);
+  align-items: start;
+  gap: 20px;
+  margin-top: 22px;
+}
+.geoLine,
+.geoPager,
+.geoPolicy {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.geoLine {
+  height: 30px;
+  margin-bottom: 8px;
+}
+.geoLine button {
+  padding: 5px;
+  color: var(--teal);
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 7px;
+}
+.geoPager {
+  font-size: 12px;
+  color: var(--mute);
+}
+.geoPanel h3 {
+  font-size: 14px;
+  letter-spacing: -0.25px;
+}
+.geoList {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.geoCells {
+  grid-template-columns: minmax(0, 1fr) 104px 58px;
+  font-size: 12.5px;
+  height: 38px;
+  text-align: left;
+  padding: 0 12px;
+  width: 100%;
+  border-top: 1px solid var(--line);
+}
+.geoCells:first-child {
+  border-top: none;
+  background: var(--soft);
+  font-size: 11.5px;
+  font-weight: 550;
+  color: #55676e;
+}
+.geoCells span:first-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.geoCells span:last-child {
+  text-align: right;
+}
+.geoList p {
+  padding: 18px 12px;
+  color: var(--mute);
+}
+.geoRule {
+  font-size: 12px;
+  font-weight: 540;
+  color: var(--mute);
+}
+.geoYes {
+  color: var(--teal);
+}
+.geoNo {
+  color: #98420a;
+}
+.geoEvidence {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 16px 16px;
+  overflow-wrap: anywhere;
+}
+.geoEvidence .geoAddress {
+  color: #223b3b;
+  font-weight: 550;
+  margin-bottom: 3px;
+}
+.geoEvidence > h3 {
+  margin: 18px 0 7px;
+  font-size: 13px;
+}
+.geoPolicy {
+  padding: 7px 5px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.geoPolicy small {
+  font-size: 10px;
+  color: var(--mute);
+}
+.geoChosen {
+  background: var(--soft);
+  font-weight: 600;
+}
+.geoFacts {
+  display: grid;
+  gap: 3px;
+}
+.geoEvidence ul {
+  margin: 0;
+  padding-left: 17px;
+}
+.geoEvidence li + li {
+  margin-top: 6px;
+}
+.geoPanel .geoMethod {
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+  margin-top: 20px;
+}
+@container (max-width:720px) {
+  .geoGrid {
+    grid-template-columns: 1fr;
+  }
+  .geoStats {
+    grid-template-columns: 1fr 1fr;
+  }
+  .geoControls {
+    grid-template-columns: 1fr 1fr;
+  }
+  .geoControls label {
+    grid-column: 1/-1;
+  }
+}

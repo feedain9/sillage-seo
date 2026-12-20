@@ -6,6 +6,16 @@ await mkdir(outdir, { recursive: true })
 const shared = { bundle: true, legalComments: 'eof', outdir, logLevel: 'info' }
 await Promise.all([
   build({
+    bundle: true,
+    legalComments: 'eof',
+    logLevel: 'info',
+    entryPoints: ['tooling/mcp-entry.ts'],
+    outfile: 'dist/sillage-mcp.cjs',
+    format: 'cjs',
+    target: 'node24',
+    platform: 'node',
+  }),
+  build({
     ...shared,
     entryPoints: ['desktop/main.ts', 'desktop/preload.ts', 'desktop/worker.ts'],
     format: 'cjs',

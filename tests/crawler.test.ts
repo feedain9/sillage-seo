@@ -42,7 +42,7 @@ test('extracts static SEO fields, resolves URLs, deduplicates targets and visits
   assert.equal(result.seed, start)
   assert.equal(result.truncated, false)
   assert.equal(result.limit, 20)
-  assert.equal(result.rulesVersion, '0.3')
+  assert.equal(result.rulesVersion, '0.4')
   assert.equal(result.javascript, false)
   assert.deepEqual(result.reasons, [])
   assert.ok(result.created)
@@ -56,7 +56,9 @@ test('extracts static SEO fields, resolves URLs, deduplicates targets and visits
     result.pages.map((p) => p.depth),
     [0, 1, 1, 2],
   )
-  assert.deepEqual(result.pages[0], {
+  const { geo, ...first } = result.pages[0]
+  assert.ok(geo)
+  assert.deepEqual(first, {
     url: start,
     status: 200,
     depth: 0,

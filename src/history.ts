@@ -110,6 +110,19 @@ export class History {
     return this.db.prepare('SELECT id,seed,created,total FROM audits ORDER BY id DESC').all() as Entry[]
   }
 
+  baseline(seed: string, javascript: boolean, before = Number.MAX_SAFE_INTEGER): number | undefined {
+    const row = this.db
+      .prepare(
+        `
+      SELECT id FROM audits WHERE id < ? AND seed = ?
+      AND COALESCE(json_extract(snapshot, '$.javascript'), 0) = ?
+      ORDER BY id DESC LIMIT 1
+    `,
+      )
+      .get(before, seed, Number(javascript))
+    return row ? Number(row.id) : undefined
+  }
+
   private load(id: number) {
     const statement = this.db.prepare(`
       SELECT snapshot, created, rules_version FROM audits

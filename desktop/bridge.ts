@@ -1,3 +1,6 @@
+import type { GoogleBridge } from '../src/google-types.ts'
+import type { ReportOptions } from '../src/report.ts'
+import type { Job, ScheduleAction } from '../src/schedule.ts'
 import type { Crawl } from '../src/types.ts'
 import type { Entry } from '../src/history.ts'
 import type { ChatReply } from '../src/comparison-chat.ts'
@@ -5,10 +8,15 @@ import type { providers, Provider } from '../src/providers.ts'
 import type { Check, Rule, Comparison } from '../src/contracts.ts'
 
 export type ScanConfig = { javascript: boolean; sitemap?: string }
-export type Mode = 'local' | Provider
+export type Mode = 'local' | 'ollama' | Provider
 export type Snapshot = { id: number; data: Crawl }
 export type Pair = { a: number; b: number }
-export type Bridge = {
+export type Bridge = GoogleBridge & {
+  saveReportFile(id: number, options: ReportOptions, format: 'html' | 'pdf'): Promise<boolean>
+  schedule(input?: ScheduleAction): Promise<Job[]>
+  onSchedule(cb: () => void): () => void
+  mcpPaths(): Promise<{ server: string; history: string }>
+  ollamaModels(): Promise<string[]>
   list(): Promise<Entry[]>
   open(id: number): Promise<Snapshot>
   differences(pair: Pair, check: Check): Promise<Comparison>
@@ -22,7 +30,7 @@ export type Bridge = {
   scan(seed: string, limit: number, config: ScanConfig): Promise<Snapshot>
   stop(): Promise<void>
   providers(): ReturnType<typeof providers>
-  ask(id: number, question: string, mode: Mode): Promise<ChatReply>
+  ask(id: number, question: string, mode: Mode, model?: string): Promise<ChatReply>
   export(id: number): Promise<boolean>
   progress(cb: (total: number, url: string) => void): () => void
 }

@@ -1,0 +1,290 @@
+.googlePanel {
+  min-width: 0;
+  padding-bottom: 20px;
+  color: #23393e;
+  font-variant-numeric: tabular-nums;
+}
+.ggTop,
+.ggActions,
+.ggAccess,
+.ggTools,
+.ggDate,
+.ggProps label,
+.ggDemo,
+.ggUrl {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.ggTop,
+.ggAccess,
+.ggTools,
+.ggActions {
+  flex-wrap: wrap;
+}
+.ggTop {
+  gap: 16px;
+  margin-bottom: 13px;
+}
+.ggTop > .ggActions {
+  margin-left: auto;
+}
+.ggDemo {
+  font-size: 12px;
+  color: #735523;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: #fff5da;
+  gap: 6px;
+}
+.ggBtn,
+.ggField,
+.ggDate input {
+  border-radius: 7px;
+  border: 1px solid #d5e0e0;
+  padding: 7px 10px;
+  background: #fff;
+  font-size: 12.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.ggBtn {
+  font-weight: 520;
+}
+.ggBtn:enabled:hover,
+.ggBtn[aria-pressed='true'] {
+  border-color: #b4d7ce;
+  color: var(--teal);
+  background: var(--pale);
+}
+.ggControls {
+  display: grid;
+  gap: 12px;
+}
+.ggControls input:focus-visible {
+  outline: 2px solid #219882;
+  outline-offset: 1px;
+}
+.ggDate {
+  font-size: 12px;
+  color: #52686d;
+}
+.ggDate input {
+  width: 140px;
+}
+.ggHint,
+.ggNotes,
+.ggLab {
+  color: #53686e;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.ggAccess {
+  font-size: 12.5px;
+}
+.ggAccess select {
+  appearance: auto;
+}
+.ggProps {
+  display: grid;
+  grid-template-columns: max-content minmax(160px, 2fr) max-content minmax(130px, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+.ggProps label {
+  font-weight: 550;
+}
+.googlePanel input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+  margin: 0;
+  accent-color: var(--teal);
+  flex: none;
+}
+.googlePanel input[type='checkbox']:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.ggPreview,
+.ggError,
+.ggMessage {
+  background: var(--soft);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.ggPreview strong {
+  display: block;
+  margin-bottom: 4px;
+}
+.ggError,
+.ggMessage {
+  margin-top: 10px;
+  color: var(--teal);
+}
+.ggError {
+  background: #fff3ec;
+  color: #893c28;
+}
+.ggStats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-block: 1px solid var(--line);
+  padding: 16px 0;
+  margin: 16px 0;
+}
+.ggStats > div {
+  padding: 0 12px;
+  min-width: 0;
+}
+.ggStats > div + div {
+  border-left: 1px solid var(--line);
+}
+.ggStats span,
+.ggStats small {
+  font-size: 11.5px;
+  color: #52686e;
+  font-weight: 450;
+  letter-spacing: 0;
+}
+.ggStats span {
+  font-weight: 540;
+  font-size: 12px;
+}
+.ggStats strong {
+  display: block;
+  margin: 4px 0;
+  font-weight: 610;
+  font-size: clamp(18px, 1.9vw, 25px);
+  letter-spacing: -0.7px;
+  overflow-wrap: anywhere;
+}
+.ggTools {
+  margin: 16px 0 10px;
+}
+.ggTools .search {
+  width: 240px;
+  max-width: 40%;
+  flex: none;
+}
+.ggTools > .ggHint {
+  margin-right: auto;
+}
+.ggScroll {
+  overflow: auto;
+  max-height: 460px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.googlePanel table {
+  width: 100%;
+  border-spacing: 0;
+  table-layout: fixed;
+  min-width: 720px;
+  font-size: 12px;
+}
+.googlePanel th,
+.googlePanel td {
+  text-align: right;
+  padding: 9px 7px;
+  border-bottom: 1px solid var(--line);
+}
+.googlePanel th {
+  position: sticky;
+  top: 0;
+  background: #f4f8f7;
+  color: #526569;
+  font-weight: 550;
+  z-index: 1;
+}
+.googlePanel th button {
+  width: 100%;
+  justify-content: flex-end;
+  gap: 2px;
+  font: inherit;
+}
+.googlePanel th button:hover,
+.googlePanel th[aria-sort]:not([aria-sort='none']) {
+  color: var(--teal);
+}
+.googlePanel th:first-child,
+.googlePanel td:first-child {
+  text-align: left;
+  padding-left: 12px;
+}
+.googlePanel th:nth-child(2) {
+  width: 56px;
+}
+.googlePanel th:nth-child(3) {
+  width: 70px;
+}
+.googlePanel th:nth-child(4) {
+  width: 110px;
+}
+.googlePanel th:nth-child(5),
+.googlePanel th:nth-child(6) {
+  width: 88px;
+}
+.googlePanel th:nth-child(7),
+.googlePanel th:nth-child(8) {
+  width: 76px;
+}
+.googlePanel th:last-child,
+.googlePanel td:last-child {
+  padding-right: 12px;
+}
+.googlePanel tr:last-child td {
+  border-bottom: 0;
+}
+.googlePanel tbody tr:hover {
+  background: #f8fbfa;
+}
+.ggUrl button {
+  min-width: 0;
+  color: var(--teal);
+  font-weight: 530;
+  max-width: 100%;
+}
+.ggUrl button:hover {
+  text-decoration: underline;
+}
+.ggUrl span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ggScore {
+  display: inline-block;
+  min-width: 31px;
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-weight: 580;
+  text-align: center;
+}
+.ggScore.good {
+  color: #116246;
+  background: #e4f5ee;
+}
+.ggScore.mid {
+  color: #865214;
+  background: #fff2d6;
+}
+.ggScore.low {
+  color: #973f32;
+  background: #ffebe7;
+}
+.ggLab {
+  background: #f7faf9;
+}
+.ggNotes {
+  margin-top: 12px;
+  display: grid;
+  gap: 4px;
+}
+.ggNotes svg {
+  vertical-align: middle;
+}

@@ -1,6 +1,10 @@
 # Sillage
 
-**Sillage 0.3.0 est un crawler SEO open source pour Mac Apple Silicon.** Explorez un site public, suivez ses liens sur une carte interactive et vérifiez les corrections après déploiement. Le chat en français relie ses réponses aux pages observées. Les audits restent sur le Mac. Les connexions à Codex et Claude Code sont facultatives.
+**Sillage 0.4.0 est un crawler SEO open source pour Mac Apple Silicon.** Explorez un site public, interrogez les données en français et retrouvez les pages qui justifient chaque diagnostic. Programmez une nouvelle visite pour vérifier les corrections. Le moteur, les rapports et la démonstration fonctionnent sans compte.
+
+[**Télécharger la version Mac et les sources**](https://github.com/feedain9/sillage-seo/releases/latest) · [Vérifications GitHub Actions](https://github.com/feedain9/sillage-seo/actions/workflows/ci.yml)
+
+Le DMG est une version de test signée localement, sans notarisation Apple. macOS peut bloquer son ouverture après téléchargement. La [compilation locale](#démarrer-depuis-le-dépôt) est disponible. Terminez les visites suspendues avec leur version d’origine avant la mise à jour. Les audits archivés sont conservés.
 
 [Démarrer](#démarrer-depuis-le-dépôt) · [Analyse produit](docs/produit.md) · [Architecture et confidentialité](docs/architecture.md) · [Mesures](docs/performance.md) · [Feuille de route](docs/roadmap.md) · [Contribuer](CONTRIBUTING.md)
 
@@ -16,6 +20,23 @@ Ouvrir **Sillage** et choisir **Démonstration**. Les deux visites fictives du m
 4. Revenir au crawl et choisir **Quels liens vers des 404 sont nouveaux ?** dans le chat. Ouvrir **Voir la comparaison**. Les pages `/collection` et `/luminaires` pointent vers `/lampe-iris`, passée de 200 à 404. Il y a deux liens à corriger et une seule destination.
 5. Cliquer sur **Tout voir**. La démo compte deux liens nouveaux, deux persistants et deux résolus. Passer le seuil de 0 à 2 pour voir le contrôle réussir. **Enregistrer la règle** crée un JSON réutilisable dans la fenêtre ou en ligne de commande.
 
+## Les outils de la version 0.4
+
+Ouvrir **Outils** en haut de la fenêtre. La démonstration permet de tester les diagnostics, le tableau Google et les exports sur des données fictives. Pour essayer le chat, saisir **Quelles pages 200 sans description à plus de 1 clic ?**. Les résultats sont `/assises` et `/banc-aube`.
+
+| Objectif | Parcours |
+|---|---|
+| Interroger les données | [Chat et Ollama](docs/chat.md) · combiner un statut, une profondeur et des défauts SEO. Demander une explication facultative à Ollama, Codex ou Claude Code. |
+| Explorer un audit depuis un agent | [Serveur MCP](docs/mcp.md) · sept outils de consultation sur une capture. Le lancement d’un crawl demande une autorisation de domaine au démarrage du serveur. |
+| Croiser trafic et technique | [Google](docs/google.md) · afficher les clics Search Console, les sessions GA4 et les résultats de laboratoire PageSpeed Insights en face de chaque URL. |
+| Examiner l’accès des robots IA | [Audit GEO](docs/geo.md) · voir les décisions de robots.txt, les données structurées et les références externes observées. Ces signaux ne prédisent aucune citation. |
+| Suivre un site | [Planification](docs/automatisation.md) · visite quotidienne ou hebdomadaire lorsque Sillage est ouvert, rattrapage à la réouverture et comparaison avec le dernier audit compatible. |
+| Remettre un bilan | [Rapports](docs/rapports.md) · sélectionner le client, les sections, la priorité et les URL puis exporter en HTML ou PDF. |
+
+![Mesures Search Console, GA4 et PageSpeed par URL sur des données fictives](docs/google.png)
+
+Les archives SQLite restent sur le Mac. Les requêtes Google et les explications par un modèle nécessitent une confirmation. Configurer MCP donne au client choisi un accès persistant aux résultats de la capture. Lire les [limites de confidentialité](docs/architecture.md#consentement-et-limites-de-confiance) avant de connecter un compte ou un audit réel.
+
 ## Auditer un site
 
 Saisir l’adresse HTTPS finale d’un site public que l’on est autorisé à explorer. Choisir un maximum de 1 à 10 000 URL. Le bouton **Options du crawl**, à côté du sélecteur de limite, permet de renseigner un [sitemap XML](docs/sitemaps.md) et d’activer le rendu JavaScript. Cliquer sur **Lancer le crawl**.
@@ -25,9 +46,9 @@ Saisir l’adresse HTTPS finale d’un site public que l’on est autorisé à e
 | Interrompre la visite | **Suspendre** enregistre la progression sur le Mac. **Reprendre** reste disponible après fermeture. Une seule visite peut être en pause. L’icône de corbeille permet d’en abandonner la progression après confirmation. |
 | Explorer un site dynamique | Avec **Rendu JavaScript**, Chromium exécute les scripts dans une session isolée. Les scripts et requêtes de données GET de même origine passent par le crawler. Les ressources tierces et les interactions sont exclues. Une application qui en dépend peut rester incomplète. |
 | Trouver des pages peu reliées | Saisir un chemin comme `/sitemap.xml` ou l’adresse du sitemap sur la même origine. Le crawler traite en priorité les liens, puis les URL supplémentaires du sitemap. Les index XML et les sitemaps gzip (`.xml.gz`) sont acceptés, dans la limite de 2 Mio avant et après décompression. |
-| Contrôler une livraison | Relancer le crawl depuis la même URL, paramètres compris, avec le même mode de rendu. **Comparer** permet de choisir la référence. Le chat prend la dernière visite antérieure de cette adresse. |
+| Contrôler une livraison | Relancer le crawl depuis la même URL, paramètres compris, avec le même mode de rendu. **Comparer** permet de choisir la référence. Le chat prend la dernière visite antérieure de cette adresse avec le même mode de rendu. |
 
-Les audits terminés sont stockés dans SQLite. Ils peuvent être rouverts ou supprimés depuis l’historique. Les captures des versions 0.1 et 0.2 restent lisibles. Un nouveau crawl est nécessaire pour obtenir les empreintes des contenus et les données de sitemap.
+Les audits terminés sont stockés dans SQLite. Ils peuvent être rouverts ou supprimés depuis l’historique. Les captures des versions 0.1 à 0.3 restent lisibles. Un nouveau crawl est nécessaire pour obtenir les signaux GEO absents de ces captures.
 
 ![Deux liens vers la même URL passée de 200 à 404, avec leurs sources et le verdict de la règle](docs/comparaison.png)
 
@@ -54,6 +75,7 @@ Le bouton **Analyse locale** se trouve sous le champ de question.
 | Mode | Fonctionnement |
 |---|---|
 | Analyse locale | Des règles reconnaissent certaines questions en français et ouvrent le filtre associé, sans appel à un modèle. Essayer « bilan », « quels titres sont dupliqués ? » ou « quelles pages sont en noindex ? ». |
+| Ollama | [Choisir un modèle installé](docs/chat.md#utiliser-ollama) et confirmer l’envoi à la boucle locale. |
 | Codex | Utilise le [CLI officiel](https://learn.chatgpt.com/docs/non-interactive-mode) installé séparément. Connexion dans le Terminal avec `codex login`. |
 | Claude Code | Utilise le [CLI officiel](https://code.claude.com/docs/en/headless) installé séparément. Connexion dans le Terminal avec `claude auth login`. Consulter les [conditions d’Anthropic](https://code.claude.com/docs/en/legal-and-compliance) pour la mise à disposition dans un produit tiers. |
 
@@ -99,6 +121,16 @@ node src/cli.ts insights visite.json > diagnostics.json
 
 Après une interruption avec Ctrl+C, rejouer la première commande à l’identique. Le CLI conserve le point de reprise après succès. Pour une nouvelle visite, choisir un autre fichier SQLite. Les captures brutes et les diagnostics incluent les URL complètes. Garder ces fichiers hors du dépôt.
 
+## Produire un rapport depuis le terminal
+
+```sh
+node src/cli.ts demo 'Montre les 301'
+node src/cli.ts geo --demo > geo.json
+node src/cli.ts report --demo > rapport.html
+```
+
+Remplacer `--demo` par le fichier JSON d’un audit pour analyser une capture enregistrée. L’export GEO contient les URL intégrales. Pour brancher le serveur de données à un agent, suivre les [commandes MCP](docs/mcp.md).
+
 ## Automatiser un contrôle
 
 Pour essayer hors ligne, utiliser la [règle fournie](examples/aucune-nouvelle-404.json). La première commande produit un rapport. La seconde renvoie volontairement le code 1, car la démo contient deux nouveaux liens vers une 404 et la règle en autorise zéro.
@@ -131,7 +163,7 @@ npm run test:desktop
 npm run package:mac
 ```
 
-La commande produit `dist/Sillage-darwin-arm64/Sillage.app` et `dist/Sillage-arm64.dmg`. Elle utilise les outils macOS `iconutil`, `codesign`, `ditto` et `hdiutil`. Le DMG contient l’application et un raccourci vers Applications. La signature ad hoc est destinée aux essais locaux. Une diffusion publique nécessite de préparer la [signature Developer ID et la notarisation](https://www.electronjs.org/docs/latest/tutorial/code-signing). Le dépôt ne contient aucune identité de signature.
+La commande produit `dist/Sillage-darwin-arm64/Sillage.app` et `dist/Sillage-arm64.dmg`. Elle utilise les outils macOS `iconutil`, `codesign`, `ditto` et `hdiutil`. Le DMG contient l’application et un raccourci vers Applications. La signature ad hoc est destinée aux essais locaux. Pour une installation vérifiée par Apple, il reste à préparer la [signature Developer ID et la notarisation](https://www.electronjs.org/docs/latest/tutorial/code-signing). Le dépôt ne contient aucune identité de signature.
 
 ## Licence
 

@@ -48,7 +48,15 @@ Pour vérifier le paquet Apple Silicon, tester les deux parcours avec le binaire
 npm run package:mac
 env -u ELECTRON_RUN_AS_NODE -u SILLAGE_LIVE_TEST node tooling/smoke.mjs dist/Sillage-darwin-arm64/Sillage.app
 env -u ELECTRON_RUN_AS_NODE node tooling/migration-smoke.mjs dist/Sillage-darwin-arm64/Sillage.app
+env -u ELECTRON_RUN_AS_NODE node tooling/workspace-smoke.mjs dist/Sillage-darwin-arm64/Sillage.app
+env -u ELECTRON_RUN_AS_NODE node tooling/google-smoke.mjs dist/Sillage-darwin-arm64/Sillage.app
 ```
+
+## Vérifier les connecteurs
+
+`npm run test:desktop` utilise des profils jetables. Le parcours Google simule l’import d’un jeton, l’annulation de la confirmation et les réponses des trois services. Le client MCP interroge le serveur compilé sur des données fictives. Les tests de routine ne demandent aucune génération à un modèle.
+
+Pour tester Ollama sur une machine disposant du modèle local `qwen2.5:0.5b`, lancer `SILLAGE_TEST_OLLAMA=1 node tooling/workspace-smoke.mjs` après la compilation. Ce test accepte automatiquement la confirmation pour une question fixe sur la démonstration. Ne jamais utiliser un profil réel ni activer cette option sur un service non maîtrisé.
 
 ## Vérifier un changement de collecte
 

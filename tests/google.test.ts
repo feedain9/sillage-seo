@@ -1,0 +1,304 @@
+import assert from 'node:assert/strict'
+import { generateKeyPairSync, verify } from 'node:crypto'
+import test from 'node:test'
+import { collectGoogle, importCredential, importKey } from '../src/google-api.ts'
+import { demo } from '../src/demo.ts'
+import {
+  demoGoogleReport,
+  describeGoogle,
+  emptyGoogleReport,
+  exportGoogle,
+  googleLocalAnswer,
+  googleMetrics,
+  googlePreview,
+  parseGoogleCommand,
+  validateGoogleRequest,
+} from '../src/google.ts'
+import type { GoogleRequest } from '../src/google-types.ts'
+import type { Crawl, Page } from '../src/types.ts'
+
+const seed = 'https://boutique.example.org/'
+const pages: Page[] = ['', 'fiche', 'fiche?code=prive', 'erreur', 'fichier.pdf'].map((path, i) => ({
+  url: seed + path,
+  status: i === 3 ? 404 : 200,
+  depth: 0,
+  title: '',
+  description: '',
+  canonical: '',
+  noindex: false,
+  h1: [],
+  error: '',
+  redirect: '',
+  links: [],
+  contentType: i === 4 ? 'application/pdf' : 'text/html',
+}))
+const site: Crawl = { seed, truncated: false, pages }
+const period = { start: '2025-01-01', end: '2025-01-31' }
+const all: GoogleRequest = {
+  ...period,
+  gsc: 'sc-domain:example.org',
+  ga4: '123456789',
+  device: 'both',
+  pages: [1],
+}
+const token = 'access-test-' + 'z'.repeat(28)
+const key = 'AIza' + 'X'.repeat(35)
+const access = { credential: importCredential(token), key: importKey(key) }
+const signal = new AbortController().signal
+const gscRows = [
+  { keys: [seed + 'fiche'], clicks: 10, impressions: 210, position: 7.3 },
+  { keys: [seed + 'fiche?code=prive'], clicks: 0, impressions: 1, position: 23 },
+  { keys: [seed + 'autre'], clicks: 9, impressions: 400, position: 1.6 },
+]
+const gaRows = [
+  'boutique.example.org/fiche',
+  'boutique.example.org/fiche?code=prive',
+  'other.example.org/fiche',
+].map((value, i) => ({ dimensionValues: [{ value }], metricValues: [{ value: String(23 + i) }] }))
+const psi = (score: number) => ({
+  lighthouseResult: {
+    finalUrl: seed + 'fiche',
+    fetchTime: '2025-01-12T10:00:00Z',
+    categories: { performance: { score } },
+    audits: {
+      'largest-contentful-paint': { numericValue: 2050 },
+      'cumulative-layout-shift': { numericValue: 0.04 },
+      'total-blocking-time': { numericValue: 0 },
+    },
+  },
+})
+type Call = { url: URL; init: RequestInit }
+function mocked(handler: (n: number) => Response) {
+  const calls: Call[] = []
+  const send: typeof fetch = async (input, init) => {
+    calls.push({ url: new URL(String(input)), init: init ?? {} })
+    return handler(calls.length)
+  }
+  return { send, calls }
+}
+const run = (send: typeof fetch, request = all) =>
+  collectGoogle(site, emptyGoogleReport(site), request, access, signal, send)
+
+test('les commandes IPC refusent options inconnues, périodes incohérentes et pages hors périmètre', () => {
+  const valid = { action: 'run', request: all }
+  assert.deepEqual(parseGoogleCommand(valid), valid)
+  for (const other of [
+    null,
+    [],
+    { action: 'ouvrir' },
+    { action: 'status', token },
+    { action: 'export', format: 'sql' },
+    { action: 'key', path: 'x' },
+  ])
+    assert.throws(() => parseGoogleCommand(other))
+  for (const patch of [
+    { pages: [0, 0] },
+    { pages: [1, 2, 3, 4, 5, 6] },
+    { pages: [-1] },
+    { pages: [1.1] },
+    { pages: '1' },
+    { pages: new Array(1) },
+    { ga4: 'G-AB123' },
+    { ga4: '123/extra' },
+    { start: '2025-01-32' },
+    { start: '2024-01-01' },
+    { start: '2025-02-01' },
+    { end: '9999-10-10' },
+    { device: 'tv' },
+    { path: 'x' },
+  ])
+    assert.throws(() => parseGoogleCommand({ action: 'run', request: { ...all, ...patch } }))
+  for (const patch of [
+    { gsc: 'sc-domain:ample.org' },
+    { gsc: 'https://other.example.org/' },
+    { gsc: seed + 'fiche?code=prive' },
+    { gsc: 'https://test:secret@boutique.example.org/' },
+    { pages: [2] },
+    { pages: [3] },
+    { pages: [4] },
+    { pages: [99] },
+  ])
+    assert.throws(() => validateGoogleRequest(site, { ...all, ...patch }))
+  assert.doesNotThrow(() => validateGoogleRequest(site, { ...all, gsc: seed }))
+})
+test('les trois sources respectent l’aperçu, isolent leurs autorisations et rapprochent les URL exactes', async () => {
+  const preview = googlePreview(site, all, false, true)
+  assert.ok(preview.includes(seed + 'fiche') && preview.includes(all.ga4) && preview.includes(all.gsc))
+  assert.doesNotMatch(preview, /code=prive|access-test|AIza/)
+  const responses = [{ rows: gscRows }, { rows: gaRows, rowCount: 4 }, psi(0.79), psi(0.93)]
+  const { send, calls } = mocked((n) => Response.json(responses[n - 1]))
+  const result = await run(send)
+  assert.deepEqual(result.errors, [])
+  assert.equal(calls.length, 4)
+  const [gsc, ga, mobile, desktop] = calls
+  assert.equal(
+    gsc.url.href,
+    'https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.org/searchAnalytics/query',
+  )
+  assert.equal(
+    ga.url.href,
+    'https://analyticsdata.googleapis.com/v1beta/properties/123456789:runReport',
+  )
+  assert.deepEqual(JSON.parse(String(gsc.init.body)), {
+    startDate: period.start,
+    endDate: period.end,
+    dimensions: ['page'],
+    type: 'web',
+    dataState: 'final',
+    rowLimit: 25000,
+  })
+  const request = JSON.parse(String(ga.init.body))
+  assert.deepEqual(request.dimensions, [{ name: 'fullPageUrl' }])
+  assert.deepEqual(request.metrics, [{ name: 'sessions' }])
+  for (const call of calls) {
+    assert.equal(call.init.redirect, 'error')
+    assert.equal(call.init.credentials, 'omit')
+    assert.ok(!call.url.href.includes(key) && !call.url.href.includes(token))
+  }
+  for (const call of [gsc, ga]) {
+    const headers = new Headers(call.init.headers)
+    assert.equal(headers.get('Authorization'), 'Bearer ' + token)
+    assert.equal(headers.get('X-Goog-Api-Key'), null)
+    assert.doesNotMatch(String(call.init.body), /fiche|prive/)
+  }
+  for (const call of [mobile, desktop]) {
+    const headers = new Headers(call.init.headers)
+    assert.equal(call.url.hostname, 'pagespeedonline.googleapis.com')
+    assert.equal(call.url.searchParams.get('url'), seed + 'fiche')
+    assert.equal(call.url.searchParams.get('strategy'), call === mobile ? 'mobile' : 'desktop')
+    assert.equal(headers.get('X-Goog-Api-Key'), key)
+    assert.equal(headers.get('Authorization'), null)
+  }
+  assert.equal(result.gsc?.matched, 2)
+  assert.equal(result.ga4?.matched, 2)
+  assert.equal(result.ga4?.limited, true)
+  assert.equal(result.rows[1].clicks, 10)
+  assert.equal(result.rows[1].sessions, 23)
+  assert.equal(result.rows[2].sessions, 24)
+  assert.equal(result.rows[2].clicks, 0)
+  assert.equal(result.rows[0].clicks, undefined)
+  assert.equal(result.rows[1].mobile?.score, 79)
+  assert.equal(result.rows[1].desktop?.score, 93)
+  assert.equal(result.rows[1].mobile?.tbtMs, 0)
+  assert.equal(googleMetrics(result).impressions, 211)
+  assert.equal(googleMetrics(result).bestSessions?.sessions, 24)
+  assert.deepEqual(googleLocalAnswer(result, 'Quelles opportunités SEO ?')?.urls, [seed + 'fiche'])
+  assert.deepEqual(googleLocalAnswer(result, 'Quelles pages ont le plus de sessions GA4 ?')?.urls, [
+    pages[2].url,
+    pages[1].url,
+  ])
+  assert.equal(googleLocalAnswer(result, 'Pages en 404'), undefined)
+  assert.equal(googleLocalAnswer(result, 'Clics Search Console')?.urls[0], pages[1].url)
+  assert.deepEqual(googleLocalAnswer(result, 'Quels scores PageSpeed sur mobile ?')?.urls, [
+    pages[1].url,
+  ])
+  for (const text of [
+    describeGoogle(result),
+    exportGoogle(result, 'csv'),
+    exportGoogle(result, 'json'),
+  ]) {
+    assert.doesNotMatch(text, /code=prive|AIza|access-test|123456789|sc-domain/)
+  }
+  const json = JSON.parse(exportGoogle(result, 'json'))
+  assert.equal(json.rows.length, 5)
+  assert.equal(json.rows[1].url, json.rows[2].url)
+  assert.notEqual(json.rows[1].page, json.rows[2].page)
+  assert.equal(json.rows[2].clicks, 0)
+  assert.equal(json.redacted, true)
+})
+test('une erreur de quota interrompt PageSpeed sans divulguer Google ni perdre les sessions', async () => {
+  const { send, calls } = mocked((n) =>
+    n === 2
+      ? Response.json({ rows: gaRows })
+      : new Response('détail confidentiel ' + token, { status: n === 1 ? 401 : 429 }),
+  )
+  const result = await run(send)
+  assert.equal(calls.length, 3)
+  assert.equal(result.rows[1].sessions, 23)
+  assert.equal(result.gsc, undefined)
+  assert.match(result.errors.join(' '), /401.*429/)
+  assert.doesNotMatch(result.errors.join(' '), /confidentiel|access-test/)
+  const failed = await run(async () => {
+    throw new Error('détail confidentiel ' + token)
+  })
+  assert.doesNotMatch(JSON.stringify(failed), /confidentiel|access-test/)
+})
+test('une réponse mal formée invalide la source et une annulation arrête la série', async () => {
+  const malformed = await run(
+    async () => Response.json({ rows: [...gscRows, { keys: [seed], clicks: -1 }] }),
+    { ...all, ga4: '', pages: [] },
+  )
+  assert.equal(malformed.gsc, undefined)
+  assert.equal(malformed.rows[1].clicks, undefined)
+  assert.ok(malformed.errors.length)
+  const stop = new AbortController()
+  const { send, calls } = mocked(() => {
+    stop.abort()
+    return Response.json({ rows: gscRows })
+  })
+  await assert.rejects(collectGoogle(site, emptyGoogleReport(site), all, access, stop.signal, send), {
+    name: 'AbortError',
+  })
+  assert.equal(calls.length, 1)
+})
+test('le compte de service signe uniquement les droits demandés et ignore toute destination externe', async () => {
+  const pair = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const service = {
+    type: 'service_account',
+    client_email: 'test@synthetic.iam.gserviceaccount.com',
+    private_key: pair.privateKey.export({ format: 'pem', type: 'pkcs8' }),
+  }
+  assert.throws(() =>
+    importCredential(JSON.stringify({ ...service, token_uri: 'https://autre.example.org' })),
+  )
+  assert.throws(() => importCredential('secret\n' + token), { message: /Choisis un compte/ })
+  assert.throws(() => importKey(token))
+  assert.equal(importCredential(JSON.stringify({ access_token: token })).kind, 'token')
+  const credential = importCredential(JSON.stringify(service))
+  const { send, calls } = mocked((n) =>
+    n === 1 ? Response.json({ access_token: token }) : Response.json({ rows: gaRows }),
+  )
+  const result = await collectGoogle(
+    site,
+    emptyGoogleReport(site),
+    { ...all, gsc: '', pages: [] },
+    { credential },
+    signal,
+    send,
+  )
+  assert.equal(result.ga4?.matched, 2)
+  assert.equal(calls.length, 2)
+  const auth = calls[0]
+  assert.equal(auth.url.href, 'https://oauth2.googleapis.com/token')
+  const assertion = new URLSearchParams(String(auth.init.body)).get('assertion')!
+  const [header, data, sig] = assertion.split('.')
+  const payload = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'))
+  assert.equal(payload.iss, service.client_email)
+  assert.equal(payload.aud, auth.url.href)
+  assert.equal(payload.scope, 'https://www.googleapis.com/auth/analytics.readonly')
+  assert.equal(payload.exp - payload.iat, 300)
+  assert.ok(
+    verify(
+      'RSA-SHA256',
+      Buffer.from(header + '.' + data),
+      pair.publicKey,
+      Buffer.from(sig, 'base64url'),
+    ),
+  )
+  assert.doesNotMatch(String(auth.init.body), /PRIVATE KEY/)
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE KEY|access-test|gserviceaccount/)
+})
+test('les domaines .test restent hors ligne et les exemples sont identifiés jusque dans le chat et les exports', async () => {
+  const data = await demo()
+  const sample = demoGoogleReport(data, period)
+  const { send, calls } = mocked(() => Response.json({}))
+  await assert.rejects(collectGoogle(data, sample, all, access, signal, send), /sites publics/)
+  assert.equal(calls.length, 0)
+  assert.match(googlePreview(data, all, true, true), /Aucun envoi/)
+  assert.throws(() => demoGoogleReport(site))
+  assert.match(describeGoogle(sample), /fictives/)
+  assert.match(googleLocalAnswer(sample, 'Opportunités')!.text, /fictives/)
+  assert.equal(JSON.parse(exportGoogle(sample, 'json')).demo, true)
+  assert.match(exportGoogle(sample, 'csv'), /^"demo".*\r\n"true"/)
+  assert.equal(sample.rows.find((row) => row.status === 404)?.sessions, undefined)
+})

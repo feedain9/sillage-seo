@@ -1,4 +1,4 @@
-# Capacité et reprise dans Sillage 0.3
+# Capacité et reprise dans Sillage 0.4
 
 **Prévoir au moins 1 h 23 min 20 s pour 10 000 requêtes de page sur un site réel** avec la cadence par défaut, après prise en compte de la lecture initiale de `robots.txt`. Ce minimum suppose des réponses rapides, un HTML simple et aucune requête supplémentaire. Les mesures locales ci-dessous isolent le coût de traitement et d’écriture sur disque.
 
@@ -24,29 +24,29 @@ for i in 1 2 3; do node tooling/benchmark.mjs; done
 
 Le [script de mesure](../tooling/benchmark.mjs) génère en mémoire un arbre binaire de pages HTML courtes. Chaque page contient un titre, un H1, un paragraphe, un lien vers l’accueil et au plus deux liens enfants. Le moteur utilise son véritable parseur, calcule les empreintes du texte et valide chaque page dans une base de reprise SQLite. Le test arrête le crawl à mi-parcours, ferme la base puis reprend la file. Il vérifie l’absence de revisite, le nombre de pages et de liens, puis l’identité des données après archivage et relecture. Les fichiers temporaires sont supprimés à la fin.
 
-Les mesures suivantes proviennent de trois processus Node.js 26.8.2, chacun traitant successivement les deux volumes sur un Mac Apple M4 de 24 Gio sous macOS 27.3. Les durées sont des médianes par ligne, arrondies à la milliseconde.
+Les mesures suivantes proviennent de trois processus Node.js 24.24.0, chacun traitant successivement les deux volumes sur un Mac Apple M4 de 24 Gio sous macOS 27.3. Les durées sont des médianes par ligne, arrondies à la milliseconde.
 
 | Étape | 1 000 pages, 1 999 liens | 10 000 pages, 19 999 liens |
 |---|---:|---:|
-| Collecte jusqu’à la pause | 163 ms | 507 ms |
-| Reprise et seconde moitié | 71 ms | 399 ms |
-| Collecte complète avec reprise | 237 ms | 936 ms |
-| Archivage et indexation des liens, `History.save` | 8 ms | 52 ms |
-| Relecture après réouverture, `History.read` | 1 ms | 6 ms |
-| Graphe et analyses, `insights` | 2 ms | 10 ms |
-| **Total du début de la collecte à la fin des analyses** | **252 ms** | **1 101 ms** |
-| Étendue des trois totaux | 157 à 269 ms | 913 à 1 161 ms |
-| Pic médian de mémoire résidente du processus | 114 Mio | 210 Mio |
-| Fichier de reprise après fermeture | 487 424 octets | 4 820 992 octets |
-| Fichier d’historique après fermeture | 679 936 octets | 6 737 920 octets |
+| Collecte jusqu’à la pause | 202 ms | 615 ms |
+| Reprise et seconde moitié | 135 ms | 428 ms |
+| Collecte complète avec reprise | 337 ms | 1 043 ms |
+| Archivage et indexation des liens | 6 ms | 58 ms |
+| Relecture après réouverture | 3 ms | 25 ms |
+| Graphe et analyses | 2 ms | 15 ms |
+| **Total du début de la collecte à la fin des analyses** | **352 ms** | **1 129 ms** |
+| Étendue des trois totaux | 192 à 448 ms | 1 008 à 1 860 ms |
+| Pic médian de mémoire résidente du processus | 129 Mio | 240 Mio |
+| Fichier de reprise après fermeture | 880 640 octets | 8 617 984 octets |
+| Fichier d’historique après fermeture | 1 028 096 octets | 10 219 520 octets |
 
 Le total inclut les ouvertures et fermetures de bases et certains contrôles intermédiaires. Les médianes sont indépendantes et ne s’additionnent donc pas nécessairement. Le pic mémoire est le maximum du processus depuis son démarrage, incluant la série précédente pour le second volume. Les tailles sur disque sont relevées hors journaux temporaires.
 
-Ce test n’inclut ni réseau, ni temporisation de politesse, ni rendu JavaScript, ni sitemap, ni affichage Electron. Les réponses synthétiques sont toutes en 200 et le graphe est peu dense. De grands documents, des menus contenant des centaines de liens et des URL longues augmentent fortement les coûts. Le temps local de 1,101 s ne prédit pas la durée d’un audit sur Internet.
+Ce test n’inclut ni réseau, ni temporisation de politesse, ni rendu JavaScript, ni sitemap, ni affichage Electron. Les réponses synthétiques sont toutes en 200 et le graphe est peu dense. De grands documents, des menus contenant des centaines de liens et des URL longues augmentent fortement les coûts. Le temps local de 1,129 s ne prédit pas la durée d’un audit sur Internet.
 
 ## Plafonds et couverture partielle
 
-| Ressource | Comportement en 0.3 |
+| Ressource | Comportement en 0.4 |
 |---|---|
 | URL | 1 à 10 000 par audit. Les redirections suivies et les URL exclues utilisent aussi une place dans la file. Une URL supplémentaire écartée produit le motif `limit`. |
 | Réponse | 12 s par requête et 2 Mio de corps traité. Les erreurs de lecture et les problèmes de certificat sont signalés par `fetch` et `tls`. Un échec de vérification TLS sur `robots.txt` interrompt l’opération. |

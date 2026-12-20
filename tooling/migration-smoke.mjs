@@ -164,7 +164,7 @@ try {
   app = undefined
   verifyDatabase(database)
   console.log(
-    'OK · migration 0.1 → 0.3, comparaison #24 → #53, référence partielle #7, absence de référence et snapshots intacts',
+    'OK · migration 0.1 → 0.4, comparaison #24 → #53, référence partielle #7, absence de référence et snapshots intacts',
   )
 } finally {
   await app?.close()

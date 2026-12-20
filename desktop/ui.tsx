@@ -1,3 +1,5 @@
+import { Workspace } from './workspace.tsx'
+import { PanelsTopLeft } from 'lucide-react'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -57,7 +59,7 @@ import type { Mode, Snapshot, ScanConfig } from './bridge.ts'
 import './ui.css'
 
 const api = window.sillage
-const agents = { local: 'Analyse locale', codex: 'Codex', claude: 'Claude Code' }
+const agents = { local: 'Analyse locale', codex: 'Codex', claude: 'Claude Code', ollama: 'Ollama' }
 const questions = [
   'Quelles pages pointent vers des 404 ?',
   'Quels liens vers des 404 sont nouveaux ?',
@@ -141,6 +143,18 @@ function App() {
   const [entries, setEntries] = useState<Entry[]>([])
   const [address, setAddress] = useState('')
   const [limit, setLimit] = useState(20)
+  const [tools, setTools] = useState(false)
+  const [automatic, setAutomatic] = useState(false)
+  const [models, setModels] = useState<string[]>([])
+  const [model, setModel] = useState('')
+  const [evidence, setEvidence] = useState<ChatReply['evidence']>()
+  function refreshModels() {
+    void api.providers().then(setStatuses)
+    void api.ollamaModels().then((items) => {
+      setModels(items)
+      setModel((current) => (items.includes(current) ? current : (items[0] ?? '')))
+    })
+  }
   const [map, setMap] = useState<{ tab: MapTab; url?: string }>()
   const [paused, setPaused] = useState<Pending | null>(null)
   const [config, setConfig] = useState<ScanConfig>({ javascript: false })
@@ -168,10 +182,13 @@ function App() {
   const pages = useMemo(() => new Map(data?.pages.map((p) => [p.url, p])), [data])
   const match = useMemo(() => {
     const q = term.trim().toLowerCase()
-    const rows = results?.groups[filter] ?? []
+    const rows = evidence
+      ? evidence.urls.flatMap((url) => pages.get(url) ?? [])
+      : (results?.groups[filter] ?? [])
     return q ? rows.filter((p) => (p.url + ' ' + p.title).toLowerCase().includes(q)) : rows
-  }, [term, results, filter])
-  function view(f: Filter) {
+  }, [term, results, filter, evidence, pages])
+  function view(f: Filter, subset?: ChatReply['evidence']) {
+    setEvidence(subset)
     setCursor(0)
     setTerm('')
     setSelected(undefined)
@@ -217,8 +234,15 @@ function App() {
       }
     }
     window.addEventListener('keydown', onKey)
+    const updated = () => {
+      void api.schedule().then((jobs) => setAutomatic(jobs.some((j) => j.state === 'running')))
+      void api.list().then(setEntries)
+    }
+    const unsubscribe = api.onSchedule(updated)
+    updated()
     const off = api.progress((total, url) => setProgress({ total, url }))
     return () => {
+      unsubscribe()
       off()
       window.removeEventListener('keydown', onKey)
     }
@@ -279,9 +303,9 @@ function App() {
     setQuestion('')
     setOptions(false)
     try {
-      const item = await api.ask(snapshot.id, q, mode)
+      const item = await api.ask(snapshot.id, q, mode, model)
       setMessages((items) => [...items, { ...item, question: q, mode }])
-      if (!item.focus && !item.map) view(item.filter)
+      if (!item.focus && !item.map) view(item.filter, item.evidence)
     } catch (e) {
       setQuestion(q)
       setNotice(errorText(e))
@@ -325,6 +349,22 @@ function App() {
   const domain = data ? new URL(data.seed).hostname : ''
   const active = statuses.find((s) => s.id === mode)
   const items = match.slice(cursor, cursor + size)
+  if (tools && snapshot)
+    return (
+      <Workspace
+        snapshot={snapshot}
+        entries={entries}
+        close={() => setTools(false)}
+        inspect={(url) => {
+          setTools(false)
+          setSelected(pages.get(url))
+        }}
+        open={(id) => {
+          setTools(false)
+          void load(id)
+        }}
+      />
+    )
   if (map && data)
     return (
       <MapScreen
@@ -443,6 +483,9 @@ function App() {
         >
           <GitCompareArrows size={16} /> Comparer
         </button>
+        <button className="compareLink" disabled={!!busy || !snapshot} onClick={() => setTools(true)}>
+          <PanelsTopLeft size={16} /> Outils
+        </button>
         <button
           className="toolbar"
           title="Afficher ou masquer le chat"
@@ -519,6 +562,12 @@ function App() {
         </div>
       </aside>
       <main>
+        {automatic && (
+          <div className="notice" role="status">
+            <LoaderCircle className="spin" size={16} />
+            Crawl planifié en cours<button onClick={() => setTools(true)}>Outils</button>
+          </div>
+        )}
         {busy === 'scan' && (
           <div className="notice" role="status">
             <LoaderCircle className="spin" size={16} />
@@ -602,17 +651,34 @@ function App() {
           ))}
         </section>
         <div className="tableTools">
-          <label className="selectfilter">
-            <SlidersHorizontal size={15} />
-            <select aria-label="Filtre" value={filter} onChange={(e) => view(e.target.value as Filter)}>
-              {keys.map((f) => (
-                <option key={f} value={f}>
-                  {labels[f]}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={14} />
-          </label>
+          {evidence ? (
+            <button
+              className="selectionReset"
+              onClick={() => view('all')}
+              title="Retirer le filtre de la réponse"
+            >
+              <span>
+                {evidence.label} · {evidence.urls.length}
+              </span>
+              <X size={14} />
+            </button>
+          ) : (
+            <label className="selectfilter">
+              <SlidersHorizontal size={15} />
+              <select
+                aria-label="Filtre"
+                value={filter}
+                onChange={(e) => view(e.target.value as Filter)}
+              >
+                {keys.map((f) => (
+                  <option key={f} value={f}>
+                    {labels[f]}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown size={14} />
+            </label>
+          )}
           <label className="search">
             <Search size={15} />
             <input
@@ -814,7 +880,11 @@ function App() {
                   className="evidence"
                   disabled={!!busy}
                   onClick={() =>
-                    m.map ? setMap({ tab: m.map }) : m.focus ? setComparison(m.focus) : view(m.filter)
+                    m.map
+                      ? setMap({ tab: m.map })
+                      : m.focus
+                        ? setComparison(m.focus)
+                        : view(m.filter, m.evidence)
                   }
                 >
                   <CornerDownRight size={15} />
@@ -822,7 +892,7 @@ function App() {
                     ? mapLabels[m.map]
                     : m.focus
                       ? 'Voir la comparaison'
-                      : labels[m.filter] + ' · ' + m.count}
+                      : (m.evidence?.label ?? labels[m.filter]) + ' · ' + m.count}
                   <ArrowRight size={14} />
                 </button>
                 {!m.focus && checkByFilter[m.filter] && (
@@ -857,10 +927,7 @@ function App() {
               <div className="options">
                 <div className="chatHead">
                   <strong>Mode de réponse</strong>
-                  <button
-                    title="Actualiser les connexions"
-                    onClick={() => api.providers().then(setStatuses)}
-                  >
+                  <button title="Actualiser les connexions" onClick={refreshModels}>
                     <RotateCw size={15} />
                   </button>
                 </div>
@@ -879,13 +946,17 @@ function App() {
                         <small>
                           {k === 'local'
                             ? 'Filtres et compteurs hors ligne'
-                            : !s
-                              ? 'Vérification…'
-                              : s.connected
-                                ? 'Connecté · ' + s.version
-                                : s.installed
-                                  ? 'Déconnecté · ' + s.version
-                                  : 'CLI non détecté'}
+                            : k === 'ollama'
+                              ? models.length
+                                ? models.length + ' modèle(s) sur ce Mac'
+                                : 'Vérifie Ollama et tes modèles'
+                              : !s
+                                ? 'Vérification…'
+                                : s.connected
+                                  ? 'Connecté · ' + s.version
+                                  : s.installed
+                                    ? 'Déconnecté · ' + s.version
+                                    : 'CLI non détecté'}
                         </small>
                       </span>
                       {k === mode && <Check size={16} />}
@@ -894,6 +965,27 @@ function App() {
                 })}
               </div>
             )}
+            {mode === 'ollama' &&
+              (models.length ? (
+                <label className="ollamaModel">
+                  Modèle
+                  <select
+                    aria-label="Modèle Ollama"
+                    disabled={!!busy}
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                  >
+                    {models.map((m) => (
+                      <option key={m}>{m}</option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <p className="login">
+                  Démarre Ollama, installe un modèle local avec <code>ollama pull qwen2.5:0.5b</code>{' '}
+                  puis actualise les connexions.
+                </p>
+              ))}
             {mode !== 'local' && active && !active.connected && (
               <p className="login">
                 {!active.installed ? 'Installe le CLI officiel. ' : ''}Dans le Terminal, lance{' '}
@@ -927,11 +1019,18 @@ function App() {
                   disabled={!!busy}
                   aria-expanded={options}
                   onClick={() => {
-                    if (!options) void api.providers().then(setStatuses)
+                    if (!options) refreshModels()
                     setOptions(!options)
                   }}
                 >
-                  <span className={'dot ' + (mode === 'local' || active?.connected ? 'ok' : '')} />
+                  <span
+                    className={
+                      'dot ' +
+                      (mode === 'local' || (mode === 'ollama' && model) || active?.connected
+                        ? 'ok'
+                        : '')
+                    }
+                  />
                   {agents[mode]}
                   <ChevronDown size={13} />
                 </button>
@@ -954,7 +1053,9 @@ function App() {
             <small>
               {mode === 'local'
                 ? 'Sans IA · Aucune donnée envoyée'
-                : 'Question et compteurs après confirmation'}
+                : mode === 'ollama'
+                  ? 'Envoi local après confirmation'
+                  : 'Question et compteurs après confirmation'}
             </small>
           </div>
         </aside>

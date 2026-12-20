@@ -1,4 +1,4 @@
-# Architecture de Sillage 0.3
+# Architecture de Sillage 0.4
 
 **Le moteur local fait autorité sur les chiffres, les URL et le verdict.** Une question sélectionne un filtre sur un audit ou un contrôle entre deux audits. L’agent facultatif reçoit des compteurs et propose une explication. Il ne choisit ni les lignes du tableau ni le prochain site à explorer.
 
@@ -18,6 +18,11 @@ flowchart LR
   Crawl -->|Démonstration| Demo[Site en mémoire]
   Main <-->|Audits et index| DB[(SQLite local)]
   Main --> Audit[Règles et comptage]
+  Agent[Client MCP] -->|stdio| MCP[Serveur Node]
+  MCP -->|Lecture| DB
+  Main --> Jobs[(Planifications)]
+  Main -->|Après confirmation| Google[API Google]
+  Main --> PDF[HTML et PDF hors ligne]
   CLI --> Audit
   Audit -->|Filtre et résultats| Main
   Main --> Diff[Comparaison locale]
@@ -43,7 +48,7 @@ Le choix d’Electron et de TypeScript permet de partager les règles entre la f
 |---|---|
 | Explorer uniquement des URL HTTP(S) publiques sans identifiants | Les adresses littérales sont filtrées. Pour chaque connexion, le résolveur de la socket rejette une liste DNS contenant une adresse non publique. Il fournit directement les adresses validées à Node. Les redirections sont examinées avant toute nouvelle requête. Voir les [précautions OWASP contre les requêtes vers des ressources internes](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html). |
 | Lire `/robots.txt` avant la première page | Les codes 404 et 410 permettent de continuer. Cinq redirections de même origine au maximum sont admises. Une règle inaccessible, une réponse inattendue ou un délai demandé supérieur à 30 secondes suspend le parcours. Cette politique est plus restrictive que certaines possibilités de la [RFC 9309, section 2.3.1](https://www.rfc-editor.org/rfc/rfc9309.html#section-2.3.1). |
-| Une requête à la fois avec `SillageBot/0.3` | Départs espacés d’au moins 500 ms, davantage si les règles le demandent. Une requête expire après 12 secondes. Le parcours des pages s’arrête sur 429 ou 503. |
+| Une requête à la fois avec `SillageBot/0.4` | Départs espacés d’au moins 500 ms, davantage si les règles le demandent. Une requête expire après 12 secondes. Le parcours des pages s’arrête sur 429 ou 503. |
 | Analyser le HTML initial avec `parse5` | Le moteur suit les liens internes de `a` et `area`. Il conserve les codes de réponse et les cibles de redirection. Dans ce mode, il n’exécute aucun script du site. Les liens créés uniquement [au rendu JavaScript](https://developers.google.com/search/docs/crawling-indexing/javascript/javascript-seo-basics) lui échappent. |
 
 [`src/demo.ts`](../src/demo.ts) remplace le transport réseau par un site en mémoire, y compris pour le fichier de règles. La file, l’extraction et les calculs suivent le même chemin que pour un site public. Les tests de démonstration ne valident donc ni le réseau réel ni les fournisseurs d’IA.
@@ -66,7 +71,7 @@ Ce mode ne reproduit pas une navigation complète. Les scripts tiers, les intera
 
 ## Modèle de données et sens des chiffres
 
-[`Crawl`](../src/types.ts) contient `seed`, `pages` et `truncated`. Les captures 0.2 ajoutent la date de fin UTC `created`, la limite d’URL `limit`, la version de collecte `rulesVersion` et les motifs de coupure `reasons`. En 0.3, `javascript` précise le mode de rendu et `sitemap` conserve le relevé XML facultatif. Chaque `Page` porte une URL, une profondeur de découverte, un statut HTTP éventuellement nul, un type de contenu, une redirection, une erreur, les métadonnées et les liens internes distincts. Un lien découvert peut viser une URL jamais demandée. Le statut de cette cible reste inconnu.
+[`Crawl`](../src/types.ts) contient `seed`, `pages` et `truncated`. Les captures 0.2 ajoutent la date de fin UTC `created`, la limite d’URL `limit`, la version de collecte `rulesVersion` et les motifs de coupure `reasons`. En 0.3, `javascript` précise le mode de rendu et `sitemap` conserve le relevé XML facultatif. En 0.4, le champ facultatif `geo` décrit les [signaux d’accès et de structure](geo.md). Chaque `Page` porte une URL, une profondeur de découverte, un statut HTTP éventuellement nul, un type de contenu, une redirection, une erreur, les métadonnées et les liens internes distincts. Un lien découvert peut viser une URL jamais demandée. Le statut de cette cible reste inconnu.
 
 [`audit()`](../src/audit.ts) reconstruit les groupes et un index inversé des liens. Sur un même audit, deux pages qui pointent vers une même 404 donnent **une cible** dans `notFound` et **deux sources** dans `incoming404`. Le filtre `broken` couvre les erreurs HTTP à partir de 400. Les groupes se recouvrent. Les additionner gonflerait le total.
 
@@ -126,7 +131,7 @@ La commande `compare` renvoie 0 si le rapport a été produit et 3 en cas d’er
 
 [`insightAnswer()`](../src/insight-chat.ts) reconnaît les demandes concernant le graphe, les chaînes, les contenus dupliqués et le sitemap. Le chat peut ouvrir la vue concernée. Seule la synthèse chiffrée accompagne la question dans une demande d’explication externe.
 
-[`comparisonIntent()`](../src/comparison-chat.ts) combine le filtre local reconnu et les mots d’évolution, par exemple « Quels liens vers des 404 sont nouveaux ? ». Dans la fenêtre, la référence automatique est le dernier audit d’identifiant inférieur ayant exactement la même URL de départ. Il peut être partiel. Sans référence, Sillage le signale avant tout envoi à un agent.
+[`comparisonIntent()`](../src/comparison-chat.ts) combine le filtre local reconnu et les mots d’évolution, par exemple « Quels liens vers des 404 sont nouveaux ? ». Dans la fenêtre, la référence automatique est le dernier audit d’identifiant inférieur ayant exactement la même URL de départ et le même mode de rendu. Il peut être partiel. Sans référence, Sillage le signale avant tout envoi à un agent.
 
 Le chat peut cibler un état précis. [L’écran de comparaison](../desktop/comparison.tsx) permet de changer de référence, de nommer la règle, d’ajuster son seuil et de la sauvegarder. La règle désigne le contrôle et le seuil, indépendamment de la question initiale. La recherche, la page affichée et le filtre d’état modifient seulement l’affichage. Le verdict et l’export s’appliquent à l’ensemble de la comparaison.
 
@@ -137,7 +142,12 @@ Le chat peut cibler un état précis. [L’écran de comparaison](../desktop/com
 | Lancer un crawl réel | Le résolveur DNS et le site reçoivent les requêtes nécessaires. La base conserve notamment les URL, leurs paramètres, les liens et les textes extraits. Sillage n’ajoute pas de chiffrement applicatif. |
 | Exporter un audit ou supprimer une entrée | Le JSON brut conserve les URL complètes, y compris les paramètres. Après confirmation, la suppression enlève l’audit et ses index de SQLite. Les exports et les sauvegardes du système restent indépendants. |
 | Exporter une comparaison | [`exportComparison()`](../src/exports.ts) masque par défaut les paramètres et fragments après calcul. Deux URL distinctes peuvent alors sembler identiques. Le domaine, les chemins et le nom de règle peuvent toujours contenir des informations sensibles. Désactiver le masquage dans la fenêtre ou passer `--include-query` conserve les URL intégrales. |
-| Poser une question locale | Des expressions régulières sélectionnent une intention et un filtre. Le mode local distingue spécifiquement les 404, sans interpréter arbitrairement chaque code HTTP ou combiner plusieurs critères. Il ne sollicite aucun modèle. |
+| Poser une question locale | Le [moteur de requêtes](../src/query-engine.ts) applique les filtres et classements reconnus par le [parseur français](../src/query.ts). Les résultats GEO et Google proviennent de l’audit et des mesures chargées en mémoire. Aucun modèle n’est requis. |
+| Connecter un agent en MCP | Le [serveur](../src/mcp.ts) utilise stdio, une capture sélectionnée et des outils typés. Les paramètres des URL sont masqués par défaut. Les textes et les chemins peuvent parvenir au fournisseur. La configuration de Codex persiste pour tous les projets. |
+| Charger Google | [Identifiants et mesures](google.md) restent en mémoire dans le processus principal pour la session. Les indicateurs dérivés sont transmis au tableau. Chaque série externe requiert un aperçu et une confirmation. |
+| Planifier | Les [visites périodiques](automatisation.md) réutilisent le moteur de crawl avec une progression distincte. Un échec ne détruit pas la visite manuelle suspendue. |
+| Générer un bilan | Le [rapport](rapports.md) est recalculé dans le processus principal. Le PDF utilise un document local isolé avec JavaScript désactivé et les accès réseau bloqués. |
+| Utiliser Ollama | Les [appels locaux](../src/ollama.ts) utilisent uniquement la boucle locale sur le port 11434. Une confirmation précède chaque question. |
 | Détecter un agent | [`providers()`](../src/providers.ts) appelle les commandes de version et d’état de connexion. Il ne renvoie à la fenêtre que l’identifiant du fournisseur, sa version et deux indicateurs. Cet état ne garantit ni quota ni compatibilité de toutes les options. |
 | Demander une explication externe | Pour chaque envoi, une boîte native affiche le fournisseur et le texte de `promptFor()`, `insightPrompt()` ou `comparisonPrompt()`. Annuler est le choix par défaut. Le texte comporte les consignes, les compteurs, le drapeau de couverture et la question saisie. Pour une comparaison, il précise le contrôle et le nombre d’observations et de cibles distinctes de chaque état. Aucune URL, aucun titre ni HTML du crawl n’est ajouté automatiquement. **Tout contenu collé dans la question est transmis.** |
 

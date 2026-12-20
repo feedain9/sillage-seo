@@ -1,6 +1,6 @@
 # Feuille de route
 
-**Les versions 0.1 à 0.3 sont disponibles pour les essais locaux sur Mac Apple Silicon.** On peut retrouver un lien en erreur, corriger la page, relancer le crawl et contrôler le résultat. Les prochaines priorités proposées sont la mesure sur des sites réels et les questions combinant plusieurs critères.
+**La version 0.4 couvre le parcours de la découverte d’une erreur à sa vérification lors de la visite suivante.** Les [versions publiques](https://github.com/feedain9/sillage-seo/releases) ciblent les Mac Apple Silicon. Les paquets de test sont signés localement. Les pistes de la prochaine étape restent à prioriser avec les utilisateurs.
 
 ## 0.1 · Du crawl au diagnostic vérifiable
 
@@ -54,15 +54,24 @@ Tester deux déploiements autorisés, avec le même périmètre et le même mode
 
 ## 0.4 · Questions composées et connecteurs
 
-Étendre le chat avec des requêtes typées en lecture seule. La demande « Depuis la refonte, quels liens de navigation ont créé des 404 dans la boutique française ? » exige un périmètre, deux audits et un filtre par emplacement. La réponse doit montrer le filtre proposé et les données manquantes avant de conclure.
+| Fonction livrée | Scénario de vérification |
+|---|---|
+| [Chat de données et Ollama](chat.md) | Afficher les deux pages 200 sans description à plus d’un clic. Contrôler les lignes du tableau et demander une explication à un modèle local. |
+| [Serveur MCP](mcp.md) | Depuis un client en stdio, vérifier les deux régressions de liens sur les captures fictives, puis ouvrir une capture JSON ou SQLite. |
+| [Search Console, GA4 et PageSpeed](google.md) | Comparer les sources par URL, vérifier la période et l’appareil, exporter les mesures et déconnecter la session. |
+| [Audit GEO](geo.md) | Identifier les deux refus pour OAI-SearchBot sur la démo et retrouver une erreur de syntaxe JSON-LD. |
+| [Planification](automatisation.md) | Vérifier le rattrapage d’une visite manquée et l’archivage. |
+| [Rapports](rapports.md) | Préparer et relire le même bilan en HTML et PDF hors ligne. |
 
-1. Définir les opérations autorisées, par exemple `list_issues`, `get_inlinks` et `compare_runs`. Valider types, limites, identifiant d’audit et droits. Exécuter le filtre localement. Refuser les chaînes SQL ou commandes arbitraires proposées par un modèle.
-2. Tester un serveur MCP local limité à ces opérations pour interroger les audits depuis un assistant externe. Séparer cette direction du chat intégré, qui interroge un fournisseur. Évaluer un modèle local via Ollama et l’interface Codex App Server pour un dialogue avec historique choisi.
-3. Ajouter des extraits de page sur consentement explicite et avec prévisualisation. Tester les instructions malveillantes placées dans le HTML, les identifiants inventés et les données sensibles dans les URL. Aucun contenu de page ne doit pouvoir déclencher une action.
-4. Intégrer d’abord Google Search Console, puis GA4, PageSpeed Insights et les données de terrain CrUX. Conserver source, période, appareil et couverture. Une mesure de laboratoire et une mesure utilisateur restent deux séries distinctes.
+## Pistes pour la suite
+
+1. **Du constat au correctif.** Sur un dépôt de site explicitement choisi, relier la source d’un lien cassé à un fichier ou un modèle. Montrer les preuves et les incertitudes. Tester le changement dans une branche isolée et demander validation avant publication d’une demande de fusion.
+2. **Qualité des mesures.** Confronter les rapprochements à des propriétés Google autorisées et étudier CrUX en distinguant données de terrain et tests de laboratoire.
+3. **Surveillance.** Étudier un service macOS facultatif pour les visites lorsque la fenêtre est fermée, la rétention des historiques et les notifications de régression.
+4. **Assistant.** Mesurer les erreurs d’interprétation du français. Proposer le partage de passages choisis avec aperçu et vérifier la résistance aux consignes insérées dans les pages.
 
 ## Distribution et maintenance
 
-Avant la première version publique, vérifier le nom, les licences des dépendances et les conditions des connecteurs, puis signer et notariser le paquet. Installer le DMG sur un Mac vierge, vérifier la mise à niveau de la base et la désinstallation. Publier les empreintes des fichiers avec chaque version. Étendre ensuite le support à Windows et Linux après adaptation des chemins d’exécutables, de l’annulation des processus et des installateurs.
+Pour passer des paquets de test à une distribution vérifiée par Apple, préparer la signature Developer ID et la notarisation. Installer le DMG sur un Mac vierge, vérifier la mise à niveau de la base et la désinstallation. Publier les empreintes des fichiers avec chaque version. Étendre ensuite le support à Windows et Linux après adaptation des chemins d’exécutables, de l’annulation des processus et des installateurs.
 
 Chaque nouvelle règle doit disposer d’un cas valide, d’une anomalie, d’un résultat inconnu et d’une preuve associée. La [matrice produit](produit.md) précise les scénarios d’adoption. L’[architecture](architecture.md) décrit les limites actuelles.

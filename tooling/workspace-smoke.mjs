@@ -1,0 +1,146 @@
+import { _electron as electron } from 'playwright-core'
+import { mkdtemp, rm, readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import assert from 'node:assert/strict'
+import executable from 'electron'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+
+const profile = await mkdtemp(join(tmpdir(), 'sillage-workspace-'))
+delete process.env.ELECTRON_RUN_AS_NODE
+let app
+try {
+  const built = process.argv[2]
+  app = await electron.launch({
+    executablePath: built ? resolve(built, 'Contents/MacOS/Sillage') : executable,
+    args: [...(built ? [] : [resolve('dist/app')]), '--user-data-dir=' + profile],
+    env: { HOME: profile, TMPDIR: profile, PATH: '/usr/bin:/bin' },
+    timeout: 20000,
+  })
+  const win = await app.firstWindow({ timeout: 15000 })
+  const errors = []
+  win.on('pageerror', (e) => errors.push(e.message))
+  win.setDefaultTimeout(7500)
+  const shot = async (label) => {
+    if (process.env.SILLAGE_SHOTS)
+      await win.screenshot({
+        path: join(process.env.SILLAGE_SHOTS, label + '.png'),
+        animations: 'disabled',
+        scale: 'css',
+      })
+  }
+  await win.getByText('maison-orme.test', { exact: true }).waitFor()
+  const click = (name) => win.getByRole('button', { name, exact: true }).click()
+  const ask = async (q, n) => {
+    const box = win.getByLabel('Question', { exact: true })
+    await box.fill(q)
+    await box.press('Enter')
+    await win.getByText(n + ' sur 24 URL', { exact: true }).waitFor()
+    assert.equal(await win.locator('button.row').count(), n)
+  }
+  await ask('Quelles pages 200 sans description à plus de 1 clic ?', 2)
+  await ask('Top 3 des pages avec le plus de liens entrants', 3)
+  await shot('requete')
+  await win.locator('.turn .evidence').first().click()
+  await win.getByText('2 sur 24 URL').waitFor()
+  await win.locator('.selectionReset').click()
+  await win.getByText('24 sur 24 URL').waitFor()
+  await ask('Quelles pages ont des erreurs JSON-LD ?', 1)
+  await win.locator('button.row').getByText('/le-bois').waitFor()
+  await click('Outils')
+  await win.getByRole('heading', { name: 'Audit GEO' }).waitFor()
+  await win.getByLabel('Filtre GEO').selectOption('invalid')
+  await win.locator('.geoList').getByText('/le-bois').waitFor()
+  await win.getByLabel('Filtre GEO').selectOption('blocked')
+  await shot('geo')
+  await click('Rapports')
+  await win.getByLabel('Agence').fill('Atelier fictif')
+  await win.getByLabel('Client').fill('Maison Orme')
+  await shot('rapport')
+  await app.evaluate(({ dialog }, dir) => {
+    dialog.showSaveDialog = async (_win, opts) => ({
+      canceled: false,
+      filePath: dir + '/' + opts.defaultPath,
+    })
+  }, profile)
+  for (const format of ['HTML', 'PDF']) {
+    await click('Exporter ' + format)
+    await win.getByText('Rapport ' + format + ' exporté.').waitFor({ timeout: 20000 })
+    const contents = await readFile(join(profile, 'sillage-rapport.' + format.toLowerCase()))
+    if (format === 'PDF') {
+      assert.equal(contents.toString('ascii', 0, 5), '%PDF-')
+      assert.ok(contents.length > 10000)
+    } else {
+      assert.match(contents.toString(), /Atelier fictif/)
+      assert.doesNotMatch(contents.toString(), /<script/i)
+    }
+  }
+  console.log('OK · questions combinées, preuves, audit GEO et rapports HTML et PDF')
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1080, 680))
+  for (const name of ['Planification', 'Rapports', 'Audit GEO', 'Serveur MCP']) {
+    await click(name)
+    assert.equal(
+      await win.locator('.toolScroll').evaluate((el) => el.scrollWidth <= el.clientWidth),
+      true,
+      name,
+    )
+  }
+  const { server } = await win.evaluate(() => window.sillage.mcpPaths())
+  const client = new Client({ name: 'sillage-smoke', version: '1' })
+  try {
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [server, '--demo'],
+        cwd: profile,
+        env: { HOME: profile, PATH: '/usr/bin:/bin' },
+      }),
+    )
+    const result = await client.callTool({ name: 'audit_summary', arguments: {} })
+    assert.ok(!result.isError)
+    assert.match(JSON.stringify(result.content), /24/)
+  } finally {
+    await client.close()
+  }
+  await click('Retour au crawl')
+  await click('Analyse locale')
+  await win.locator('.options button').filter({ hasText: 'Ollama' }).click()
+  if (process.env.SILLAGE_TEST_OLLAMA === '1') {
+    await win.getByLabel('Modèle Ollama').selectOption('qwen2.5:0.5b')
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async (_win, opts) => {
+        if (
+          !opts.message.includes('Ollama sur ce Mac') ||
+          !opts.detail.includes('qwen2.5:0.5b') ||
+          opts.detail.includes('maison-orme.test')
+        )
+          throw new Error('Modèle ou message inattendu.')
+        return { response: 1 }
+      }
+    })
+    await ask('Montre les 301', 2)
+    await win
+      .locator('.turn')
+      .last()
+      .getByText('Ollama · Interprétation IA')
+      .waitFor({ timeout: 125000 })
+    console.log('OK · réponse réelle du modèle local sur données fictives')
+  }
+  assert.deepEqual(errors, [])
+  console.log('OK · interface 1080px, serveur MCP compilé et sélecteur Ollama')
+} catch (error) {
+  console.error(
+    (
+      await app
+        ?.windows()[0]
+        ?.locator('body')
+        .innerText({ timeout: 1500 })
+        .catch(() => '')
+    )?.slice(-500),
+  )
+  throw error
+} finally {
+  await app?.close()
+  await rm(profile, { recursive: true, force: true })
+}

@@ -1,3 +1,13 @@
+import { google, googleAnswer, googleSummary, forgetGoogle } from './google-main.ts'
+import type { GoogleBridge } from '../src/google-types.ts'
+import { reportHtml, type ReportOptions } from '../src/report.ts'
+import { writeReport } from './print.ts'
+import { askOllama, ollamaModels } from '../src/ollama.ts'
+import { queryAnswer } from '../src/query.ts'
+import { geoAnswer, geoStats } from '../src/geo.ts'
+import { Schedules, type ScheduleAction } from '../src/schedule.ts'
+import { defaultRule } from '../src/contracts.ts'
+import { evaluate } from '../src/compare.ts'
 import { app, BrowserWindow, dialog, ipcMain, session } from 'electron'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -31,6 +41,8 @@ const url = pathToFileURL(join(__dirname, 'index.html')).href
 let win: BrowserWindow | null = null
 let task: AbortController | undefined
 let history: History
+let schedules: Schedules
+let exiting = false
 const sample = demo()
 const previous = demoBefore()
 const snapshot = async (id: number) => {
@@ -89,7 +101,95 @@ function register() {
       (total, url) => win?.webContents.send('progress', total, url),
     )
   }
+  const changed = () => win?.webContents.send('schedule-update')
+  const launch = (id: number) =>
+    exclusive(async (signal) => {
+      const job = schedules.claim(id)
+      changed()
+      const auto = join(app.getPath('userData'), 'automatique.sqlite')
+      try {
+        await clearCheckpoint(auto)
+        const before = history.baseline(job.seed, job.javascript)
+        const current = await runScan(
+          {
+            seed: job.seed,
+            limit: job.limit,
+            javascript: job.javascript,
+            sitemap: job.sitemap,
+            checkpoint: auto,
+            historyPath,
+          },
+          signal,
+          () => {},
+        )
+        if (exiting) return
+        let info = 'Première mesure dans ce mode de rendu'
+        if (before) {
+          try {
+            const verdict = evaluate(
+              compare(history.read(before), current.data, defaultRule.check),
+              defaultRule,
+            )
+            info =
+              (verdict.status === 'unknown' ? 'Comparaison partielle · ' : '') +
+              verdict.count +
+              ' nouveaux liens vers des 404'
+          } catch (e) {
+            info = e instanceof Error ? e.message : 'Comparaison indisponible'
+          }
+        }
+        schedules.finish(
+          id,
+          current.data.pages.length +
+            ' URL' +
+            (current.data.truncated ? ' · partiel' : '') +
+            ' · ' +
+            info,
+          current.id,
+        )
+      } catch (error) {
+        if (!exiting)
+          schedules.finish(
+            id,
+            signal.aborted
+              ? 'Visite arrêtée.'
+              : error instanceof Error
+                ? error.message
+                : 'Échec du crawl.',
+          )
+      } finally {
+        try {
+          await clearCheckpoint(auto)
+        } finally {
+          if (!exiting) changed()
+        }
+      }
+    })
+  const tick = () => {
+    if (!win || exiting || task) return
+    const due = schedules.due()
+    if (due) void launch(due.id).catch(() => {})
+  }
+  setTimeout(tick, 2000).unref()
+  setInterval(tick, 30000).unref()
   const commands = {
+    schedule: async (input?: ScheduleAction) => {
+      if (input?.action === 'run') await launch(input.id)
+      else if (input !== undefined) schedules.update(input)
+      if (input) changed()
+      return schedules.list()
+    },
+    mcpPaths: () => ({
+      server: app.isPackaged
+        ? join(process.resourcesPath, 'sillage-mcp.cjs')
+        : join(__dirname, '..', 'sillage-mcp.cjs'),
+      history: historyPath,
+    }),
+    google: (...args: Parameters<GoogleBridge['google']>) =>
+      google(win!, async (id) => (await snapshot(id)).data, ...args),
+    saveReportFile: async (id: number, options: ReportOptions, format: 'html' | 'pdf') =>
+      writeReport(win!, reportHtml((await snapshot(id)).data, options), format),
+    ollamaModels: () => ollamaModels().catch(() => []),
     list: () => history.list(),
     open: snapshot,
     differences,
@@ -129,7 +229,10 @@ function register() {
         cancelId: 0,
         defaultId: 0,
       })
-      if (response === 1) history.remove(id)
+      if (response === 1) {
+        history.remove(id)
+        forgetGoogle(win!, id)
+      }
       return history.list()
     },
     stop: () => task?.abort(),
@@ -162,7 +265,7 @@ function register() {
           throw new Error('Reprends ou supprime le crawl en pause avant de lancer une autre visite.')
         return run(seed, limit, config, signal)
       }),
-    ask: (id: number, question: string, mode: Mode) =>
+    ask: (id: number, question: string, mode: Mode, model?: string) =>
       exclusive(async (signal) => {
         if (typeof question !== 'string' || !question.trim() || question.length > 1500)
           throw new Error('Question invalide.')
@@ -171,13 +274,12 @@ function register() {
         const focus = comparisonIntent(question, result.filter)
         let comparison
         if (focus) {
-          const baseline =
-            id === 0 ? -1 : history.list().find((e) => e.id < id && e.seed === data.seed)?.id
+          const baseline = id === 0 ? -1 : history.baseline(data.seed, !!data.javascript, id)
           if (baseline === undefined)
             return {
               ...result,
               focus,
-              text: 'Il manque un crawl antérieur pour cette adresse. Relance le crawl depuis la même URL, puis compare les résultats.',
+              text: 'Il manque un crawl antérieur pour cette adresse et ce mode de rendu. Relance le crawl depuis la même URL, puis compare les résultats.',
             }
           comparison = compare(
             baseline === -1 ? await previous : history.read(baseline),
@@ -186,26 +288,59 @@ function register() {
           )
           result = comparisonAnswer(comparison, { ...focus, baseline }, result)
         }
+        const googleResult = googleAnswer(win!, id, question)
+        const geo = geoAnswer(data, question)
+        if (!focus) {
+          const selection =
+            googleResult ?? (geo ? { ...geo, label: 'Audit GEO' } : queryAnswer(data, question))
+          if (selection)
+            result = {
+              text: selection.text,
+              filter: 'all',
+              count: selection.urls.length,
+              evidence: { label: selection.label, urls: selection.urls },
+            }
+        }
         if (mode === 'local') return result
-        if (mode !== 'claude' && mode !== 'codex') throw new Error('Assistant inconnu.')
-        const name = mode === 'codex' ? 'Codex' : 'Claude Code'
+        if (mode !== 'claude' && mode !== 'codex' && mode !== 'ollama')
+          throw new Error('Assistant inconnu.')
+        const name =
+          mode === 'ollama' ? 'Ollama sur ce Mac' : mode === 'codex' ? 'Codex' : 'Claude Code'
+        if (mode === 'ollama' && (!model || typeof model !== 'string'))
+          throw new Error('Choisis un modèle Ollama installé.')
         const prompt = result.map
           ? insightPrompt(result.text, question)
           : comparison
             ? comparisonPrompt(comparison, question)
-            : promptFor(data, question)
+            : promptFor(data, question) +
+              (result.evidence
+                ? '\n' +
+                  JSON.stringify({
+                    resultats: result.count,
+                    geo: geo ? geoStats(data) : undefined,
+                    google: googleResult ? googleSummary(win!, id) : undefined,
+                  })
+                : '')
         const { response } = await dialog.showMessageBox(win!, {
           type: 'question',
           message: 'Envoyer la question et les compteurs à ' + name + ' ?',
           detail:
-            'La connexion du logiciel installé sera utilisée. Cet envoi peut consommer ton quota. Vérifie le contenu transmis.\n\n' +
+            (mode === 'ollama'
+              ? 'Modèle local ' + model + ' sur 127.0.0.1:11434. Vérifie le contenu transmis.\n\n'
+              : 'La connexion du logiciel installé sera utilisée. Cet envoi peut consommer ton quota. Vérifie le contenu transmis.\n\n') +
             prompt,
           buttons: ['Annuler', 'Envoyer'],
           defaultId: 0,
           cancelId: 0,
         })
         if (response !== 1) throw new Error('Envoi annulé.')
-        return { ...result, explanation: await askAgent(mode, prompt, signal) }
+        return {
+          ...result,
+          explanation:
+            mode === 'ollama'
+              ? await askOllama(model!, prompt, signal)
+              : await askAgent(mode, prompt, signal),
+        }
       }),
     async export(id: number) {
       const { data } = await snapshot(id)
@@ -258,7 +393,7 @@ function createWindow() {
 }
 if (!app.requestSingleInstanceLock()) app.quit()
 else
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     app.on('second-instance', () => {
       if (win?.isMinimized()) win.restore()
       win?.focus()
@@ -268,6 +403,8 @@ else
     )
     session.defaultSession.setPermissionCheckHandler(() => false)
     history = new History(join(app.getPath('userData'), 'sillage.sqlite'))
+    await clearCheckpoint(join(app.getPath('userData'), 'automatique.sqlite'))
+    schedules = new Schedules(join(app.getPath('userData'), 'planification.sqlite'))
     register()
     createWindow()
     app.on('activate', () => {
@@ -277,5 +414,7 @@ else
 app.on('window-all-closed', () => app.quit())
 app.on('will-quit', () => {
   task?.abort()
+  exiting = true
+  schedules?.close()
   history?.close()
 })

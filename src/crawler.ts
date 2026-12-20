@@ -10,10 +10,11 @@ import robotsParser from 'robots-parser'
 import { Checkpoint, pageBudget, type Job } from './checkpoint.ts'
 import { BodyError, checkEncoding, checkSize, maxBytes } from './decode.ts'
 import { readSitemap } from './sitemap.ts'
+import { botRules, collectGeo } from './geo-collect.ts'
 import type { Crawl, Page } from './types.ts'
 
 const bot = 'SillageBot'
-const rulesVersion = '0.3'
+const rulesVersion = '0.4'
 const maxLinks = 1000
 const redirectCodes = new Set([301, 302, 303, 307, 308])
 
@@ -63,7 +64,7 @@ function resolveUrl(raw: string | undefined, base?: string): URL | null {
   return url.href.length <= 4096 ? url : null
 }
 
-function startUrl(seed: string): URL {
+export function startUrl(seed: string): URL {
   const url = resolveUrl(seed)
   if (!url) throw new Error('Une URL HTTP ou HTTPS sans identifiants est requise.')
   const hostname = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
@@ -210,7 +211,8 @@ function extract(page: Page, html: string, origin: string, reasons: Set<string>)
   let base: string | undefined
   let insideBody = false
   const text: string[] = []
-  for (const el of descendants(parse(html))) {
+  const document = parse(html)
+  for (const el of descendants(document)) {
     if (insideBody && 'value' in el) text.push(el.value)
     if (!('tagName' in el) || el.namespaceURI !== 'http://www.w3.org/1999/xhtml') continue
     const attr = (name: string) => el.attrs.find((a) => a.name === name)?.value
@@ -253,6 +255,8 @@ function extract(page: Page, html: string, origin: string, reasons: Set<string>)
     }
   }
   page.links = [...links]
+  if (page.geo && page.status === 200)
+    page.geo.document = collectGeo(document, origin, base ?? page.url)
   // Hash body text only. Keep neither the HTML nor the normalized text in the snapshot.
   const normalized = text.join(' ').normalize('NFC').replace(/\s+/gu, ' ').trim()
   page.wordCount = 0
@@ -488,6 +492,7 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
 
       const { url, depth } = queue[pages.length]
       const page = emptyPage(url, depth)
+      page.geo = { bots: botRules(rules, url) }
       if (!allowed(url)) page.error = 'robots'
       else {
         try {

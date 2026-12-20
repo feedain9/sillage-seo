@@ -51,7 +51,26 @@ const routes: Record<string, string[]> = {
 // A deterministic website served in memory, using the same queue and HTML parser.
 const fixture: Transport = async (url) => {
   const path = new URL(url).pathname
-  if (path === '/robots.txt') return { status: 200, body: 'User-agent: *\nDisallow: /prive' }
+  if (path === '/robots.txt')
+    return {
+      status: 200,
+      body: [
+        'User-agent: *',
+        'Disallow: /prive',
+        '',
+        'User-agent: OAI-SearchBot',
+        'Disallow: /prive',
+        'Disallow: /atelier',
+        '',
+        'User-agent: Claude-SearchBot',
+        'Disallow: /prive',
+        'Disallow: /journal',
+        '',
+        'User-agent: GPTBot',
+        'User-agent: ClaudeBot',
+        'Disallow: /',
+      ].join('\n'),
+    }
   if (path === '/sitemap.xml') {
     const urls = Object.keys(catalog).filter(
       (p) =>
@@ -96,6 +115,13 @@ const fixture: Transport = async (url) => {
   const links = [...(routes[path] || []), '/']
     .map((p) => '<a href="' + p + '">' + catalog[p] + '</a>')
     .join('')
+  const editorial: Record<string, string> = {
+    '/': '<script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"Maison Orme"}</script>',
+    '/journal': `<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Blog"},{"@type":"WebPage"}]}</script>
+      <h2>Comment choisissons-nous le bois ?</h2>
+      <p>Pour chaque livraison, notre équipe compare la provenance des planches avec les fiches du fournisseur. Elle consulte aussi le <a href="https://bois.test/registre">registre des essences</a> avant de retenir un lot.</p>`,
+    '/le-bois': '<script type="application/ld+json">{"@type":"Article",}</script>',
+  }
   return {
     status: 200,
     headers: { 'content-type': 'text/html; charset=utf-8' },
@@ -103,7 +129,7 @@ const fixture: Transport = async (url) => {
       ${['/contact', '/assises', '/banc-aube'].includes(path) ? '' : '<meta name="description" content="Maison Orme · ' + (name || 'Nuancier') + '">'}
       <link rel="canonical" href="${path}">
       ${['/recherche', '/mentions'].includes(path) ? '<meta name="robots" content="noindex">' : ''}
-      ${content}${links}`,
+      ${content}${editorial[path] ?? ''}${links}`,
   }
 }
 const previousFixture: Transport = async (url, signal) => {

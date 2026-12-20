@@ -107,7 +107,7 @@ test('indexes the original crawl metadata and distinct typed links, with cascadi
   const db = new DatabaseSync(path)
   try {
     const sample = await demo()
-    assert.equal(sample.rulesVersion, '0.3')
+    assert.equal(sample.rulesVersion, '0.4')
     assert.ok(sample.created)
     assert.deepEqual(sample.reasons, [])
     const id = history.save(sample)
@@ -129,7 +129,7 @@ test('indexes the original crawl metadata and distinct typed links, with cascadi
       { ...meta.get(next) },
       {
         audit_id: next,
-        rules_version: '0.3',
+        rules_version: '0.4',
         url_limit: 1,
         truncated: 1,
         reasons: '["links","limit"]',
@@ -186,5 +186,23 @@ test('la reprise après archivage réutilise la même visite et conserve les cap
     assert.equal(next.list().length, 3)
   } finally {
     next.close()
+  }
+})
+
+test('automatic comparisons use the closest earlier visit of the same URL with the same renderer', async () => {
+  const db = new History(':memory:')
+  try {
+    const data = await demo()
+    delete data.javascript
+    const html = db.archive(data)
+    const js = db.archive({ ...data, javascript: true })
+    const second = db.archive({ ...data, javascript: false })
+    assert.equal(db.baseline(data.seed, false, second), html)
+    assert.equal(db.baseline(data.seed, true, second), js)
+    assert.equal(db.baseline(data.seed, false), second)
+    assert.equal(db.baseline(data.seed + '?foo', false), undefined)
+    assert.equal(db.baseline(data.seed, true, js), undefined)
+  } finally {
+    db.close()
   }
 })

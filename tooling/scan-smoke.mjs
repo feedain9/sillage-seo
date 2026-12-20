@@ -1,3 +1,4 @@
+import { Schedules } from '../src/schedule.ts'
 import { _electron as electron } from 'playwright-core'
 import { build } from 'esbuild'
 import { cp, mkdtemp, rm } from 'node:fs/promises'
@@ -85,6 +86,69 @@ try {
   await win.getByLabel('Rendu JavaScript').uncheck()
   await win.getByLabel('Sitemap XML').fill('')
   await click(win, 'Appliquer')
+  await click(win, 'Outils')
+  await click(win, 'Planification')
+  await win.getByLabel('Limite d’URL').fill('3')
+  assert.equal(await win.getByLabel('Rendu JavaScript').isChecked(), true)
+  await click(win, 'Planifier')
+  await click(win, 'Mettre en pause')
+  await current.close()
+  win = await open()
+  await click(win, 'Outils')
+  await click(win, 'Planification')
+  await click(win, 'Réactiver')
+  await click(win, 'Exécuter maintenant')
+  await win
+    .locator('.job')
+    .getByText(/nouveaux liens vers des 404/)
+    .waitFor()
+  await click(win, 'Ouvrir l’audit')
+  await win.getByText('Titre hydraté', { exact: true }).waitFor()
+  assert.equal(pending(checkpoint), null)
+  await click(win, 'Outils')
+  await click(win, 'Planification')
+  await click(win, 'Supprimer')
+  await click(win, 'Confirmer la suppression')
+  await win.getByText('Visites enregistrées · 0').waitFor()
+  await click(win, 'Retour au crawl')
+  console.log('OK · planification, pause, redémarrage, visite, archivage et suppression')
+  await current.close()
+  const jobs = new Schedules(join(profile, 'planification.sqlite'))
+  const now = Date.now()
+  jobs.update(
+    {
+      action: 'add',
+      plan: {
+        seed: 'https://hydratation.test/',
+        start: now - 60000,
+        cadence: 'weekly',
+        javascript: false,
+        limit: 1,
+      },
+    },
+    now - 120000,
+  )
+  jobs.close()
+  win = await open()
+  await click(win, 'Outils')
+  await click(win, 'Planification')
+  await win
+    .locator('.job')
+    .getByText(/mode de rendu/)
+    .waitFor({ timeout: 15000 })
+  await click(win, 'Ouvrir l’audit')
+  await win.getByText('Titre initial', { exact: true }).waitFor()
+  await click(win, 'Outils')
+  await click(win, 'Serveur MCP')
+  await win
+    .locator('.connectorRow>code')
+    .first()
+    .filter({ hasText: /--demo$/ })
+    .waitFor()
+  await win.getByRole('checkbox', { name: /Utiliser l’audit/ }).check()
+  assert.match(await win.locator('.connectorRow>code').first().innerText(), /--history .* --id \d+$/)
+  await click(win, 'Retour au crawl')
+  console.log('OK · visite automatique rattrapée au démarrage et avertissement de changement du rendu')
   await win.getByLabel('Adresse du site').fill('https://volume.test/')
   await win.getByLabel('Limite du crawl').selectOption('10000')
   const started = performance.now()

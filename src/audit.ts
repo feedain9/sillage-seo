@@ -138,7 +138,8 @@ export function promptFor(crawl: Crawl, question: string) {
     'Tu aides un spécialiste SEO. Réponds en français, en texte simple, en 120 mots maximum.',
     'Analyse les compteurs uniquement. Aucun outil, aucun fichier, aucune recherche.',
     'Ne donne aucun chiffre absent, ne crée aucune URL. Si un détail manque, signale-le.',
-    'Le crawl est limité au HTML initial. Les groupes peuvent se recouper. Erreurs HTTP = 4xx et 5xx.',
+    (crawl.javascript ? 'Rendu JavaScript demandé. ' : 'HTML initial. ') +
+      'Les groupes peuvent se recouper. Erreurs HTTP = 4xx et 5xx.',
     JSON.stringify({ stats, tronqué: crawl.truncated }),
     'Question de l’utilisateur',
     question,

@@ -1,6 +1,18 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { Bridge } from './bridge.ts'
 const bridge: Bridge = {
+  google: (id, command) => ipcRenderer.invoke('google', id, command),
+  saveReportFile: (id, options, format) => ipcRenderer.invoke('saveReportFile', id, options, format),
+  schedule: (action) => ipcRenderer.invoke('schedule', action),
+  onSchedule(cb) {
+    const listener = () => cb()
+    ipcRenderer.on('schedule-update', listener)
+    return () => {
+      ipcRenderer.removeListener('schedule-update', listener)
+    }
+  },
+  mcpPaths: () => ipcRenderer.invoke('mcpPaths'),
+  ollamaModels: () => ipcRenderer.invoke('ollamaModels'),
   list: () => ipcRenderer.invoke('list'),
   open: (id) => ipcRenderer.invoke('open', id),
   differences: (pair, check) => ipcRenderer.invoke('differences', pair, check),
@@ -15,7 +27,7 @@ const bridge: Bridge = {
   scan: (seed, limit, config) => ipcRenderer.invoke('scan', seed, limit, config),
   stop: () => ipcRenderer.invoke('stop'),
   providers: () => ipcRenderer.invoke('providers'),
-  ask: (id, question, mode) => ipcRenderer.invoke('ask', id, question, mode),
+  ask: (id, question, mode, model) => ipcRenderer.invoke('ask', id, question, mode, model),
   export: (id) => ipcRenderer.invoke('export', id),
   progress(cb) {
     const listener = (_event: unknown, total: number, url: string) => cb(total, url)

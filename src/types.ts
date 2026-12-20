@@ -14,6 +14,7 @@ export type Page = {
   linksTruncated?: boolean
   contentHash?: string
   wordCount?: number
+  geo?: import('./geo.ts').GeoPage
 }
 
 export type Crawl = {

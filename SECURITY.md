@@ -4,7 +4,7 @@
 
 ## Comment prévenir les mainteneurs
 
-1. Dans l’onglet **Security and quality** du dépôt GitHub, cherchez **Report a vulnerability**. Si ce bouton est disponible, utilisez le [formulaire privé de GitHub](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/report-privately).
+1. Utilisez le [signalement privé de Sillage](https://github.com/feedain9/sillage-seo/security/advisories/new) ou cherchez **Report a vulnerability** dans l’onglet de sécurité du dépôt. Si ce bouton est disponible, utilisez le [formulaire privé de GitHub](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/report-privately).
 2. Si le formulaire est absent, demandez aux mainteneurs d’ouvrir un canal privé. Une issue publique peut se limiter à « Pouvez-vous indiquer un moyen de vous contacter en privé pour une question de sécurité ? ». Attendez de disposer de ce canal pour transmettre le rapport.
 
 ## Que transmettre en privé
