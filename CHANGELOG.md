@@ -1,5 +1,10 @@
 # Historique des versions
 
+## 0.4.2 · 20 décembre 2026
+
+- Correction d’un faux état déconnecté de Claude Code sur macOS. Le processus du CLI reçoit à nouveau le nom d’utilisateur système et dispose de 15 secondes pour vérifier sa session. Une connexion existante peut être réutilisée sans nouvelle authentification.
+- Le test de régression vérifie la reconnaissance du compte par Claude Code et l’absence du nom de compte dans les informations transmises à la fenêtre.
+
 ## 0.4.1 · 20 décembre 2026
 
 - Le chat reconnaît les sessions actives de Codex et Claude Code au démarrage. Il retient le mode choisi sur le Mac et permet d’actualiser la connexion après authentification dans le Terminal.

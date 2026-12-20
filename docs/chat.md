@@ -36,6 +36,8 @@ Ne jamais publier la sortie brute des commandes d’état, qui peut contenir des
 
 ### Si le Terminal et Sillage affichent des états différents
 
+Si `claude auth status` confirme la connexion dans le Terminal, garder la session existante. Avec la version 0.4.2 ou ultérieure, ouvrir le sélecteur et actualiser les connexions. Sur macOS, Sillage transmet à Claude Code la variable système `USER` nécessaire à la reconnaissance du compte. Aucun jeton ni nom de compte n’est renvoyé à la fenêtre.
+
 Vérifier l’emplacement du CLI avec `command -v codex` ou `command -v claude`. Depuis le Finder, Sillage cherche dans les emplacements habituels de macOS, Homebrew, `~/.local/bin`, `~/.npm-global/bin`, Volta, Bun et les liens courants NVM ou fnm. Un alias défini dans le shell n’est pas un exécutable. Pour un profil personnalisé, lancer l’exécutable de Sillage depuis un environnement qui définit `CODEX_HOME` ou `CLAUDE_CONFIG_DIR` avec un chemin absolu. Seul le logiciel concerné reçoit son propre chemin de profil. Les clés d’API ou jetons du shell ne sont pas transmis aux processus.
 
 ### Confirmer une question

@@ -1,6 +1,6 @@
 # Sillage
 
-**Sillage 0.4.1 est un crawler SEO open source pour Mac Apple Silicon.** Explorez un site public, interrogez les données en français et retrouvez les pages qui justifient chaque diagnostic. Programmez une nouvelle visite pour vérifier les corrections. Sillage peut utiliser la session de Codex ou de Claude Code déjà ouverte sur le Mac. Le moteur, les rapports et la démonstration fonctionnent sans compte.
+**Sillage 0.4.2 est un crawler SEO open source pour Mac Apple Silicon.** Explorez un site public, interrogez les données en français et retrouvez les pages qui justifient chaque diagnostic. Programmez une nouvelle visite pour vérifier les corrections. Sillage peut utiliser la session de Codex ou de Claude Code déjà ouverte sur le Mac. Le moteur, les rapports et la démonstration fonctionnent sans compte.
 
 [**Télécharger la version Mac et les sources**](https://github.com/feedain9/sillage-seo/releases/latest) · [Vérifications GitHub Actions](https://github.com/feedain9/sillage-seo/actions/workflows/ci.yml)
 

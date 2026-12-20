@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { tmpdir, userInfo } from 'node:os'
 import { delimiter, isAbsolute, join, normalize, sep } from 'node:path'
 
 export type Provider = 'codex' | 'claude'
@@ -54,6 +54,15 @@ const args: Record<Provider, string[]> = {
   ],
 }
 
+// Sur macOS, Claude Code identifie sa session avec USER. Un profil de test
+// dont HOME est isolé ne doit pas hériter du compte système par défaut.
+function claudeUser() {
+  if (process.env.USER) return process.env.USER
+  if (process.platform !== 'darwin') return undefined
+  const account = userInfo()
+  return account.homedir === process.env.HOME ? account.username : undefined
+}
+
 // Exclure les exécutables injectés par npm dans le projet et les secrets du processus hôte.
 function environment(id: Provider): NodeJS.ProcessEnv {
   const dirs = (process.env.PATH ?? '')
@@ -67,6 +76,7 @@ function environment(id: Provider): NodeJS.ProcessEnv {
   if (profile && !isAbsolute(profile)) throw new Error('Dossier du profil non absolu.')
   return {
     HOME: process.env.HOME,
+    USER: id === 'claude' ? claudeUser() : undefined,
     PATH: dirs.join(delimiter),
     LANG: 'en_US.UTF-8',
     TMPDIR: process.env.TMPDIR,
@@ -78,7 +88,7 @@ function environment(id: Provider): NodeJS.ProcessEnv {
 // n'est jamais propagé à l'interface (détails de compte ou de configuration).
 async function run(id: Provider, argv: string[], input?: string, signal?: AbortSignal) {
   const cwd = await mkdtemp(join(tmpdir(), 'seo-chat-'))
-  const timeout = AbortSignal.timeout(input === undefined ? 5_000 : 90_000)
+  const timeout = AbortSignal.timeout(input === undefined ? 15_000 : 90_000)
   const stop = signal ? AbortSignal.any([signal, timeout]) : timeout
   try {
     return await new Promise<string>((resolve, reject) => {

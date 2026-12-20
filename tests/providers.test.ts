@@ -12,6 +12,7 @@ async function fixture(t: TestContext, binaries: Provider[] = ['codex', 'claude'
   process.env = {
     PATH: dir,
     HOME: dir,
+    USER: 'compte-fictif',
     SECRET_FOR_TEST: 'non transmissible',
     CODEX_HOME: join(dir, 'profil-codex'),
     CLAUDE_CONFIG_DIR: join(dir, 'profil-claude'),
@@ -34,6 +35,7 @@ const args = process.argv.slice(2)
 const send = data => console.log(JSON.stringify(data))
 const stdin = fs.readFileSync(0, 'utf8')
 for(const key of ['SECRET_FOR_TEST','OPENAI_API_KEY','ANTHROPIC_API_KEY','CLAUDE_CODE_OAUTH_TOKEN']) assert.equal(process.env[key],undefined)
+assert.equal(process.env.USER,cli==='claude'?'compte-fictif':undefined)
 assert.equal(process.env.CODEX_HOME,cli==='codex'?process.env.HOME+'/profil-codex':undefined)
 assert.equal(process.env.CLAUDE_CONFIG_DIR,cli==='claude'?process.env.HOME+'/profil-claude':undefined)
 assert.deepEqual(fs.readdirSync('.'), [])
@@ -138,4 +140,13 @@ test('annule une demande avant et pendant son exécution', { timeout: 5000 }, as
   await fixture(t)
   await assert.rejects(askAgent('codex', 'test', AbortSignal.abort()), /annulée/)
   await assert.rejects(askAgent('claude', 'attente', AbortSignal.timeout(350)), /annulée/)
+})
+
+test('Claude retrouve le compte du Mac sans exposer son nom au chat ou à Codex', async (t) => {
+  await fixture(t)
+  const status = await providers()
+  assert.equal(status.find((s) => s.id === 'claude')?.connected, true)
+  assert.equal(JSON.stringify(status).includes('compte-fictif'), false)
+  assert.equal(await askAgent('claude', 'Essai'), 'Essai')
+  assert.equal(await askAgent('codex', 'Essai'), 'Essai')
 })
