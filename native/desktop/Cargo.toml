@@ -1,0 +1,18 @@
+[package]
+name = "sillage-native"
+version = "0.5.0"
+license = "Apache-2.0"
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = "=2.6.3"
+
+[dependencies]
+sillage-core = { path = ".." }
+tauri = { version = "=2.11.5", features = ["custom-protocol"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+rfd = { version = "0.15", default-features = false }
+
+[features]
+test-webview = []

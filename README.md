@@ -4,6 +4,8 @@
 
 [**Télécharger la version Mac et les sources**](https://github.com/feedain9/sillage-seo/releases/latest) · [Vérifications GitHub Actions](https://github.com/feedain9/sillage-seo/actions/workflows/ci.yml)
 
+**Essayer [Sillage Native 0.5.0-beta.1](https://github.com/feedain9/sillage-seo/releases/tag/v0.5.0-beta.1)** sur Mac Apple Silicon. Cette bêta associe Tauri à un moteur hybride Rust et Node.js. Elle peut cohabiter avec Sillage classique et importer une copie de ses audits. Consulter le [guide de la bêta et les mesures sur 10 000 URL](docs/native.md). Pour les visites planifiées, le rendu des sites JavaScript, les services Google ou la sortie PDF, conserver la version classique.
+
 Le DMG est une version de test signée localement, sans notarisation Apple. macOS peut bloquer son ouverture après téléchargement. La [compilation locale](#démarrer-depuis-le-dépôt) est disponible. Terminez les visites suspendues avec leur version d’origine avant la mise à jour. Les audits archivés sont conservés.
 
 [Démarrer](#démarrer-depuis-le-dépôt) · [Analyse produit](docs/produit.md) · [Architecture et confidentialité](docs/architecture.md) · [Mesures](docs/performance.md) · [Feuille de route](docs/roadmap.md) · [Contribuer](CONTRIBUTING.md)

@@ -29,3 +29,22 @@ jobs:
       - run: npm run check
       - run: npm run test:desktop
       - run: npm run package:mac
+  native:
+    name: Tauri · Rust · macOS ARM64
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+          architecture: arm64
+          package-manager-cache: false
+      - run: npm ci
+      - run: rustc --version && cargo --version
+      - run: cargo fmt --manifest-path native/Cargo.toml --check
+      - run: cargo fmt --manifest-path native/desktop/Cargo.toml --check
+      - run: npm run test:native
+      - run: npm run package:native

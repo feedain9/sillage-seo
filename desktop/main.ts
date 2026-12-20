@@ -2,9 +2,7 @@ import { google, googleAnswer, googleSummary, forgetGoogle } from './google-main
 import type { GoogleBridge } from '../src/google-types.ts'
 import { reportHtml, type ReportOptions } from '../src/report.ts'
 import { writeReport } from './print.ts'
-import { askOllama, ollamaModels } from '../src/ollama.ts'
-import { queryAnswer } from '../src/query.ts'
-import { geoAnswer, geoStats } from '../src/geo.ts'
+import { ollamaModels } from '../src/ollama.ts'
 import { Schedules, type ScheduleAction } from '../src/schedule.ts'
 import { defaultRule } from '../src/contracts.ts'
 import { evaluate } from '../src/compare.ts'
@@ -18,19 +16,10 @@ import { checks, maxRuleBytes, parseRule, type Check } from '../src/contracts.ts
 import { compare } from '../src/compare.ts'
 import { exportComparison } from '../src/exports.ts'
 import { History } from '../src/history.ts'
-import { answer, promptFor } from '../src/audit.ts'
-import {
-  comparisonAnswer,
-  comparisonIntent,
-  comparisonPrompt,
-  type ChatReply,
-} from '../src/comparison-chat.ts'
+import { answerQuestion } from '../src/chat.ts'
 import { pending } from '../src/checkpoint.ts'
-import { insightAnswer, insightPrompt } from '../src/insight-chat.ts'
 import { clearCheckpoint, runScan } from './runner.ts'
-import { validateOptions } from '../src/model-options.ts'
-import { ProviderError } from '../src/provider-errors.ts'
-import { providers, askAgent, modelCatalog } from '../src/providers.ts'
+import { providers, modelCatalog } from '../src/providers.ts'
 import type { Mode, Pair, ScanConfig } from './bridge.ts'
 
 process.env.PATH = [
@@ -276,81 +265,26 @@ function register() {
       }),
     ask: (id: number, question: string, mode: Mode, model: string = '', effort: string = '') =>
       exclusive(async (signal) => {
-        if (typeof question !== 'string' || !question.trim() || question.length > 1500)
-          throw new Error('Question invalide.')
         const { data } = await snapshot(id)
-        let result: ChatReply = insightAnswer(data, question) ?? answer(data, question)
-        const focus = comparisonIntent(question, result.filter)
-        let comparison
-        if (focus) {
-          const baseline = id === 0 ? -1 : history.baseline(data.seed, !!data.javascript, id)
-          if (baseline === undefined)
-            return {
-              ...result,
-              focus,
-              text: 'Il manque un crawl antérieur pour cette adresse et ce mode de rendu. Relance le crawl depuis la même URL, puis compare les résultats.',
-            }
-          comparison = compare(
-            baseline === -1 ? await previous : history.read(baseline),
+        return answerQuestion(
+          {
             data,
-            focus.check,
-          )
-          result = comparisonAnswer(comparison, { ...focus, baseline }, result)
-        }
-        const googleResult = googleAnswer(win!, id, question)
-        const geo = geoAnswer(data, question)
-        if (!focus) {
-          const selection =
-            googleResult ?? (geo ? { ...geo, label: 'Audit GEO' } : queryAnswer(data, question))
-          if (selection)
-            result = {
-              text: selection.text,
-              filter: 'all',
-              count: selection.urls.length,
-              evidence: { label: selection.label, urls: selection.urls },
-            }
-        }
-        if (mode === 'local') return result
-        if (mode !== 'claude' && mode !== 'codex' && mode !== 'ollama')
-          throw new Error('Assistant inconnu.')
-        if (mode === 'ollama' && (!model || typeof model !== 'string'))
-          throw new Error('Choisis un modèle Ollama installé.')
-        const catalog = mode === 'ollama' ? undefined : await modelCatalog(mode)
-        const options = catalog ? validateOptions(catalog, { model, effort }) : undefined
-        signal.throwIfAborted()
-        const prompt = result.map
-          ? insightPrompt(result.text, question)
-          : comparison
-            ? comparisonPrompt(comparison, question)
-            : promptFor(data, question) +
-              (result.evidence
-                ? '\n' +
-                  JSON.stringify({
-                    resultats: result.count,
-                    geo: geo ? geoStats(data) : undefined,
-                    google: googleResult ? googleSummary(win!, id) : undefined,
-                  })
-                : '')
-        try {
-          const explanation =
-            mode === 'ollama'
-              ? await askOllama(model!, prompt, signal)
-              : await askAgent(mode, prompt, signal, options)
-          return { ...result, explanation }
-        } catch (error) {
-          if (signal.aborted) return { failure: { kind: 'cancelled', message: 'Demande arrêtée.' } }
-          if (error instanceof ProviderError)
-            return { failure: { kind: error.kind, message: error.message } }
-          if (mode === 'ollama')
-            return {
-              failure: {
-                kind: 'unavailable',
-                message: 'Ollama ne répond pas. Vérifie le serveur local et le modèle installé.',
-              },
-            }
-          const failure = new ProviderError(mode, 'unknown')
-          return { failure: { kind: failure.kind, message: failure.message } }
-        }
+            signal,
+            previous: async () => {
+              const prior = id === 0 ? -1 : history.baseline(data.seed, !!data.javascript, id)
+              if (prior === undefined) return
+              return { id: prior, data: prior === -1 ? await previous : history.read(prior) }
+            },
+            google: {
+              answer: () => googleAnswer(win!, id, question),
+              summary: () => googleSummary(win!, id),
+            },
+          },
+          question,
+          mode,
+          model,
+          effort,
+        )
       }),
     async export(id: number) {
       const { data } = await snapshot(id)

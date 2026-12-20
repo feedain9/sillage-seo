@@ -1,0 +1,8 @@
+{
+  "name": "sillage-native-runtime",
+  "version": "0.5.0-beta.1",
+  "private": true,
+  "description": "Exécutable auxiliaire macOS ARM64 pour Sillage Native",
+  "license": "Apache-2.0",
+  "dependencies": { "node-bin-darwin-arm64": "24.24.0" }
+}

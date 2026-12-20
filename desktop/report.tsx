@@ -51,10 +51,12 @@ function Editor({ data, id, inspect }: Props) {
           <Download size={15} />
           Exporter HTML
         </button>
-        <button className="primary" disabled={!model || saving} onClick={() => save('pdf')}>
-          <FileText size={15} />
-          Exporter PDF
-        </button>
+        {!window.sillage.native && (
+          <button className="primary" disabled={!model || saving} onClick={() => save('pdf')}>
+            <FileText size={15} />
+            Exporter PDF
+          </button>
+        )}
       </div>
       <p>
         Prépare un rapport autonome à partir de {id ? 'l’audit n° ' + id : 'la démonstration'}. Le

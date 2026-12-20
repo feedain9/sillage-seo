@@ -8,6 +8,7 @@ import ipaddr from 'ipaddr.js'
 import { parse, type DefaultTreeAdapterTypes as Dom } from 'parse5'
 import robotsParser from 'robots-parser'
 import { Checkpoint, pageBudget, type Job } from './checkpoint.ts'
+import { nativeFrontier, type FrontierRequest } from './frontier.ts'
 import { BodyError, checkEncoding, checkSize, maxBytes } from './decode.ts'
 import { readSitemap } from './sitemap.ts'
 import { botRules, collectGeo } from './geo-collect.ts'
@@ -19,6 +20,7 @@ const maxLinks = 1000
 const redirectCodes = new Set([301, 302, 303, 307, 308])
 
 export type CrawlOptions = {
+  frontier?: FrontierRequest
   limit?: number
   signal?: AbortSignal
   onPage?: (page: Page) => void
@@ -203,7 +205,7 @@ function nodeText(root: Dom.Element): string {
     if ('tagName' in node && node.tagName === 'br') text += ' '
     if (text.length >= 2048) break
   }
-  return text.replace(/\s+/gu, ' ').trim().slice(0, 2048)
+  return text.replace(/\s+/gu, ' ').trim().slice(0, 2048).toWellFormed()
 }
 
 function extract(page: Page, html: string, origin: string, reasons: Set<string>) {
@@ -233,7 +235,8 @@ function extract(page: Page, html: string, origin: string, reasons: Set<string>)
       case 'meta': {
         const name = attr('name')?.trim().toLowerCase()
         const content = attr('content')?.trim() ?? ''
-        if (name === 'description' && !page.description) page.description = content.slice(0, 2048)
+        if (name === 'description' && !page.description)
+          page.description = content.slice(0, 2048).toWellFormed()
         if (name === 'robots') page.noindex ||= noindex(content)
         break
       }
@@ -412,9 +415,8 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
     const known = new Set(queue.map((job) => job.url))
     let sitemap = restored?.sitemap
     let bytes = restored?.bytes ?? 0
-    let linksRemaining =
-      Math.min(100_000, Math.max(10_000, limit * 100)) -
-      pages.reduce((n, page) => n + page.links.length, 0)
+    const spent = pages.reduce((n, page) => n + page.links.length, 0)
+    let linksRemaining = Math.min(100_000, Math.max(10_000, limit * 100)) - spent
     const stopped = () => reasons.has('rate-limit') || reasons.has('unavailable')
     const result = (created: string): Crawl => ({
       seed: start.href,
@@ -434,6 +436,22 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
       checkpoint?.finish(created, reasons)
       return result(created)
     }
+
+    const native = options.frontier
+      ? await nativeFrontier(
+          options.frontier,
+          {
+            seed: start.href,
+            limit,
+            queue,
+            done: pages.length,
+            spent,
+            sitemap: !!sitemapUrl && !sitemap,
+          },
+          known,
+          trusted,
+        )
+      : undefined
 
     function discover(urls: string[], depth: number): Job[] {
       const jobs: Job[] = []
@@ -480,17 +498,20 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
 
     while (!stopped()) {
       signal?.throwIfAborted()
-      if (pages.length === queue.length) {
+      const job = native ? native.next : queue[pages.length]
+      if (!job) {
         // Natural navigation has priority over URLs discovered only through the sitemap.
         if (!sitemapUrl || sitemap) break
         sitemap = await readSitemap(sitemapUrl, start.origin, readDocument, allowed, signal)
         if (sitemap.errors.length) reasons.add('sitemap')
-        const discovered = discover(sitemap.urls, 0)
+        const step = native ? await native.sitemap(sitemap.urls) : undefined
+        if (step?.limited) reasons.add('limit')
+        const discovered = step?.jobs ?? discover(sitemap.urls, 0)
         checkpoint?.sitemap(sitemap, discovered, reasons)
         continue
       }
 
-      const { url, depth } = queue[pages.length]
+      const { url, depth } = job
       const page = emptyPage(url, depth)
       page.geo = { bots: botRules(rules, url) }
       if (!allowed(url)) page.error = 'robots'
@@ -519,10 +540,12 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
         onPage?.(page)
         return result(new Date().toISOString())
       }
-      if (page.links.length > linksRemaining) {
+      const step = native ? await native.page(page, linksRemaining) : undefined
+      const keep = step?.keep ?? linksRemaining
+      if (page.links.length > keep) {
         reasons.add('link-budget')
         page.linksTruncated = true
-        page.links.length = linksRemaining
+        page.links.length = keep
       }
       const json = JSON.stringify(page)
       bytes += Buffer.byteLength(json)
@@ -532,7 +555,8 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
       }
       linksRemaining -= page.links.length
       pages.push(page)
-      const discovered = discover(page.redirect ? [page.redirect] : page.links, depth + 1)
+      if (step?.limited) reasons.add('limit')
+      const discovered = step?.jobs ?? discover(page.redirect ? [page.redirect] : page.links, depth + 1)
       checkpoint?.page(pages.length, json, discovered, reasons)
       onPage?.(page)
       signal?.throwIfAborted()

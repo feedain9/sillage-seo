@@ -12,13 +12,19 @@ import type { Check, Rule, Comparison } from '../src/contracts.ts'
 export type ChatFailure = { kind: ProviderErrorKind; message: string }
 export type ScanConfig = { javascript: boolean; sitemap?: string }
 export type { Mode } from '../src/session.ts'
-export type Snapshot = { id: number; data: Crawl }
+export type Snapshot = {
+  id: number
+  data: Crawl
+  report?: ReturnType<typeof import('../src/insights.ts').insights>
+}
 export type Pair = { a: number; b: number }
 export type Bridge = GoogleBridge & {
+  native?: true
+  importHistory?(): Promise<number | null>
   saveReportFile(id: number, options: ReportOptions, format: 'html' | 'pdf'): Promise<boolean>
   schedule(input?: ScheduleAction): Promise<Job[]>
   onSchedule(cb: () => void): () => void
-  mcpPaths(): Promise<{ server: string; history: string }>
+  mcpPaths(): Promise<{ server: string; history: string; node?: string }>
   ollamaModels(): Promise<string[]>
   list(): Promise<Entry[]>
   open(id: number): Promise<Snapshot>

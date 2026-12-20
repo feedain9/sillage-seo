@@ -225,3 +225,9 @@
   line-height: 1.55;
   border-radius: 8px;
 }
+.nativeTools {
+  margin: 20px 12px;
+  color: var(--mute);
+  font-size: 12px;
+  line-height: 1.55;
+}

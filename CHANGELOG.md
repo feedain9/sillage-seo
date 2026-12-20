@@ -1,5 +1,11 @@
 # Historique des versions
 
+## Sillage Native 0.5.0-beta.1 · 20 décembre 2026
+
+- Une application Tauri distincte reprend l’interface React. Elle embarque Node.js pour la collecte HTTP et les assistants. Rust gère la file de découverte, l’historique SQLite, les groupes de contenus identiques, les chaînes et boucles de redirection et la couverture du sitemap.
+- L’import volontaire lit les audits classiques sans modifier la base d’origine. Les comparaisons tiennent compte de la date de visite, même si les audits ont été importés dans le désordre.
+- Le [guide de la bêta](docs/native.md) précise les fonctions disponibles, les essais de parité et le coût des échanges entre les deux moteurs. Sillage classique 0.4.6 reste la version stable.
+
 ## 0.4.6 · 20 décembre 2026
 
 - Le chat affiche les réponses des assistants en Markdown, dans les deux thèmes. Il garde le début des longues réponses à l’écran et permet de copier la réponse complète ou un bloc de code.

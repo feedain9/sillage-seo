@@ -82,10 +82,12 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
   const [completed, setCompleted] = useState('')
   const [page, setPage] = useState(0)
   const isDemo = b === 0
-  const seed = isDemo
-    ? 'https://maison-orme.test/'
-    : entries.find((e) => e.id === b)?.seed || active.data.seed
-  const older = entries.filter((e) => e.id < b && e.seed === seed)
+  const position = entries.findIndex((e) => e.id === b)
+  const seed = isDemo ? 'https://maison-orme.test/' : entries[position]?.seed || active.data.seed
+  // Native sorts by visit date. Imported audits can have newer identifiers.
+  const older = entries.filter(
+    (e, index) => e.seed === seed && (api.native ? position >= 0 && index > position : e.id < b),
+  )
   const before = isDemo ? -1 : (a ?? older[0]?.id)
   // Never render an earlier response with the columns or verdict of a new selection.
   const report =

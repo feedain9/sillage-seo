@@ -180,6 +180,9 @@ header {
   border-right: 1px solid var(--line);
   flex: none;
 }
+html[data-runtime='tauri'] .brand {
+  padding-left: 18px;
+}
 .launch,
 .urlinput,
 .limit,

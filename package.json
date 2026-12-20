@@ -17,7 +17,10 @@
     "package:mac": "npm run check && npm run build && node tooling/package.mjs",
     "test:desktop": "npm run build && env -u ELECTRON_RUN_AS_NODE node tooling/smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/migration-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/render-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/scan-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/workspace-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/google-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/session-smoke.mjs",
     "format": "prettier --write src tests desktop tooling",
-    "benchmark": "node tooling/benchmark.mjs"
+    "benchmark": "node tooling/benchmark.mjs",
+    "benchmark:native": "cargo build --manifest-path native/Cargo.toml --release --locked --bin parity && node tooling/native-parity.mjs",
+    "test:native": "cargo test --manifest-path native/Cargo.toml --locked && npm run benchmark:native && node tooling/build-native.mjs --smoke",
+    "package:native": "node tooling/build-native.mjs && node tooling/package-native.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

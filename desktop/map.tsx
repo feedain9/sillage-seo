@@ -29,6 +29,7 @@ const modes = {
 type Mode = keyof typeof modes
 type Props = {
   data: Crawl
+  nativeReport?: ReturnType<typeof insights>
   initial?: Mode
   startUrl?: string
   close: () => void
@@ -641,9 +642,9 @@ function Sitemap(props: Shared & { data: Crawl }) {
   )
 }
 
-export function MapScreen({ data, initial = 'graph', startUrl, close, inspect }: Props) {
+export function MapScreen({ data, nativeReport, initial = 'graph', startUrl, close, inspect }: Props) {
   const graph = useMemo(() => graphIndex(data), [data])
-  const report = useMemo(() => insights(data, graph), [data, graph])
+  const report = useMemo(() => nativeReport ?? insights(data, graph), [data, graph, nativeReport])
   const [mode, setMode] = useState<Mode>(initial)
   const [trail, setTrail] = useState([startUrl || data.seed])
   const current = trail.at(-1)!

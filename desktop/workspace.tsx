@@ -50,17 +50,25 @@ export function Workspace({ snapshot, entries, close, inspect, open }: Props) {
         </span>
       </header>
       <nav aria-label="Outils du crawl">
-        {modules.map(([label, Icon], index) => (
-          <button
-            key={label}
-            aria-current={index === active ? 'page' : undefined}
-            onClick={() => setActive(index)}
-          >
-            <Icon size={17} />
-            {label}
-          </button>
-        ))}
+        {modules.map(([label, Icon], index) =>
+          api.native && (index === 1 || index === 2) ? null : (
+            <button
+              key={label}
+              aria-current={index === active ? 'page' : undefined}
+              onClick={() => setActive(index)}
+            >
+              <Icon size={17} />
+              {label}
+            </button>
+          ),
+        )}
+        {api.native && (
+          <p className="nativeTools">
+            Google, la planification et l’export PDF restent disponibles dans Sillage classique.
+          </p>
+        )}
       </nav>
+
       <div className="toolScroll" key={active}>
         <div className="toolBody">
           {active === 0 ? (
@@ -89,7 +97,7 @@ function Mcp({ snapshot }: { snapshot: Snapshot }) {
     void api.mcpPaths().then(setPaths)
   }, [])
   const command = paths
-    ? 'node ' +
+    ? (paths.node ? quote(paths.node) + ' ' : 'node ') +
       quote(paths.server) +
       (share && snapshot.id ? ' --history ' + quote(paths.history) + ' --id ' + snapshot.id : ' --demo')
     : ''
@@ -115,9 +123,11 @@ function Mcp({ snapshot }: { snapshot: Snapshot }) {
       )}
       <h2>Connecter un agent</h2>
       <p>
-        Avec Node.js 24.13 ou plus récent, lance une commande dans le Terminal depuis le projet choisi.
-        Redémarre le client puis demande-lui d’utiliser <code>audit_summary</code> et{' '}
-        <code>list_issues</code>.
+        {api.native
+          ? 'Node.js est fourni avec Sillage Native.'
+          : 'Node.js 24.13 ou plus récent est nécessaire.'}{' '}
+        Lance une commande dans le Terminal depuis le projet choisi. Redémarre le client puis
+        demande-lui d’utiliser <code>audit_summary</code> et <code>list_issues</code>.
       </p>
       <p className="privacyNote">
         <strong>Codex enregistre ce serveur pour tous tes projets.</strong> Claude Code le limite au

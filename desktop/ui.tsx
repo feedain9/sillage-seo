@@ -180,7 +180,7 @@ function App() {
   const [settings, setSettings] = useState(false)
   const [cursor, setCursor] = useState(0)
   const size = 100
-  const [busy, setBusy] = useState<'scan' | 'ask' | null>(null)
+  const [busy, setBusy] = useState<'scan' | 'ask' | 'import' | null>(null)
   const [progress, setProgress] = useState({ total: 0, url: '' })
   const [notice, setNotice] = useState('')
   const [panel, setPanel] = useState(true)
@@ -222,7 +222,7 @@ function App() {
   function show(s: Snapshot) {
     setSnapshot(s)
     setConfig({
-      javascript: s.id ? !!s.data.javascript : false,
+      javascript: s.id && !api.native ? !!s.data.javascript : false,
       sitemap: s.id ? s.data.sitemap?.url : undefined,
     })
     if (s.id && s.data.limit) setLimit(s.data.limit)
@@ -241,15 +241,41 @@ function App() {
       setNotice(errorText(e))
     }
   }
+  async function importHistory() {
+    if (busy || !api.importHistory) return
+    setBusy('import')
+    try {
+      const count = await api.importHistory()
+      if (count !== null)
+        setNotice(
+          count === 0
+            ? 'Aucun nouvel audit à importer.'
+            : count === 1
+              ? 'Un audit importé.'
+              : count + ' audits importés.',
+        )
+    } catch (error) {
+      setNotice(errorText(error))
+    } finally {
+      setBusy(null)
+      void api
+        .list()
+        .then(setEntries)
+        .catch((e) => setNotice(errorText(e)))
+    }
+  }
   useEffect(() => {
     void api
       .pending()
       .then(setPaused)
       .catch((e) => setNotice(errorText(e)))
-    void api.list().then((items) => {
-      setEntries(items)
-      void load(items[0]?.id ?? 0)
-    })
+    void api
+      .list()
+      .then((items) => {
+        setEntries(items)
+        void load(items[0]?.id ?? 0)
+      })
+      .catch((e) => setNotice(errorText(e)))
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOptions(false)
@@ -433,6 +459,7 @@ function App() {
     return (
       <MapScreen
         data={data}
+        nativeReport={snapshot?.report}
         initial={map.tab}
         startUrl={map.url}
         close={() => setMap(undefined)}
@@ -603,6 +630,17 @@ function App() {
             <FlaskConical size={15} />
             Démonstration
           </button>
+          {api.importHistory && (
+            <button
+              className="navitem"
+              disabled={!!busy}
+              onClick={importHistory}
+              title="Copier les audits enregistrés dans Sillage classique sans modifier les originaux"
+            >
+              <ArrowDownToLine size={15} />
+              {busy === 'import' ? 'Import en cours…' : 'Importer les audits'}
+            </button>
+          )}
           {entries.map((item) => (
             <div key={item.id} className={'saved ' + (snapshot?.id === item.id ? 'chosen' : '')}>
               <button disabled={!!busy} onClick={() => load(item.id)} title={item.seed}>
@@ -630,7 +668,7 @@ function App() {
         </div>
         <div className="local">
           <ShieldCheck size={16} />
-          Stockage local
+          {api.native ? 'Rust · Bêta locale' : 'Stockage local'}
         </div>
       </aside>
       <main>

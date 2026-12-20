@@ -10,7 +10,11 @@ export const mapLabels: Record<MapTab, string> = {
   sitemap: 'Voir le sitemap',
 }
 
-export function insightAnswer(data: Crawl, question: string): (Reply & { map: MapTab }) | undefined {
+export function insightAnswer(
+  data: Crawl,
+  question: string,
+  cached?: ReturnType<typeof insights>,
+): (Reply & { map: MapTab }) | undefined {
   const q = question.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
   const map: MapTab | undefined = /site[ -]?map|orphelin/.test(q)
     ? 'sitemap'
@@ -24,7 +28,7 @@ export function insightAnswer(data: Crawl, question: string): (Reply & { map: Ma
           ? 'graph'
           : undefined
   if (!map) return
-  const report = insights(data)
+  const report = cached ?? insights(data)
   const n = (v: number, word: string) => v + ' ' + word + (v > 1 ? 's' : '')
   const s = report.sitemap
   const answers: Record<MapTab, [number, string]> = {

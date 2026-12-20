@@ -1,0 +1,759 @@
+//! Schema shared with src/history.ts. Electron imports never run a migration.
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
+use std::io::ErrorKind;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::time::Duration;
+use url::Url;
+
+type Result<T> = std::result::Result<T, String>;
+const INVALID: &str = "Cet historique Sillage est invalide ou incomplet.";
+const MISSING: &str = "Cet audit est introuvable.";
+const INACCESSIBLE: &str = "Impossible d’accéder au fichier d’historique de Sillage.";
+const VERSION: &str = "Cet historique nécessite une version plus récente de Sillage.";
+const MAX_SNAPSHOT: usize = 128 * 1024 * 1024;
+
+const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS audits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, seed TEXT NOT NULL, created TEXT NOT NULL,
+        total INTEGER NOT NULL, snapshot TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS audit_metadata (
+        audit_id INTEGER PRIMARY KEY REFERENCES audits(id) ON DELETE CASCADE,
+        rules_version TEXT NOT NULL, url_limit INTEGER, truncated INTEGER NOT NULL,
+        reasons TEXT);
+    CREATE TABLE IF NOT EXISTS audit_links (
+        audit_id INTEGER NOT NULL REFERENCES audits(id) ON DELETE CASCADE,
+        source TEXT NOT NULL, target TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('navigation', 'redirect')),
+        PRIMARY KEY (audit_id, source, target, kind)) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS links_by_target ON audit_links(audit_id, target, kind);
+    PRAGMA user_version=2;";
+
+fn database_error(error: rusqlite::Error) -> String {
+    use rusqlite::ErrorCode::*;
+    match error.sqlite_error_code() {
+        Some(DatabaseBusy | DatabaseLocked) => {
+            "Historique occupé. Réessaie dans quelques secondes."
+        }
+        Some(DiskFull) => "Espace disque insuffisant pour enregistrer l’audit.",
+        Some(NotADatabase | DatabaseCorrupt) => INVALID,
+        _ => INACCESSIBLE,
+    }
+    .into()
+}
+
+fn open(path: &Path, import: bool) -> Result<Connection> {
+    if !import {
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        if let Err(e) = options.open(path) {
+            if e.kind() != ErrorKind::AlreadyExists {
+                return Err(INACCESSIBLE.into());
+            }
+        }
+    }
+    let file = fs::symlink_metadata(path).map_err(|_| INACCESSIBLE)?;
+    if !file.is_file() {
+        return Err(INVALID.into());
+    }
+    #[cfg(unix)]
+    if file.nlink() != 1 {
+        return Err(INVALID.into());
+    }
+    // macOS may alias the temporary directory (/var -> /private/var).
+    // Resolve only the directory. SQLite must still see and reject a replaced symlink.
+    let path = std::path::absolute(path).map_err(|_| INACCESSIBLE)?;
+    let path = path
+        .parent()
+        .ok_or(INACCESSIBLE)?
+        .canonicalize()
+        .map_err(|_| INACCESSIBLE)?
+        .join(path.file_name().ok_or(INACCESSIBLE)?);
+    let access = if import {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    let db = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+        .map_err(database_error)?;
+    db.busy_timeout(Duration::from_secs(5))
+        .map_err(database_error)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")
+        .map_err(database_error)?;
+    if import {
+        db.execute_batch("PRAGMA query_only=ON;")
+            .map_err(database_error)?;
+    }
+    Ok(db)
+}
+
+// Refuse other SQLite documents (including the crawl queue) before creating any objects.
+fn schema(db: &Connection, import: bool) -> Result<i64> {
+    let version: i64 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(database_error)?;
+    if version > 2 {
+        return Err(VERSION.into());
+    }
+    let mut objects = db
+        .prepare(
+            "SELECT type, name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name",
+        )
+        .map_err(database_error)?;
+    let names = objects
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(database_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(database_error)?;
+    if names.is_empty() && version == 0 && !import {
+        return Ok(0);
+    }
+    let mut tables = 0;
+    for (kind, name) in names {
+        let expected = match (kind.as_str(), name.as_str()) {
+            ("table", "audits") => "id:1,seed:0,created:0,total:0,snapshot:0",
+            ("table", "audit_metadata") if version == 2 => {
+                "audit_id:1,rules_version:0,url_limit:0,truncated:0,reasons:0"
+            }
+            ("table", "audit_links") if version == 2 => "audit_id:1,source:2,target:3,kind:4",
+            ("index", "links_by_target") if version == 2 => continue,
+            _ => return Err(INVALID.into()),
+        };
+        let columns: String = db
+            .query_row(
+                "SELECT group_concat(name || ':' || pk, ',') FROM (
+                     SELECT name, pk FROM pragma_table_xinfo(?) ORDER BY cid
+                 )",
+                [&name],
+                |r| r.get(0),
+            )
+            .map_err(database_error)?;
+        if columns != expected {
+            return Err(INVALID.into());
+        }
+        if name != "audits" {
+            let cascade = r#"SELECT COUNT(*) FROM pragma_foreign_key_list(?)
+                WHERE "table"='audits' AND "from"='audit_id' AND "to"='id' AND on_delete='CASCADE'"#;
+            if db
+                .query_row(cascade, [&name], |r| r.get::<_, i64>(0))
+                .map_err(database_error)?
+                != 1
+            {
+                return Err(INVALID.into());
+            }
+        }
+        tables += 1;
+    }
+    if !matches!((version, tables), (0 | 1, 1) | (2, 3)) {
+        return Err(INVALID.into());
+    }
+    Ok(version)
+}
+
+fn local<T>(path: &Path, op: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    let mut conn = open(path, false)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database_error)?;
+    let version = schema(&tx, false)?;
+    #[cfg(unix)]
+    if fs::symlink_metadata(path).map_err(|_| INACCESSIBLE)?.mode() & 0o777 != 0o600 {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|_| INACCESSIBLE)?;
+    }
+    if version < 2 {
+        tx.execute_batch(SCHEMA).map_err(database_error)?;
+    }
+    // 0.1 can append new rows even after an upgrade. Never rewrite a snapshot.
+    let sql = "SELECT id FROM audits
+               WHERE NOT EXISTS (SELECT 1 FROM audit_metadata WHERE audit_id=audits.id)";
+    let mut missing = tx.prepare(sql).map_err(database_error)?;
+    let ids = missing
+        .query_map([], |r| r.get::<_, i64>(0))
+        .map_err(database_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(database_error)?;
+    drop(missing);
+    for id in ids {
+        let data = load(&tx, id, true)?;
+        index(&tx, id, &data)?;
+    }
+    let result = op(&tx)?;
+    tx.commit().map_err(database_error)?;
+    Ok(result)
+}
+
+fn web_url(value: &str) -> Option<Url> {
+    if value.len() > 4096 {
+        return None;
+    }
+    let url = Url::parse(value).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
+}
+
+// Ensure untrusted imports can be consumed by the page table, filters and link graph.
+fn validate(data: &Value) -> Result<(&str, &[Value])> {
+    let seed = data["seed"].as_str().ok_or(INVALID)?;
+    let pages = data["pages"].as_array().ok_or(INVALID)?;
+    if !(1..=10_000).contains(&pages.len())
+        || !data["truncated"].is_boolean()
+        || data.get("limit").is_some_and(|v| {
+            !v.as_u64()
+                .is_some_and(|n| (pages.len() as u64..=10_000).contains(&n))
+        })
+        || data.get("rulesVersion").is_some_and(|v| !v.is_string())
+        || data.get("created").is_some_and(|v| !v.is_string())
+        || data.get("javascript").is_some_and(|v| !v.is_boolean())
+        || data
+            .get("reasons")
+            .is_some_and(|v| !v.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
+    {
+        return Err(INVALID.into());
+    }
+    let home = web_url(seed).ok_or(INVALID)?;
+    let root = format!("{}/", home.origin().ascii_serialization());
+    // Links from the crawler are already absolute and normalized. Include the
+    // slash in the prefix comparison to distinguish example.org from example.org.evil.
+    let internal = |value: &Value| {
+        value
+            .as_str()
+            .is_some_and(|s| s.len() <= 4096 && s.starts_with(&root))
+    };
+    if let Some(xml) = data.get("sitemap") {
+        if !internal(&xml["url"])
+            || !xml["urls"]
+                .as_array()
+                .is_some_and(|a| a.len() <= 10_000 && a.iter().all(internal))
+            || !xml["errors"]
+                .as_array()
+                .is_some_and(|a| a.iter().all(Value::is_string))
+            || !matches!(xml["files"].as_u64(), Some(0..=25))
+            || !xml["skipped"].is_u64()
+        {
+            return Err(INVALID.into());
+        }
+    }
+    let mut seen = HashSet::with_capacity(pages.len());
+    for page in pages {
+        let address = page["url"].as_str().ok_or(INVALID)?;
+        let status = page.get("status").ok_or(INVALID)?;
+        if !internal(&page["url"])
+            || !seen.insert(address)
+            || !matches!(page["depth"].as_u64(), Some(0..=9999))
+            || !(status.is_null() || matches!(status.as_u64(), Some(100..=599)))
+            || !page["noindex"].is_boolean()
+            || !["title", "description", "error", "contentType"]
+                .iter()
+                .all(|&k| page[k].is_string())
+            || !["canonical", "redirect"].iter().all(|&k| {
+                page[k]
+                    .as_str()
+                    .is_some_and(|s| s.is_empty() || web_url(s).is_some())
+            })
+            || !page["h1"]
+                .as_array()
+                .is_some_and(|a| a.len() <= 50 && a.iter().all(Value::is_string))
+            || !page["links"]
+                .as_array()
+                .is_some_and(|a| a.len() <= 1000 && a.iter().all(internal))
+            || page.get("linksTruncated").is_some_and(|v| !v.is_boolean())
+            || page.get("wordCount").is_some_and(|v| !v.is_u64())
+            || page
+                .get("contentHash")
+                .is_some_and(|v| !v.as_str().is_some_and(|s| s.len() <= 128))
+        {
+            return Err(INVALID.into());
+        }
+    }
+    if !seen.contains(seed) {
+        return Err(INVALID.into());
+    }
+    Ok((seed, pages))
+}
+
+fn index(db: &Connection, id: i64, data: &Value) -> Result<()> {
+    let metadata = "INSERT INTO audit_metadata(audit_id,rules_version,url_limit,truncated,reasons)
+                    VALUES(?,?,?,?,?)";
+    db.execute(
+        metadata,
+        params![
+            id,
+            data["rulesVersion"].as_str().unwrap_or("0.1"),
+            data["limit"].as_i64(),
+            data["truncated"].as_bool(),
+            data.get("reasons").map(Value::to_string)
+        ],
+    )
+    .map_err(database_error)?;
+    let insert = "INSERT INTO audit_links(audit_id,source,target,kind)
+                  VALUES(?,?,?,?) ON CONFLICT DO NOTHING";
+    let mut link = db.prepare(insert).map_err(database_error)?;
+    for page in data["pages"].as_array().ok_or(INVALID)? {
+        let source = page["url"].as_str().ok_or(INVALID)?;
+        for target in page["links"].as_array().ok_or(INVALID)? {
+            link.execute(params![
+                id,
+                source,
+                target.as_str().ok_or(INVALID)?,
+                "navigation"
+            ])
+            .map_err(database_error)?;
+        }
+        if let Some(target) = page["redirect"].as_str().filter(|s| !s.is_empty()) {
+            link.execute(params![id, source, target, "redirect"])
+                .map_err(database_error)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn archive(path: &Path, data: &Value) -> Result<i64> {
+    let (seed, pages) = validate(data)?;
+    let snapshot = data.to_string();
+    if snapshot.len() > MAX_SNAPSHOT {
+        return Err(INVALID.into());
+    }
+    let created = data["created"].as_str();
+    local(path, |db| {
+        let lookup = "SELECT id FROM audits
+                      WHERE seed=? AND (? IS NULL OR created=?) AND snapshot=? LIMIT 1";
+        let previous = db
+            .query_row(lookup, params![seed, created, created, snapshot], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(database_error)?;
+        if let Some(id) = previous {
+            return Ok(id);
+        }
+        let insert = "INSERT INTO audits(seed,created,total,snapshot)
+                      VALUES(?,COALESCE(?,strftime('%Y-%m-%dT%H:%M:%fZ','now')),?,?)";
+        db.execute(insert, params![seed, created, pages.len() as i64, snapshot])
+            .map_err(database_error)?;
+        let id = db.last_insert_rowid();
+        index(db, id, data)?;
+        Ok(id)
+    })
+}
+
+fn entries(db: &Connection, import: bool) -> Result<Value> {
+    // Preserve the source's ordering while importing. A late import in Native
+    // gets a fresh id even when the crawl predates the existing local audits.
+    let sql = if import {
+        "SELECT id,seed,created,total FROM audits ORDER BY id DESC"
+    } else {
+        "SELECT id,seed,created,total FROM audits ORDER BY created DESC,id DESC"
+    };
+    let mut statement = db.prepare(sql).map_err(database_error)?;
+    let rows = statement
+        .query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_,i64>(0)?,
+                "seed":r.get::<_,String>(1)?,
+                "created":r.get::<_,String>(2)?,
+                "total":r.get::<_,i64>(3)?,
+            }))
+        })
+        .map_err(database_error)?;
+    let mut entries = Vec::new();
+    for row in rows {
+        let item = row.map_err(database_error)?;
+        if !matches!(item["id"].as_i64(), Some(1..=9_007_199_254_740_991))
+            || !matches!(item["total"].as_i64(), Some(1..=10_000))
+            || item["seed"].as_str().and_then(web_url).is_none()
+        {
+            return Err(INVALID.into());
+        }
+        entries.push(item);
+    }
+    Ok(Value::Array(entries))
+}
+
+fn load(db: &Connection, id: i64, legacy: bool) -> Result<Value> {
+    let sql = if legacy {
+        "SELECT snapshot,created,NULL,seed,total FROM audits WHERE id=?"
+    } else {
+        "SELECT snapshot,created,rules_version,seed,total FROM audits LEFT JOIN audit_metadata ON audit_id=audits.id WHERE id=?"
+    };
+    let mut query = db.prepare(sql).map_err(database_error)?;
+    let mut rows = query.query([id]).map_err(database_error)?;
+    let row = rows.next().map_err(database_error)?.ok_or(MISSING)?;
+    let raw = row
+        .get_ref(0)
+        .map_err(database_error)?
+        .as_str()
+        .map_err(|_| INVALID)?;
+    if raw.len() > MAX_SNAPSHOT {
+        return Err(INVALID.into());
+    }
+    let mut data: Value = serde_json::from_str(raw).map_err(|_| INVALID)?;
+    let (seed, pages) = validate(&data)?;
+    if seed != row.get::<_, String>(3).map_err(database_error)?
+        || pages.len() as i64 != row.get::<_, i64>(4).map_err(database_error)?
+    {
+        return Err(INVALID.into());
+    }
+    if data["created"].is_null() {
+        data["created"] = Value::String(row.get(1).map_err(database_error)?);
+    }
+    if let Some(version) = row.get::<_, Option<String>>(2).map_err(database_error)? {
+        data["rulesVersion"] = Value::String(version);
+    } else if data["rulesVersion"].is_null() {
+        data["rulesVersion"] = json!("0.1");
+    }
+    Ok(data)
+}
+
+pub fn list(path: &Path) -> Result<Value> {
+    local(path, |db| entries(db, false))
+}
+
+pub fn read(path: &Path, id: i64) -> Result<Value> {
+    local(path, |db| load(db, id, false))
+}
+
+pub fn baseline(path: &Path, seed: &str, javascript: bool, before: i64) -> Result<Option<i64>> {
+    local(path, |db| {
+        let sql = "SELECT id FROM audits WHERE id < ? AND seed=?
+                   AND COALESCE(json_extract(snapshot,'$.javascript'),0)=?
+                   ORDER BY id DESC LIMIT 1";
+        db.query_row(sql, params![before, seed, javascript], |r| r.get(0))
+            .optional()
+            .map_err(database_error)
+    })
+}
+
+/// Native uses visit time for chronology and the local id only to break ties.
+pub fn previous(path: &Path, seed: &str, javascript: bool, before: i64) -> Result<Option<i64>> {
+    local(path, |db| {
+        let sql = "SELECT id FROM audits
+                   WHERE seed=?2 AND (created,id) < (
+                       SELECT created,id FROM audits WHERE id=?1 AND seed=?2
+                       AND COALESCE(json_extract(snapshot,'$.javascript'),0)=?3
+                   )
+                   AND COALESCE(json_extract(snapshot,'$.javascript'),0)=?3
+                   ORDER BY created DESC,id DESC LIMIT 1";
+        db.query_row(sql, params![before, seed, javascript], |r| r.get(0))
+            .optional()
+            .map_err(database_error)
+    })
+}
+
+pub fn remove(path: &Path, id: i64) -> Result<()> {
+    local(path, |db| {
+        db.execute("DELETE FROM audits WHERE id=?", [id])
+            .map_err(database_error)?;
+        Ok(())
+    })
+}
+
+pub fn import_list(path: &Path) -> Result<Value> {
+    if fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+        return Ok(json!([]));
+    }
+    let mut db = open(path, true)?;
+    let tx = db.transaction().map_err(database_error)?;
+    schema(&tx, true)?;
+    entries(&tx, true)
+}
+
+pub fn import_read(path: &Path, id: i64) -> Result<Value> {
+    let mut db = open(path, true)?;
+    let tx = db.transaction().map_err(database_error)?;
+    let version = schema(&tx, true)?;
+    load(&tx, id, version < 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "sillage-history-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&dir).unwrap();
+            Temp(dir)
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const SEED: &str = "https://exemple.test/";
+    const DATE: &str = "2026-03-08T10:20:30.000Z";
+    fn sample() -> Value {
+        let target = format!("{SEED}ancien");
+        let page = json!({"url": SEED, "links":[target,target], "redirect":"","title":"Accueil",
+            "h1":["Accueil"], "description":"", "contentType":"text/html","canonical":"",
+            "error":"","noindex":false,"depth":0,"status":200
+        });
+        let mut redirect = page.clone();
+        redirect["url"] = json!(target);
+        redirect["redirect"] = json!(format!("{SEED}nouveau"));
+        redirect["status"] = json!(301);
+        redirect["links"] = json!([]);
+        json!({"seed": SEED, "truncated": true, "pages": [page,redirect]})
+    }
+
+    #[test]
+    fn read_only_import_and_byte_preserving_upgrade() {
+        let tmp = Temp::new();
+        let path = tmp.0.join("audit.sqlite");
+        assert_eq!(import_list(&path).unwrap(), json!([]));
+        assert!(import_read(&path, 38).is_err());
+        assert!(!path.exists());
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(
+            "CREATE TABLE audits (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, seed TEXT NOT NULL, created TEXT NOT NULL,
+            total INTEGER NOT NULL, snapshot TEXT NOT NULL);",
+        )
+        .unwrap();
+        let original = serde_json::to_string_pretty(&sample()).unwrap();
+        old.execute(
+            "INSERT INTO audits VALUES(38,?,?,2,?)",
+            params![SEED, DATE, original],
+        )
+        .unwrap();
+        drop(old);
+        let before = fs::read(&path).unwrap();
+        let mut expected = sample();
+        expected["created"] = json!(DATE);
+        expected["rulesVersion"] = json!("0.1");
+        assert_eq!(
+            import_list(&path).unwrap(),
+            json!([{"id":38,"seed":SEED,"total":2,"created":DATE}])
+        );
+        assert_eq!(import_read(&path, 38).unwrap(), expected);
+        assert_eq!(before, fs::read(&path).unwrap());
+        assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 1);
+        assert_eq!(read(&path, 38).unwrap(), expected);
+        assert_eq!(import_read(&path, 38).unwrap(), expected);
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        let text: String = db
+            .query_row("SELECT snapshot FROM audits WHERE id=38", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(text, original);
+        let kinds: String = db
+            .query_row(
+                "SELECT group_concat(kind,',') FROM (SELECT kind FROM audit_links ORDER BY kind)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kinds, "navigation,redirect");
+        db.execute(
+            "INSERT INTO audits VALUES(39,?,?,2,?)",
+            params![SEED, DATE, original],
+        )
+        .unwrap();
+        assert_eq!(read(&path, 39).unwrap(), expected);
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM audit_links", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            4
+        );
+    }
+
+    #[test]
+    fn idempotent_archive_distinguishes_renderers_and_cascades() {
+        let tmp = Temp::new();
+        let path = tmp.0.join("audit.sqlite");
+        let mut data = sample();
+        data["created"] = json!(DATE);
+        data["reasons"] = json!(["limit"]);
+        data["limit"] = json!(2);
+        data["rulesVersion"] = json!("0.4");
+        let html = archive(&path, &data).unwrap();
+        #[cfg(unix)]
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(read(&path, html).unwrap(), data);
+        assert_eq!(archive(&path, &data).unwrap(), html);
+        data["javascript"] = json!(true);
+        let js = archive(&path, &data).unwrap();
+        data["javascript"] = json!(false);
+        let other = archive(&path, &data).unwrap();
+        assert_eq!(list(&path).unwrap()[0]["id"], json!(other));
+        assert_eq!(list(&path).unwrap().as_array().unwrap().len(), 3);
+        assert_eq!(baseline(&path, SEED, true, other).unwrap(), Some(js));
+        assert_eq!(baseline(&path, SEED, false, other).unwrap(), Some(html));
+        assert_eq!(baseline(&path, SEED, false, i64::MAX).unwrap(), Some(other));
+        assert_eq!(baseline(&path, SEED, true, js).unwrap(), None);
+        assert_eq!(
+            baseline(&path, "https://autre.test/", false, i64::MAX).unwrap(),
+            None
+        );
+        remove(&path, other).unwrap();
+        assert_eq!(read(&path, other).unwrap_err(), MISSING);
+        let db = Connection::open(&path).unwrap();
+        for table in ["audit_metadata", "audit_links"] {
+            assert_eq!(
+                db.query_row(
+                    &format!("SELECT count(*) FROM {table} WHERE audit_id=?"),
+                    [other],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+                0
+            );
+        }
+        let reasons: String = db
+            .query_row(
+                "SELECT reasons FROM audit_metadata WHERE audit_id=?",
+                [html],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(reasons, r#"["limit"]"#);
+    }
+
+    #[test]
+    fn late_import_is_older_even_with_a_larger_id() {
+        let tmp = Temp::new();
+        let path = tmp.0.join("audit.sqlite");
+        let mut data = sample();
+        data["created"] = json!(DATE);
+        let latest = archive(&path, &data).unwrap();
+        data["created"] = json!("2026-03-01T10:20:30.000Z");
+        let imported = archive(&path, &data).unwrap();
+        data["javascript"] = json!(false);
+        let same_time = archive(&path, &data).unwrap();
+        data["created"] = json!("2026-03-06T10:20:30.000Z");
+        data["javascript"] = json!(true);
+        let rendered = archive(&path, &data).unwrap();
+        data["javascript"] = json!(false);
+        data["seed"] = json!(format!("{SEED}ancien"));
+        let other_seed = archive(&path, &data).unwrap();
+
+        assert!(imported > latest);
+        let rows = list(&path).unwrap();
+        let ids: Vec<_> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, [latest, other_seed, rendered, same_time, imported]);
+        assert_eq!(
+            previous(&path, SEED, false, latest).unwrap(),
+            Some(same_time)
+        );
+        assert_eq!(
+            previous(&path, SEED, false, same_time).unwrap(),
+            Some(imported)
+        );
+        assert_eq!(previous(&path, SEED, false, imported).unwrap(), None);
+        assert_eq!(previous(&path, SEED, true, rendered).unwrap(), None);
+        assert_eq!(previous(&path, SEED, false, other_seed).unwrap(), None);
+        assert_eq!(previous(&path, SEED, false, 999).unwrap(), None);
+        assert_eq!(baseline(&path, SEED, false, latest).unwrap(), None);
+        assert_eq!(import_list(&path).unwrap()[0]["id"], json!(other_seed));
+    }
+
+    #[test]
+    fn rollback_and_refusal_of_unknown_files() {
+        let tmp = Temp::new();
+        let path = tmp.0.join("audit.sqlite");
+        list(&path).unwrap();
+        let fail: Result<()> = local(&path, |db| {
+            db.execute_batch("INSERT INTO audits VALUES(1,'x','y',1,'z');")
+                .unwrap();
+            Err("échec".into())
+        });
+        assert!(fail.is_err());
+        assert_eq!(list(&path).unwrap(), json!([]));
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA user_version = 3;").unwrap();
+        assert_eq!(archive(&path, &sample()).unwrap_err(), VERSION);
+        assert_eq!(import_list(&path).unwrap_err(), VERSION);
+        db.execute_batch("PRAGMA user_version = 2; CREATE TABLE foreign_data(id INTEGER);")
+            .unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(list(&path).is_err());
+        assert!(archive(&path, &sample()).is_err());
+        assert_eq!(before, fs::read(&path).unwrap());
+        assert!(list(&tmp.0).is_err());
+        let other = tmp.0.join("foreign");
+        fs::write(&other, "texte").unwrap();
+        assert!(list(&other).is_err());
+        assert_eq!(fs::read_to_string(&other).unwrap(), "texte");
+    }
+
+    #[test]
+    fn malformed_snapshots_fail_without_partial_changes() {
+        let tmp = Temp::new();
+        let path = tmp.0.join("audit.sqlite");
+        let good = archive(&path, &sample()).unwrap();
+        for (field, value) in [
+            ("links", json!(["https://exemple.test.evil/"])),
+            ("url", json!("https://user@exemple.test/")),
+            ("h1", json!("titre")),
+            ("status", json!(200.5)),
+            ("redirect", json!("file:///etc/")),
+            ("depth", json!(-1)),
+        ] {
+            let mut data = sample();
+            data["pages"][0][field] = value;
+            assert_eq!(archive(&path, &data).unwrap_err(), INVALID);
+        }
+        let db = Connection::open(&path).unwrap();
+        db.execute(
+            "INSERT INTO audits VALUES(2,?,?,2,?)",
+            params![SEED, DATE, sample().to_string()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO audits VALUES(3,?,?,2,'{')",
+            params![SEED, DATE],
+        )
+        .unwrap();
+        assert_eq!(import_read(&path, 3).unwrap_err(), INVALID);
+        assert!(list(&path).is_err());
+        let count = db
+            .query_row("SELECT count(*) FROM audit_metadata", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(import_read(&path, good).unwrap()["seed"], SEED);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignores_symbolic_and_hard_links() {
+        let tmp = Temp::new();
+        let path = tmp.0.join("audit.sqlite");
+        list(&path).unwrap();
+        let alias = tmp.0.join("alias");
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+        assert!(import_list(&alias).is_err());
+        assert!(archive(&alias, &sample()).is_err());
+        fs::remove_file(&alias).unwrap();
+        fs::hard_link(&path, &alias).unwrap();
+        assert!(archive(&alias, &sample()).is_err());
+    }
+}

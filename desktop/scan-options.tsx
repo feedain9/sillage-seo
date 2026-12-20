@@ -50,20 +50,29 @@ export function ScanOptions({
           Indique un chemin ou une adresse du même site. Sillage explore d’abord les liens, puis les URL
           supplémentaires du sitemap dans la limite choisie.
         </p>
-        <label htmlFor="js">
-          <CodeXml size={17} />
-          Rendu JavaScript
-          <input
-            id="js"
-            type="checkbox"
-            checked={javascript}
-            onChange={(e) => setJavascript(e.target.checked)}
-          />
-        </label>
-        <p>
-          Chromium exécute les scripts dans une session isolée. Les scripts et données du même site
-          peuvent entraîner des requêtes supplémentaires. Les ressources tierces sont bloquées.
-        </p>
+        {window.sillage.native ? (
+          <p>
+            Cette bêta analyse le HTML initial. Le rendu JavaScript reste disponible dans Sillage
+            classique.
+          </p>
+        ) : (
+          <>
+            <label htmlFor="js">
+              <CodeXml size={17} />
+              Rendu JavaScript
+              <input
+                id="js"
+                type="checkbox"
+                checked={javascript}
+                onChange={(e) => setJavascript(e.target.checked)}
+              />
+            </label>
+            <p>
+              Chromium exécute les scripts dans une session isolée. Les scripts et données du même site
+              peuvent entraîner des requêtes supplémentaires. Les ressources tierces sont bloquées.
+            </p>
+          </>
+        )}
         <div>
           <button type="button" className="export" onClick={close}>
             Annuler
