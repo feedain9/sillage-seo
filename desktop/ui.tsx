@@ -1,3 +1,4 @@
+import { ModelPicker, useModelPicker } from './model-picker.tsx'
 import { SessionMenu, SessionHelp, useSessions } from './sessions.tsx'
 import { agentNames as agents } from '../src/session.ts'
 import { Workspace } from './workspace.tsx'
@@ -67,7 +68,7 @@ const questions = [
   'Quelles URL sont en noindex ?',
 ]
 const glyphs = [Link2Off, GitCompareArrows, Copy, FileSearch]
-type Message = ChatReply & { question: string; mode: Mode }
+type Message = ChatReply & { question: string; mode: Mode; generation?: string }
 function errorText(e: unknown) {
   return (
     String(e)
@@ -147,6 +148,7 @@ function App() {
   const [automatic, setAutomatic] = useState(false)
   const session = useSessions()
   const { mode, models, model, setModel } = session
+  const picker = useModelPicker(mode)
   const [evidence, setEvidence] = useState<ChatReply['evidence']>()
   const [map, setMap] = useState<{ tab: MapTab; url?: string }>()
   const [paused, setPaused] = useState<Pending | null>(null)
@@ -289,13 +291,31 @@ function App() {
   async function ask(raw: string) {
     const q = raw.trim()
     if (!q || !snapshot || busy) return
+    if (picker.problem) {
+      setNotice(picker.problem)
+      return
+    }
     setBusy('ask')
     setNotice('')
     setQuestion('')
     setOptions(false)
     try {
-      const item = await api.ask(snapshot.id, q, mode, model)
-      setMessages((items) => [...items, { ...item, question: q, mode }])
+      const item = await api.ask(
+        snapshot.id,
+        q,
+        mode,
+        mode === 'ollama' ? model : picker.options.model,
+        picker.options.effort,
+      )
+      setMessages((items) => [
+        ...items,
+        {
+          ...item,
+          question: q,
+          mode,
+          generation: picker.provider ? picker.caption : mode === 'ollama' ? model : undefined,
+        },
+      ])
       if (!item.focus && !item.map) view(item.filter, item.evidence)
     } catch (e) {
       setQuestion(q)
@@ -850,7 +870,12 @@ function App() {
                 {questions.map((q, i) => {
                   const Icon = glyphs[i]
                   return (
-                    <button disabled={!!busy} key={q} className="suggest" onClick={() => ask(q)}>
+                    <button
+                      disabled={!!busy || !!picker.problem}
+                      key={q}
+                      className="suggest"
+                      onClick={() => ask(q)}
+                    >
                       <Icon size={16} />
                       <span>{q}</span>
                       <ArrowUpRight size={14} />
@@ -901,6 +926,7 @@ function App() {
                       <Bot size={15} />
                       {agents[m.mode]} · Interprétation IA
                     </p>
+                    {m.generation && <p className="responseModel">{m.generation}</p>}
                     <p>{m.explanation}</p>
                   </>
                 )}
@@ -915,6 +941,7 @@ function App() {
           </div>
           <div className="composer">
             {options && <SessionMenu state={session} close={() => setOptions(false)} />}
+            <ModelPicker state={picker} busy={!!busy} />
             {mode === 'ollama' &&
               (models.length ? (
                 <label className="ollamaModel">
@@ -986,7 +1013,11 @@ function App() {
                     <Square size={14} />
                   </button>
                 ) : (
-                  <button aria-label="Envoyer" className="send" disabled={!!busy || !question.trim()}>
+                  <button
+                    aria-label="Envoyer"
+                    className="send"
+                    disabled={!!busy || !!picker.problem || !question.trim()}
+                  >
                     <ArrowUp size={18} />
                   </button>
                 )}

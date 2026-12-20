@@ -12,7 +12,7 @@ node src/cli.ts compare --demo
 env -u SILLAGE_LIVE_TEST npm run test:desktop
 ```
 
-Le parcours Electron utilise des profils temporaires. Il vérifie la démonstration, le chat local, les filtres, le changement de seuil, la lecture et l’écriture de règles, les exports et la migration d’une base fictive 0.1. Les tests de connecteurs utilisent des exécutables simulés. Aucun compte IA n’est nécessaire pour ces vérifications.
+Le parcours Electron utilise des profils temporaires. Il vérifie la démonstration, le chat local, les filtres, le changement de seuil, la lecture et l’écriture de règles, les exports et la migration d’une base fictive 0.1. Les tests de connecteurs utilisent des exécutables simulés. Le [parcours des sessions](tooling/session-smoke.mjs) couvre les catalogues, le choix du modèle et du niveau de réflexion, les arguments transmis après confirmation, le retour aux valeurs par défaut et la persistance des préférences. Aucun compte IA n’est nécessaire pour ces vérifications.
 
 Pour tester le comportement en intégration continue, exécuter `node src/cli.ts check --demo`. **Le code 1 est attendu** avec la règle par défaut. Deux nouveaux liens pointent vers une même cible 404. La commande `compare` produit le rapport et renvoie 0 si le traitement réussit.
 

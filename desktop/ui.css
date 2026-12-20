@@ -1011,3 +1011,107 @@ dt {
   color: #243d40;
   font-size: 11.5px;
 }
+.modelPicker {
+  margin-bottom: 10px;
+  min-width: 0;
+}
+.pickerLine {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) 24px;
+  align-items: end;
+  gap: 8px;
+}
+.pickerLine label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: #55696e;
+}
+.pickerLine label span {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 5px;
+}
+.pickerLine small {
+  font-size: 10px;
+  font-weight: 450;
+  color: var(--teal);
+}
+/* Keep the selected value legible in the narrow pane. The native menu
+   spells out which entry tracks the CLI default. */
+.pickerLine label b {
+  position: absolute;
+  left: 8px;
+  right: 20px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  color: #213e41;
+}
+.pickerLine select {
+  height: 32px;
+  width: 100%;
+  padding: 0 20px 0 8px;
+  color: #213e41;
+  font-size: 12px;
+  border: 1px solid #d5dfdf;
+  border-radius: 8px;
+  background: white;
+  text-overflow: ellipsis;
+}
+.pickerLine label svg {
+  position: absolute;
+  right: 6px;
+  pointer-events: none;
+}
+.pickerLine select:disabled {
+  color: var(--mute);
+  background: var(--soft);
+  cursor: default;
+}
+@media (forced-colors: none) {
+  .pickerLine select:has(+ b) {
+    -webkit-text-fill-color: transparent;
+  }
+  .pickerLine select option {
+    -webkit-text-fill-color: currentColor;
+  }
+}
+@media (forced-colors: active) {
+  .pickerLine label b {
+    display: none;
+  }
+}
+.pickerButtons {
+  display: grid;
+  gap: 1px;
+}
+.pickerButtons button {
+  height: 25px;
+  width: 24px;
+  justify-content: center;
+  color: var(--teal);
+  border-radius: 5px;
+}
+.pickerButtons button:hover:not(:disabled) {
+  background: var(--pale);
+}
+.modelPicker p {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #855014;
+}
+.turn .responseModel {
+  white-space: normal;
+  margin: -2px 0 7px;
+  font-size: 11.5px;
+  color: var(--mute);
+}

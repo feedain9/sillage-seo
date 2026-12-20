@@ -27,7 +27,9 @@ const bridge: Bridge = {
   scan: (seed, limit, config) => ipcRenderer.invoke('scan', seed, limit, config),
   stop: () => ipcRenderer.invoke('stop'),
   providers: () => ipcRenderer.invoke('providers'),
-  ask: (id, question, mode, model) => ipcRenderer.invoke('ask', id, question, mode, model),
+  modelCatalog: (id, refresh) => ipcRenderer.invoke('modelCatalog', id, refresh),
+  ask: (id, question, mode, model, effort) =>
+    ipcRenderer.invoke('ask', id, question, mode, model, effort),
   export: (id) => ipcRenderer.invoke('export', id),
   progress(cb) {
     const listener = (_event: unknown, total: number, url: string) => cb(total, url)

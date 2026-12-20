@@ -40,9 +40,22 @@ Si `claude auth status` confirme la connexion dans le Terminal, garder la sessio
 
 Vérifier l’emplacement du CLI avec `command -v codex` ou `command -v claude`. Depuis le Finder, Sillage cherche dans les emplacements habituels de macOS, Homebrew, `~/.local/bin`, `~/.npm-global/bin`, Volta, Bun et les liens courants NVM ou fnm. Un alias défini dans le shell n’est pas un exécutable. Pour un profil personnalisé, lancer l’exécutable de Sillage depuis un environnement qui définit `CODEX_HOME` ou `CLAUDE_CONFIG_DIR` avec un chemin absolu. Seul le logiciel concerné reçoit son propre chemin de profil. Les clés d’API ou jetons du shell ne sont pas transmis aux processus.
 
+## Choisir le modèle et la réflexion
+
+1. Dans le menu sous le champ de question, sélectionner **Claude Code** ou **Codex**. En mode **Automatique**, les réglages correspondent au logiciel qui a été retenu. Avec **Analyse locale**, aucun modèle n’est utilisé.
+2. Au-dessus du champ, ouvrir **Modèle** et choisir une entrée. Le repère **Auto** indique la valeur par défaut annoncée par le logiciel. Laisser ce réglage sur la première entrée pour que le CLI choisisse le modèle à chaque demande.
+3. Ouvrir **Réflexion** pour choisir le niveau d’effort. La liste dépend du modèle. Un changement de modèle rétablit l’effort par défaut. Si le logiciel ne fournit aucun niveau pour cette entrée, la liste est désactivée.
+4. Essayer **Montre les 301** sur la démonstration. Dans l’aperçu, vérifier le modèle et l’effort demandés. Choisir **Analyse locale** pour obtenir les deux URL sans envoyer la question au fournisseur.
+
+Sillage garde les choix de chaque logiciel sur ce Mac, même après redémarrage. La flèche circulaire **Actualiser les modèles** relit la liste, par exemple après un changement de compte. La flèche de retour **Rétablir les réglages du CLI** retire les deux réglages pour le logiciel actif. Si un choix enregistré disparaît, l’envoi reste bloqué jusqu’à l’actualisation, la sélection d’une autre valeur ou la réinitialisation.
+
+Un effort plus élevé peut allonger l’attente et consommer davantage de quota. L’option **Réflexion** règle l’effort demandé au modèle. Sillage affiche la réponse finale et les réglages demandés. Le service peut adapter ou refuser une demande selon le modèle, le compte et les politiques de l’organisation. Le raisonnement interne reste privé.
+
+Les modèles viennent du [catalogue Codex](https://developers.openai.com/codex/app-server/) ou des [informations de modèle de Claude Code](https://code.claude.com/docs/en/agent-sdk/typescript#modelinfo). Sillage filtre les noms de passerelles privées et les identifiants personnalisés. En cas d’indisponibilité du catalogue, les valeurs par défaut restent utilisables. Pour Claude Code, des alias génériques sont aussi proposés, avec un avertissement. Les niveaux de réflexion restent désactivés jusqu’au retour du catalogue. Voir les [paramètres de Codex](https://developers.openai.com/codex/config-reference/) et les [niveaux d’effort de Claude Code](https://code.claude.com/docs/en/model-config#adjust-effort-level).
+
 ### Confirmer une question
 
-L’aperçu indique le fournisseur, les consignes, les compteurs et la question. Vérifier tout contenu collé dans le texte. **Annuler** ferme l’aperçu sans envoi et rend la question modifiable. **Analyse locale** utilise les règles locales pour ce tour. **Envoyer** appelle le programme sélectionné et affiche son commentaire après les observations locales. Une demande refusée ou interrompue n’est jamais rejouée chez un autre fournisseur.
+L’aperçu indique le fournisseur, les réglages demandés, les consignes, les compteurs et la question. Vérifier tout contenu collé dans le texte. **Annuler** ferme l’aperçu sans envoi et rend la question modifiable. **Analyse locale** utilise les règles locales pour ce tour. **Envoyer** appelle le programme sélectionné et affiche son commentaire après les observations locales. Une demande refusée ou interrompue n’est jamais rejouée chez un autre fournisseur.
 
 ## Utiliser Ollama
 

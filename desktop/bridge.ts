@@ -5,7 +5,7 @@ import type { Job, ScheduleAction } from '../src/schedule.ts'
 import type { Crawl } from '../src/types.ts'
 import type { Entry } from '../src/history.ts'
 import type { ChatReply } from '../src/comparison-chat.ts'
-import type { providers } from '../src/providers.ts'
+import type { providers, Provider, modelCatalog } from '../src/providers.ts'
 import type { Check, Rule, Comparison } from '../src/contracts.ts'
 
 export type ScanConfig = { javascript: boolean; sitemap?: string }
@@ -31,7 +31,8 @@ export type Bridge = GoogleBridge & {
   scan(seed: string, limit: number, config: ScanConfig): Promise<Snapshot>
   stop(): Promise<void>
   providers(): ReturnType<typeof providers>
-  ask(id: number, question: string, mode: Mode, model?: string): Promise<ChatReply>
+  modelCatalog(provider: Provider, refresh?: boolean): ReturnType<typeof modelCatalog>
+  ask(id: number, question: string, mode: Mode, model?: string, effort?: string): Promise<ChatReply>
   export(id: number): Promise<boolean>
   progress(cb: (total: number, url: string) => void): () => void
 }

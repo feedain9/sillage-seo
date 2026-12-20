@@ -70,6 +70,16 @@ if (args[0] === '--version') {
     assert.equal(args[args.indexOf('--sandbox') + 1], 'read-only')
     assert.equal(args.at(-1), '-')
   }
+  const selection = stdin === 'personnalisé' ? (cli==='claude'
+    ? ['--model', 'sonnet', '--effort', 'max']
+    : ['--model', 'gpt-test', '-c', 'model_reasoning_effort="xhigh"'])
+    : stdin==='effort seul' ? (cli==='claude' ? ['--effort', 'low'] : ['-c', 'model_reasoning_effort="low"'])
+    : stdin==='modèle seul' ? ['--model', cli==='claude'?'opus':'gpt-test']
+    : []
+  const end=cli==='claude'?args.length:args.length-1
+  assert.deepEqual(args.slice(end-selection.length,end),selection)
+  const base=args.slice(0,end-selection.length)
+  assert(!base.some(v=>v==='--model'||v==='--effort'||v.startsWith('model_reasoning_effort=')))
   if (stdin === 'grand') console.log('x'.repeat(300000))
   else if (stdin === 'attente') setTimeout(() => {}, 8000)
   else if (stdin === 'invalide') console.log('bruit confidentiel')
@@ -149,4 +159,36 @@ test('Claude retrouve le compte du Mac sans exposer son nom au chat ou à Codex'
   assert.equal(JSON.stringify(status).includes('compte-fictif'), false)
   assert.equal(await askAgent('claude', 'Essai'), 'Essai')
   assert.equal(await askAgent('codex', 'Essai'), 'Essai')
+})
+
+test('transmet uniquement les réglages demandés avec la syntaxe de chaque CLI', async (t) => {
+  await fixture(t)
+  for (const id of ['codex', 'claude'] as const) {
+    const options =
+      id === 'claude' ? { model: 'sonnet', effort: 'max' } : { model: 'gpt-test', effort: 'xhigh' }
+    assert.equal(await askAgent(id, 'personnalisé', undefined, options), 'personnalisé')
+    assert.equal(
+      await askAgent(id, 'effort seul', undefined, { model: '', effort: 'low' }),
+      'effort seul',
+    )
+    assert.equal(
+      await askAgent(id, 'modèle seul', undefined, {
+        model: id === 'claude' ? 'opus' : 'gpt-test',
+        effort: '',
+      }),
+      'modèle seul',
+    )
+  }
+})
+
+test('filtre les options non valides avant toute commande de connexion', async (t) => {
+  await fixture(t, [])
+  await assert.rejects(
+    askAgent('codex', 'test', undefined, { model: '--help', effort: '' }),
+    /Réglages du modèle invalides/,
+  )
+  await assert.rejects(
+    askAgent('claude', 'test', undefined, { model: 'opus', effort: 'low --help' }),
+    /Réglages du modèle invalides/,
+  )
 })

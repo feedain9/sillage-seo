@@ -1,6 +1,6 @@
 # Sillage
 
-**Sillage 0.4.2 est un crawler SEO open source pour Mac Apple Silicon.** Explorez un site public, interrogez les données en français et retrouvez les pages qui justifient chaque diagnostic. Programmez une nouvelle visite pour vérifier les corrections. Sillage peut utiliser la session de Codex ou de Claude Code déjà ouverte sur le Mac. Le moteur, les rapports et la démonstration fonctionnent sans compte.
+**Sillage 0.4.3 est un crawler SEO open source pour Mac Apple Silicon.** Explorez un site public, interrogez les données en français et retrouvez les pages qui justifient chaque diagnostic. Programmez une nouvelle visite pour vérifier les corrections. Sillage peut utiliser la session de Codex ou de Claude Code déjà ouverte sur le Mac. Le moteur, les rapports et la démonstration fonctionnent sans compte.
 
 [**Télécharger la version Mac et les sources**](https://github.com/feedain9/sillage-seo/releases/latest) · [Vérifications GitHub Actions](https://github.com/feedain9/sillage-seo/actions/workflows/ci.yml)
 
@@ -77,6 +77,8 @@ Le sélecteur sous le champ de question affiche le mode actif. Au premier lancem
 | Analyse locale | Des règles reconnaissent certaines questions en français et ouvrent le filtre associé, sans appel à un modèle. Essayer « bilan », « quels titres sont dupliqués ? » ou « quelles pages sont en noindex ? ». |
 | Codex | Utilise le [CLI officiel](https://learn.chatgpt.com/docs/non-interactive-mode) installé séparément. Connexion dans le Terminal avec `codex login`. |
 | Claude Code | Utilise le [CLI officiel](https://code.claude.com/docs/en/headless) installé séparément. Connexion dans le Terminal avec `claude auth login`. Consulter les [conditions d’Anthropic](https://code.claude.com/docs/en/legal-and-compliance) pour la mise à disposition dans un produit tiers. |
+
+Avec **Codex** ou **Claude Code**, deux menus apparaissent au-dessus du champ de question. Choisissez le **Modèle**, puis la **Réflexion**. Sillage retient ces deux réglages séparément pour chaque logiciel. L’aperçu permet de les vérifier avant tout envoi. [Régler le modèle et la réflexion](docs/chat.md#choisir-le-modèle-et-la-réflexion).
 
 Sillage mémorise le mode choisi. Si le logiciel sélectionné se déconnecte, le chat repasse en local et permet de vérifier la reconnexion. L’option **Autres modèles** donne accès à [Ollama](docs/chat.md#utiliser-ollama) sur demande. Les deux CLI sont facultatifs. Ils gardent la gestion de leurs identifiants. Le projet ne les redistribue pas. Les options utilisées ont été préparées pour Codex 0.179.0 et Claude Code 2.1.353. Le compte, la version du CLI et les politiques de l’organisation peuvent limiter leur utilisation.
 

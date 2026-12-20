@@ -1,5 +1,11 @@
 # Historique des versions
 
+## 0.4.3 · 20 décembre 2026
+
+- Le chat propose le modèle et le niveau de réflexion annoncés par Codex et Claude Code. Les deux logiciels conservent leurs propres réglages après redémarrage.
+- L’aperçu avant envoi et le commentaire de l’assistant indiquent les réglages demandés. Un avertissement accompagne les niveaux susceptibles de consommer davantage de quota.
+- L’utilisateur peut actualiser le catalogue ou revenir aux valeurs par défaut. Le chat signale tout choix devenu indisponible avant de permettre un autre envoi.
+
 ## 0.4.2 · 20 décembre 2026
 
 - Correction d’un faux état déconnecté de Claude Code sur macOS. Le processus du CLI reçoit à nouveau le nom d’utilisateur système et dispose de 15 secondes pour vérifier sa session. Une connexion existante peut être réutilisée sans nouvelle authentification.

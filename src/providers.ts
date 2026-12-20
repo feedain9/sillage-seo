@@ -1,3 +1,14 @@
+import { codexModels } from './codex-models.ts'
+import { claudeModels } from './claude-models.ts'
+import {
+  defaults,
+  extendedEffort,
+  fallbackCatalog,
+  isEffort,
+  isModelId,
+  type Catalog,
+  type ModelOptions,
+} from './model-options.ts'
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
@@ -86,9 +97,15 @@ function environment(id: Provider): NodeJS.ProcessEnv {
 
 // Le CLI gère ses identifiants. Le prompt passe uniquement par stdin et stderr
 // n'est jamais propagé à l'interface (détails de compte ou de configuration).
-async function run(id: Provider, argv: string[], input?: string, signal?: AbortSignal) {
+async function run(
+  id: Provider,
+  argv: string[],
+  input?: string,
+  signal?: AbortSignal,
+  timeoutMs = 90_000,
+) {
   const cwd = await mkdtemp(join(tmpdir(), 'seo-chat-'))
-  const timeout = AbortSignal.timeout(input === undefined ? 15_000 : 90_000)
+  const timeout = AbortSignal.timeout(input === undefined ? 15_000 : timeoutMs)
   const stop = signal ? AbortSignal.any([signal, timeout]) : timeout
   try {
     return await new Promise<string>((resolve, reject) => {
@@ -168,6 +185,42 @@ export async function providers(): Promise<Status[]> {
   )
 }
 
+type Cached = { time: number; result: Promise<Catalog> }
+const catalogs = new Map<Provider, Cached>()
+export function modelCatalog(id: Provider, refresh = false): Promise<Catalog> {
+  if (id !== 'codex' && id !== 'claude') throw new Error('Assistant inconnu.')
+  const cached = catalogs.get(id)
+  if (!refresh && cached && Date.now() - cached.time < 300000) return cached.result
+  const result = discoverModels(id)
+  catalogs.set(id, { time: Date.now(), result })
+  return result
+}
+async function discoverModels(id: Provider): Promise<Catalog> {
+  try {
+    const values = await (id === 'codex' ? codexModels : claudeModels)(environment(id))
+    const models = values
+      .filter((m) => isModelId(m.id))
+      .map((m) => ({ ...m, efforts: m.efforts.filter((e) => !!e && isEffort(e)) }))
+    if (models.length) return { source: 'cli', models }
+  } catch {
+    /* Keep the CLI default available when metadata cannot be loaded. */
+  }
+  return fallbackCatalog(id)
+}
+
+function agentArgs(id: Provider, options: ModelOptions) {
+  const { model, effort } = options
+  if (!isModelId(model) || !isEffort(effort)) throw new Error('Réglages du modèle invalides.')
+  const selection = model ? ['--model', model] : []
+  if (effort) {
+    if (id === 'codex') selection.push('-c', 'model_reasoning_effort=' + JSON.stringify(effort))
+    else selection.push('--effort', effort)
+  }
+  return id === 'codex'
+    ? [...args.codex.slice(0, -1), ...selection, '-']
+    : [...args.claude, ...selection]
+}
+
 function answer(id: Provider, output: string): string {
   let text: unknown
   if (id === 'claude') {
@@ -195,6 +248,7 @@ export async function askAgent(
   provider: Provider,
   prompt: string,
   signal?: AbortSignal,
+  options: ModelOptions = defaults,
 ): Promise<string> {
   if (provider !== 'codex' && provider !== 'claude') throw new Error('Assistant inconnu.')
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 64 * 1024) {
@@ -202,15 +256,17 @@ export async function askAgent(
   }
   const name = provider === 'codex' ? 'Codex' : 'Claude Code'
   const login = provider === 'codex' ? 'codex login' : 'claude auth login'
+  const argv = agentArgs(provider, options)
+  const timeoutMs = extendedEffort(options.effort) ? 600_000 : 90_000
   const ready = !signal?.aborted && (await connected(provider, signal).catch(() => false))
   if (signal?.aborted) throw new Error('Demande annulée.')
   if (!ready) throw new Error(`${name} indisponible. Vérifiez son installation et lancez « ${login} ».`)
   try {
-    return answer(provider, await run(provider, args[provider], prompt, signal))
+    return answer(provider, await run(provider, argv, prompt, signal, timeoutMs))
   } catch (error) {
     if (signal?.aborted) throw new Error('Demande annulée.')
     if (error instanceof DOMException && error.name === 'TimeoutError') {
-      throw new Error(`${name} n’a pas répondu dans les 90 secondes.`)
+      throw new Error(`${name} n’a pas répondu dans les ${timeoutMs / 1000} secondes.`)
     }
     if (error instanceof RangeError) throw new Error(`Réponse de ${name} trop volumineuse.`)
     throw new Error(`Échec de ${name}. Vérifiez la version du CLI, la connexion et le quota.`)
