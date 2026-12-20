@@ -1,4 +1,4 @@
-//! One frontier per crawl. Robots, DNS checks and transport stay in the worker.
+//! In-process queue. The JSON adapter remains for comparison with the first hybrid release.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
@@ -8,11 +8,11 @@ const MAX_URLS: usize = 10_000;
 const MAX_LINKS_PER_PAGE: usize = 1_000;
 const INVALID: &str = "File de crawl invalide ou désynchronisée.";
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Job {
-    url: String,
-    depth: usize,
+pub(crate) struct Job {
+    pub url: String,
+    pub depth: usize,
 }
 
 #[derive(Deserialize)]
@@ -39,7 +39,7 @@ enum Request {
 #[derive(Default)]
 pub struct Frontier(Option<State>);
 
-struct State {
+pub(crate) struct State {
     origin: Origin,
     pending: VecDeque<Job>,
     known: HashSet<String>,
@@ -48,9 +48,9 @@ struct State {
     sitemap: bool,
 }
 
-// Only the worker resolves relative URLs and strips fragments. Never switch to a
+// Resolve relative URLs and strip fragments before enqueueing. Never switch to a
 // different spelling between the queue, the checkpoint and the HTTP request.
-fn canonical_origin(value: &str) -> Option<Origin> {
+pub(crate) fn canonical_origin(value: &str) -> Option<Origin> {
     if value.len() > 4096 {
         return None;
     }
@@ -67,7 +67,7 @@ fn canonical_origin(value: &str) -> Option<Origin> {
 }
 
 impl State {
-    fn restore(
+    pub fn restore(
         seed: String,
         limit: usize,
         queue: Vec<Job>,
@@ -104,11 +104,22 @@ impl State {
         })
     }
 
-    // Return indices in the submitted candidates, not a second copy of every URL.
-    fn discover(&mut self, urls: &[String], depth: usize, keep: usize) -> Value {
+    pub fn next(&self) -> Option<&Job> {
+        self.pending.front()
+    }
+
+    pub fn remaining(&self) -> usize {
+        self.remaining
+    }
+
+    pub fn added(&self, count: usize) -> impl Iterator<Item = &Job> {
+        self.pending.range(self.pending.len() - count..)
+    }
+
+    fn discover<'a>(&mut self, urls: impl Iterator<Item = &'a str>, depth: usize) -> Step {
         let mut added = Vec::new();
         let mut limited = false;
-        for (index, url) in urls.iter().enumerate() {
+        for (index, url) in urls.enumerate() {
             if self.known.contains(url) || canonical_origin(url).as_ref() != Some(&self.origin) {
                 continue;
             }
@@ -116,14 +127,57 @@ impl State {
                 limited = true;
                 break;
             }
-            self.known.insert(url.clone());
+            self.known.insert(url.to_owned());
             self.pending.push_back(Job {
-                url: url.clone(),
+                url: url.to_owned(),
                 depth,
             });
             added.push(index);
         }
-        json!({"added":added, "next":self.pending.front(), "keep":keep, "limited":limited})
+        Step { added, limited }
+    }
+
+    pub fn page<'a>(
+        &mut self,
+        url: &str,
+        links: impl ExactSizeIterator<Item = &'a str>,
+        redirect: &str,
+    ) -> Result<Step, String> {
+        let job = self.pending.front().ok_or(INVALID)?;
+        if job.url != url || links.len() > MAX_LINKS_PER_PAGE {
+            return Err(INVALID.into());
+        }
+        let depth = job.depth + 1;
+        self.pending.pop_front();
+        let keep = links.len().min(self.remaining);
+        self.remaining -= keep;
+        Ok(if redirect.is_empty() {
+            self.discover(links.take(keep), depth)
+        } else {
+            self.discover(std::iter::once(redirect), depth)
+        })
+    }
+
+    pub fn sitemap<'a>(
+        &mut self,
+        urls: impl ExactSizeIterator<Item = &'a str>,
+    ) -> Result<Step, String> {
+        if !self.pending.is_empty() || !self.sitemap || urls.len() > MAX_URLS {
+            return Err(INVALID.into());
+        }
+        self.sitemap = false;
+        Ok(self.discover(urls, 0))
+    }
+}
+
+pub(crate) struct Step {
+    pub added: Vec<usize>,
+    pub limited: bool,
+}
+
+impl Step {
+    fn reply(self, state: &State, keep: usize) -> Value {
+        json!({"added":self.added, "next":state.next(), "keep":keep, "limited":self.limited})
     }
 }
 
@@ -150,28 +204,15 @@ impl Frontier {
                 redirect,
             } => {
                 let state = self.0.as_mut().ok_or(INVALID)?;
-                let job = state.pending.front().ok_or(INVALID)?;
-                if job.url != url || links.len() > MAX_LINKS_PER_PAGE {
-                    return Err(INVALID.into());
-                }
-                let depth = job.depth + 1;
-                state.pending.pop_front();
-                let keep = links.len().min(state.remaining);
-                state.remaining -= keep;
-                let candidates = if redirect.is_empty() {
-                    &links[..keep]
-                } else {
-                    std::slice::from_ref(&redirect)
-                };
-                Ok(state.discover(candidates, depth, keep))
+                let keep = links.len().min(state.remaining());
+                let step = state.page(&url, links.iter().map(String::as_str), &redirect)?;
+                Ok(step.reply(state, keep))
             }
             Request::Sitemap { urls } => {
                 let state = self.0.as_mut().ok_or(INVALID)?;
-                if !state.pending.is_empty() || !state.sitemap || urls.len() > MAX_URLS {
-                    return Err(INVALID.into());
-                }
-                state.sitemap = false;
-                Ok(state.discover(&urls, 0, 0))
+                Ok(state
+                    .sitemap(urls.iter().map(String::as_str))?
+                    .reply(state, 0))
             }
         }
     }

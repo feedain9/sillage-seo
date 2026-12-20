@@ -46,7 +46,7 @@ fn database_error(error: rusqlite::Error) -> String {
     .into()
 }
 
-fn open(path: &Path, import: bool) -> Result<Connection> {
+pub(crate) fn open(path: &Path, import: bool) -> Result<Connection> {
     if !import {
         let mut options = OpenOptions::new();
         options.create_new(true).write(true);

@@ -1,7 +1,6 @@
 //! A single request owns its Node subprocess. No HTTP listener, shell or user-supplied path.
 use crate::{Paths, Result, INVALID};
 use serde_json::{json, Value};
-use sillage_core::frontier::Frontier;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -33,14 +32,15 @@ impl Job {
             .store(true, std::sync::atomic::Ordering::Release);
         let _ = self.send(&json!({"cancel":true}));
     }
-    fn check(&self, scan: bool) -> Result<()> {
-        if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(if scan {
-                "Crawl suspendu."
-            } else {
-                "Demande arrêtée."
-            }
-            .into());
+    pub fn update(&self, total: usize, url: &str) {
+        if let Ok(mut progress) = self.progress.lock() {
+            *progress = json!({"total":total,"url":url});
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.cancelled() {
+            return Err("Demande arrêtée.".into());
         }
         Ok(())
     }
@@ -80,9 +80,8 @@ pub fn call(
     data: Value,
     previous: Value,
 ) -> Result<Value> {
-    let scan = matches!(op, "scan" | "resume");
-    job.check(scan)?;
-    let mut request = json!({"op":op,"checkpoint":paths.checkpoint});
+    job.check()?;
+    let mut request = json!({"op":op});
     request["args"] = args;
     request["previous"] = previous;
     if op == "ask" {
@@ -125,9 +124,8 @@ pub fn call(
     let result = (|| -> Result<Value> {
         *job.input.lock().map_err(|_| FAILED)? = child.stdin.take();
         let mut output = BufReader::new(child.stdout.take().ok_or(FAILED)?);
-        let mut frontier = Frontier::default();
         let mut buffer = Vec::new();
-        job.check(scan)?;
+        job.check()?;
         job.send(&request)?;
         let id = request["args"][0].as_i64();
         let baseline = if op == "ask" {
@@ -151,26 +149,17 @@ pub fn call(
             let mut msg: Value = serde_json::from_slice(&buffer).map_err(|_| FAILED)?;
             let value = msg["value"].take();
             match msg["event"].as_str() {
-                Some("progress") if scan => {
-                    *job.progress.lock().map_err(|_| FAILED)? = value;
-                }
-                Some("frontier") if scan => {
-                    if !job.cancelled.load(std::sync::atomic::Ordering::Acquire) {
-                        let response = frontier.handle(value)?;
-                        job.send(&json!({"value":response}))?;
-                    }
-                }
                 Some("previous") if op == "ask" => {
                     let (seed, js) = baseline.as_ref().ok_or(INVALID)?;
                     let previous = paths.previous(id.ok_or(INVALID)?, seed, *js)?;
                     job.send(&json!({"value":previous}))?;
                 }
                 Some("error") => {
-                    job.check(scan)?;
+                    job.check()?;
                     return Err(value.as_str().unwrap_or(FAILED).to_owned());
                 }
                 Some("result") => {
-                    job.check(scan)?;
+                    job.check()?;
                     return Ok(value);
                 }
                 _ => return Err(FAILED.into()),

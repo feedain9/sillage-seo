@@ -1,5 +1,11 @@
 # Historique des versions
 
+## Sillage Native 0.5.0-beta.3 · 20 décembre 2026
+
+- Le crawl lancé depuis la fenêtre Tauri se déroule entièrement en Rust. Le moteur gère HTTP et HTTPS, les directives de robots, les sitemaps XML et gzip, les métadonnées HTML, les empreintes de texte et les signaux GEO.
+- Chaque visite enregistre la page et ses nouvelles destinations dans la même transaction SQLite. La bêta reprend les visites suspendues dans la bêta 2. Le chat, les rapports et le serveur MCP conservent Node.js.
+- Le [protocole de comparaison](docs/native.md#mesurer-la-parité-et-les-performances) contrôle chaque page et chaque lien de 10 000 documents simulés. Des tests sur un serveur HTTP isolé couvrent aussi les en-têtes, les redirections, les délais et les limites de lecture.
+
 ## Sillage Native 0.5.0-beta.2 · 20 décembre 2026
 
 - Le script de création du DMG vérifie les deux exécutables ARM64 avec la syntaxe de `lipo` acceptée par Xcode 26.6. Cette version est la première bêta distribuée sur GitHub.

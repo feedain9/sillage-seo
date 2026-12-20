@@ -75,27 +75,11 @@ run('cargo', [
 if (test) {
   const temp = await mkdtemp(join(tmpdir(), 'sillage-native-test-'))
   try {
-    // Test transport is compiled only in this isolated directory, never in the app resources.
+    // The Rust test executable injects its own offline transport. Use the actual Node service.
     await copyFile(join(runtime, 'bin/node'), join(temp, 'node'))
     for (const file of ['demo.json', 'previous.json'])
       await copyFile(join(resources, file), join(temp, file))
-    await build({
-      ...service,
-      entryPoints: ['desktop/native-service.ts'],
-      outfile: join(temp, 'service.cjs'),
-      plugins: [
-        {
-          name: 'simulation-native',
-          setup(b) {
-            b.onResolve({ filter: /crawler\.ts$/ }, (a) =>
-              a.importer.endsWith('native-service.ts')
-                ? { path: resolve('tooling/native-fixture.ts') }
-                : undefined,
-            )
-          },
-        },
-      ],
-    })
+    await copyFile(join(resources, 'service.cjs'), join(temp, 'service.cjs'))
     const output = execFileSync(join(base, 'target/release/sillage-native'), [], {
       timeout: 90000,
       killSignal: 'SIGKILL',

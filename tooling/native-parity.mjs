@@ -1,4 +1,4 @@
-// Exécuter après cargo build --manifest-path native/Cargo.toml --release --bin parity.
+// Exécuter après cargo build --manifest-path native/Cargo.toml --release --features simulation --bin parity.
 // Les durées Rust incluent le coût de la sérialisation JSON et du transport par tubes.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline'
 import { DatabaseSync } from 'node:sqlite'
 import { pending } from '../src/checkpoint.ts'
 import { crawlWithTransport } from '../src/crawler.ts'
-import { demo, demoBefore } from '../src/demo.ts'
+import { demo, demoBefore, fixture, previousFixture } from '../src/demo.ts'
 import { nativeFrontier } from '../src/frontier.ts'
 import { History } from '../src/history.ts'
 import { insights } from '../src/insights.ts'
@@ -26,8 +26,7 @@ async function measure(name, task) {
   const start = performance.now()
   const result = await task()
   timings[name] = Number((performance.now() - start).toFixed(2))
-  // Pour le crawl, seul le travail de la file est natif. Additionner ses
-  // appels, sans inclure les lectures et le traitement HTML de Node.
+  // La file hybride fait un appel par page. Le moteur Rust actuel exécute tout le crawl en un appel.
   if (rustNanos !== before) insideRust[name] = Number(((rustNanos - before) / 1e6).toFixed(2))
   return result
 }
@@ -89,6 +88,20 @@ async function sample(file, send) {
   const previous = await demoBefore()
   const { seed, pages } = data
   assert.equal(pages.length, 24)
+  // Compare the entire document, including robots, GEO and XML, on the same input bytes.
+  for (const [expected, get] of [
+    [data, fixture],
+    [previous, previousFixture],
+  ]) {
+    const site = {}
+    const args = [seed, expected.limit, { javascript: false, sitemap: expected.sitemap.url }]
+    await crawlWithTransport(seed, async (url, signal) => (site[url] = await get(url, signal)), {
+      limit: args[1],
+      sitemap: args[2].sitemap,
+    })
+    const actual = await send('scan', { args, site })
+    assert.deepEqual({ ...actual, created: expected.created }, expected)
+  }
   const queue = await nativeFrontier(
     (data) => send('frontier', { data }),
     { seed, limit: data.limit, queue: [{ url: seed, depth: 0 }], done: 0, spent: 0, sitemap: true },
@@ -170,14 +183,21 @@ async function resume(file, checkpoint, send) {
     { name: 'AbortError' },
   )
   assert.equal(pending(checkpoint).total, 7)
-  const result = await crawlWithTransport(seed, transport, {
-    limit: 20,
-    checkpoint,
-    frontier: (data) => send('frontier', { data }),
-  })
+  const result = await send('scan', { checkpoint: true })
   const reference = await crawlWithTransport(seed, transport, { limit: 20 })
   assert.deepEqual({ ...result, created: reference.created }, reference)
   assert.deepEqual(result.reasons, ['limit'])
+  // The same checkpoint can also be started in Rust and resumed in Node.
+  await rm(checkpoint)
+  const partial = await send('scan', {
+    args: [seed, 20, { javascript: false }],
+    checkpoint: true,
+    pause: 7,
+  })
+  assert.equal(partial.total, 7)
+  assert.deepEqual(pending(checkpoint), partial)
+  const finished = await crawlWithTransport(seed, transport, { limit: 20, checkpoint })
+  assert.deepEqual({ ...finished, created: reference.created }, reference)
   // Ici Rust crée le schéma SQLite de zéro, puis Node rouvre l’audit partiel.
   const id = await send('archive', { data: result })
   assert.deepEqual(
@@ -197,6 +217,12 @@ async function volume(file, send) {
   assert.equal(node.pages.length, limit)
   assert.equal(node.truncated, false)
   assert.deepEqual({ ...rust, created: node.created }, node)
+  const current = await measure('crawlRust', () =>
+    send('scan', { args: [seed, limit, { javascript: false }] }),
+  )
+  assert.equal(current.pages.length, limit)
+  for (const [index, page] of current.pages.entries()) assert.deepEqual(page, node.pages[index])
+  assert.deepEqual({ ...current, pages: [], created: node.created }, { ...node, pages: [] })
   const report = await measure('insightsNode', () => insights(node))
   assert.equal(report.links, 2 * limit - 1)
   assert.equal(report.hashed, limit)
@@ -224,7 +250,7 @@ try {
   const resumeFile = join(dir, 'resume.sqlite')
   const volumeFile = join(dir, 'volume.sqlite')
   await withRust(sampleFile, (send) => sample(sampleFile, send))
-  await withRust(resumeFile, (send) => resume(resumeFile, join(dir, 'pending.sqlite'), send))
+  await withRust(resumeFile, (send) => resume(resumeFile, join(dir, 'resume.pending.sqlite'), send))
   const totals = await withRust(volumeFile, (send) => volume(volumeFile, send))
   console.log(
     JSON.stringify(

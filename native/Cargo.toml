@@ -10,3 +10,23 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 url = "2"
 rusqlite = "0.44.0"
+scraper = { version = "0.24", default-features = false }
+ego-tree = "0.10"
+sha2 = "0.10"
+unicode-normalization = "0.1"
+regex = "1"
+reqwest = { version = "0.12.28", default-features = false, features = ["native-tls", "stream"] }
+tokio = { version = "1", features = ["rt-multi-thread","time","net","macros"] }
+flate2 = "1"
+roxmltree = "0.21"
+encoding_rs = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+native-tls = "0.2"
+
+[features]
+simulation = []
+
+[[bin]]
+name = "parity"
+path = "src/bin/parity.rs"
+required-features = ["simulation"]

@@ -54,10 +54,14 @@ Sur le Mac M4 de 24 Gio sous macOS 27.3, les prototypes avec l’interface Markd
 
 Pour donner un point de comparaison avec l’application complète, sur ce même Mac, cinq lancements de Sillage 0.4.5 sous Playwright avec des profils vierges et des assistants simulés ont donné une médiane de 564 ms entre le lancement et l’apparition des 24 lignes et des commandes actives. Deux secondes plus tard, la somme des empreintes physiques des quatre processus déclarés par Electron atteignait 202 Mio en médiane selon l’outil macOS `footprint`. Ce protocole est distinct de celui des fenêtres minimales. Mesurer aussi les processus WebKit serait nécessaire pour comparer la mémoire.
 
-### Avant de migrer
+### État de la migration
+
+Les mesures des prototypes ci-dessus sont historiques. La [bêta installable de Sillage Native](native.md) inclut désormais un moteur de crawl Rust et le service Node.js des assistants. Son [banc d’essai](native.md#mesurer-la-parité-et-les-performances) mesure séparément le crawl simulé, l’analyse et le stockage.
+
+### Contrôles pour les prochaines étapes
 
 1. **Mesurer sur un audit de 10 000 URL.** Comparer le délai d’ouverture, le coût de transfert d’une capture entière vers l’interface et la mémoire de tous les processus, y compris les processus de rendu. Essayer de retourner uniquement les lignes visibles et les compteurs. Mesurer aussi la relecture du même audit pour plusieurs questions.
-2. **Conserver le contrat de l’interface.** Implémenter d’abord la consultation de l’historique et d’un audit derrière [les mêmes fonctions](../desktop/bridge.ts) avec des [commandes Rust](https://v2.tauri.app/develop/calling-rust/). Vérifier que les résultats correspondent au moteur actuel sur une copie de la base. Pour les autres fonctions, évaluer la taille et la mémoire d’un [processus Node séparé](https://v2.tauri.app/develop/sidecar/).
+2. **Conserver le contrat de l’interface.** Le [pont Tauri](../desktop/native-bridge.ts) et le [contrat React](../desktop/bridge.ts) partagent les mêmes fonctions de consultation. Maintenir les contrôles de lecture croisée des historiques Rust et Node. Mesurer aussi le coût du processus Node pendant le chat.
 3. **Vérifier la parité avant de changer de moteur.** Les [pages JavaScript](../desktop/render.ts) et l’[export PDF](../desktop/print.ts) utilisent Chromium. Tester le filtrage des requêtes, les redirections, les délais, la mise en page et les documents volumineux. Vérifier également la reprise, les tâches programmées, le stockage des autorisations Google et les sessions des assistants.
 
 Sillage 0.4.6 conserve Electron. La cadence minimale de 500 ms entre deux départs de requête reste la même dans les deux architectures.

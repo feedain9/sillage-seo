@@ -5,9 +5,83 @@ use std::io::{self, BufRead};
 use std::path::Path;
 use std::time::Instant;
 
+use sillage_core::{
+    crawl,
+    http::{Error, Reply},
+};
+use std::cell::Cell;
+
+fn offline(path: &Path, r: &Value) -> Result<Value, String> {
+    let checkpoint = path.with_extension("pending.sqlite");
+    let store = r["checkpoint"]
+        .as_bool()
+        .unwrap_or(false)
+        .then_some(checkpoint.as_path());
+    let cutoff = r["pause"].as_u64().unwrap_or_default() as usize;
+    let paused = Cell::new(false);
+    let result = crawl::simulate(
+        store,
+        r.get("args"),
+        &|| paused.get(),
+        &mut |n, _| paused.set(n == cutoff),
+        &mut |url, _| {
+            let mut reply = Reply {
+                status: 200,
+                ..Default::default()
+            };
+            if let Some(site) = r.get("site") {
+                let item = &site[url.as_str()];
+                reply.status = item["status"].as_u64().ok_or(Error::Fetch)? as u16;
+                if let Some(headers) = item["headers"].as_object() {
+                    for (key, value) in headers {
+                        reply.headers.insert(
+                            key.to_ascii_lowercase(),
+                            value.as_str().ok_or(Error::Fetch)?.into(),
+                        );
+                    }
+                }
+                reply.body = item["body"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .as_bytes()
+                    .to_vec();
+            } else if url.path() == "/robots.txt" {
+                reply.status = 404;
+            } else {
+                // Same binary tree and markup as transport() in tooling/native-parity.mjs.
+                let i = if url.path() == "/" {
+                    1
+                } else {
+                    url.path()[1..].parse::<usize>().map_err(|_| Error::Fetch)?
+                };
+                let mut body = format!(
+                    r#"<title>Page {i}</title><h1>Article {i}</h1><a href="/">Accueil</a>"#
+                );
+                for n in [2 * i, 2 * i + 1] {
+                    if n <= 10000 {
+                        body.push_str(&format!(r#"<a href="/{n}">Suite</a>"#))
+                    }
+                }
+                reply.body = body.into_bytes();
+            }
+            reply
+                .headers
+                .entry("content-type".into())
+                .or_insert_with(|| "text/html".into());
+            Ok(reply)
+        },
+    );
+    if paused.get() && result.as_ref().err().map(String::as_str) == Some("Crawl suspendu.") {
+        crawl::pending(&checkpoint)
+    } else {
+        result
+    }
+}
+
 fn run(path: &Path, frontier: &mut Frontier, r: &mut Value) -> Result<Value, String> {
     let id = r["id"].as_i64().unwrap_or_default();
     match r["op"].as_str() {
+        Some("scan") => offline(path, r),
         Some("insights") => insights::insights(&r["data"]),
         Some("frontier") => frontier.handle(r["data"].take()),
         Some("archive") => Ok(json!(history::archive(path, &r["data"])?)),

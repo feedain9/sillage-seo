@@ -1,9 +1,7 @@
 // One isolated process per request. stdin/stdout are private pipes to the Rust parent.
 import { homedir } from 'node:os'
 import { createInterface } from 'node:readline'
-import { crawl, type CrawlOptions } from '../src/crawler.ts'
 import { answerQuestion } from '../src/chat.ts'
-import { pending } from '../src/checkpoint.ts'
 import { modelCatalog, providers } from '../src/providers.ts'
 import { ollamaModels } from '../src/ollama.ts'
 import { compare } from '../src/compare.ts'
@@ -19,7 +17,6 @@ type Request = {
   data: Crawl
   previous: Crawl
   report: ReturnType<typeof insights>
-  checkpoint: string
 }
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })
@@ -48,49 +45,6 @@ function request(event: string, value?: unknown) {
   })
 }
 
-async function scan({ op, args, checkpoint }: Request) {
-  const active = pending(checkpoint)
-  if (op === 'resume' && !active) throw new Error('Aucun crawl à reprendre.')
-  if (active && op === 'scan') throw new Error('Reprends ou supprime le crawl en pause.')
-  const [seed, limit, config] = active ? [active.seed, active.limit, active] : args
-  if (
-    typeof seed !== 'string' ||
-    seed.length > 4096 ||
-    !Number.isInteger(limit) ||
-    config?.javascript !== false ||
-    (config.sitemap != null &&
-      (typeof config.sitemap !== 'string' || !config.sitemap.trim() || config.sitemap.length > 4096))
-  )
-    throw new Error(
-      'Paramètres de crawl invalides. Utilise Sillage classique pour le rendu JavaScript.',
-    )
-  let total = active?.total ?? 0
-  let last = -Infinity
-  const options: CrawlOptions = {
-    limit,
-    checkpoint,
-    signal,
-    sitemap: config.sitemap ?? undefined,
-    frontier: (data) => request('frontier', data),
-    onPage(page) {
-      total++
-      if (performance.now() - last > 100 || total === limit) {
-        last = performance.now()
-        send('progress', { total, url: page.url })
-      }
-    },
-  }
-  const data = await crawl(seed, options)
-  signal.throwIfAborted()
-  const error = data.pages[0]?.error
-  if (error === 'robots-unavailable')
-    throw new Error('robots.txt est inaccessible ou le délai exigé est trop long. Crawl interrompu.')
-  if (error === 'tls') throw new Error('Certificat HTTPS de la page non vérifiable.')
-  if (error === 'fetch')
-    throw new Error('Impossible de lire la première page. Vérifie son adresse et sa taille.')
-  return data
-}
-
 async function run(input: Request) {
   const { op, args, data, report, previous } = input
   switch (op) {
@@ -100,11 +54,6 @@ async function run(input: Request) {
       return modelCatalog(args[0], true)
     case 'ollamaModels':
       return ollamaModels().catch(() => [])
-    case 'pending':
-      return pending(input.checkpoint)
-    case 'scan':
-    case 'resume':
-      return scan(input)
     case 'ask':
       return answerQuestion(
         {
@@ -158,7 +107,7 @@ lines.on('line', (line) => {
         (value) => send('result', value),
         (e) => {
           const error = signal.aborted
-            ? 'Crawl suspendu.'
+            ? 'Demande arrêtée.'
             : e instanceof Error && !('code' in e) && !e.message.includes(homedir())
               ? e.message
               : 'Le service local a interrompu la demande.'

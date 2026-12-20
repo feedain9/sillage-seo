@@ -49,7 +49,7 @@ const routes: Record<string, string[]> = {
 }
 
 // A deterministic website served in memory, using the same queue and HTML parser.
-const fixture: Transport = async (url) => {
+export const fixture: Transport = async (url) => {
   const path = new URL(url).pathname
   if (path === '/robots.txt')
     return {
@@ -132,7 +132,7 @@ const fixture: Transport = async (url) => {
       ${content}${editorial[path] ?? ''}${links}`,
   }
 }
-const previousFixture: Transport = async (url, signal) => {
+export const previousFixture: Transport = async (url, signal) => {
   const path = new URL(url).pathname
   if (path === '/lampe-iris') {
     return {

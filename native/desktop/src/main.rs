@@ -1,8 +1,10 @@
+#[cfg(feature = "test-webview")]
+mod fixture;
 mod service;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
 use serde_json::{json, Value};
 use service::{call, Job, Tasks};
-use sillage_core::{history, insights};
+use sillage_core::{crawl, history, insights};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -110,7 +112,13 @@ impl Paths {
         Ok(snapshot)
     }
     fn import(&self) -> Result<Value> {
-        if !confirm("Copier les audits enregistrés dans Sillage classique ? Les originaux resteront intacts. Les réglages, les comptes et les tâches planifiées ne seront pas copiés.","Importer"){return Ok(Value::Null)}
+        let message = concat!(
+            "Copier les audits enregistrés dans Sillage classique ? Les originaux resteront intacts. ",
+            "Les réglages, les comptes et les tâches planifiées ne seront pas copiés."
+        );
+        if !confirm(message, "Importer") {
+            return Ok(Value::Null);
+        }
         let items = history::import_list(&self.legacy)?;
         let prior = history::list(&self.db)?;
         let size = prior.as_array().ok_or(INVALID)?.len();
@@ -154,7 +162,8 @@ impl Paths {
                 self.snapshot(n, self.data(n)?)
             }
             "importHistory" => tasks.exclusive(|_| self.import()),
-            "providers" | "modelCatalog" | "ollamaModels" | "pending" => simple(op, args),
+            "pending" => crawl::pending(&self.checkpoint),
+            "providers" | "modelCatalog" | "ollamaModels" => simple(op, args),
             "mcpPaths" => Ok(json!({
                 "node": self.resources.join("node"),
                 "server": self.resources.join("sillage-mcp.cjs"),
@@ -177,7 +186,19 @@ impl Paths {
                 history::list(&self.db)
             }),
             "scan" | "resume" => tasks.exclusive(|job| {
-                let data = call(self, job, op, args, Value::Null, Value::Null)?;
+                let input = (op == "scan").then_some(&args);
+                #[cfg(feature="test-webview")]
+                let data = fixture::scan(&self.checkpoint, input, job)?;
+                #[cfg(not(feature="test-webview"))]
+                let data = crawl::scan(
+                    &self.checkpoint,
+                    input,
+                    &|| job.cancelled(),
+                    &mut |n, url| job.update(n, url),
+                )?;
+                if job.cancelled() {
+                    return Err("Crawl suspendu.".into());
+                }
                 let n = history::archive(&self.db, &data)?;
                 self.clear()?;
                 self.snapshot(n, data)
