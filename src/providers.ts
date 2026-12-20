@@ -1,4 +1,5 @@
 import { codexModels } from './codex-models.ts'
+import { diagnose, ProviderError } from './provider-errors.ts'
 import { claudeModels } from './claude-models.ts'
 import {
   defaults,
@@ -60,8 +61,9 @@ const args: Record<Provider, string[]> = {
     '--disallowedTools',
     'mcp__*',
     '--no-session-persistence',
+    '--verbose',
     '--output-format',
-    'json',
+    'stream-json',
   ],
 }
 
@@ -97,6 +99,7 @@ function environment(id: Provider): NodeJS.ProcessEnv {
 
 // Le CLI gère ses identifiants. Le prompt passe uniquement par stdin et stderr
 // n'est jamais propagé à l'interface (détails de compte ou de configuration).
+type Execution = { ok: boolean; stdout: string; stderr: string }
 async function run(
   id: Provider,
   argv: string[],
@@ -108,21 +111,22 @@ async function run(
   const timeout = AbortSignal.timeout(input === undefined ? 15_000 : timeoutMs)
   const stop = signal ? AbortSignal.any([signal, timeout]) : timeout
   try {
-    return await new Promise<string>((resolve, reject) => {
+    return await new Promise<Execution>((resolve, reject) => {
       stop.throwIfAborted()
       const child = spawn(id, argv, {
         cwd,
         env: environment(id),
         shell: false,
         detached: true,
-        stdio: ['pipe', 'pipe', 'ignore'],
+        stdio: ['pipe', 'pipe', 'pipe'],
       })
+      let stderr = ''
       const chunks: Buffer[] = []
       let bytes = 0
       let tooLarge = false
       const terminate = () => {
         // Le lanceur Codex peut avoir démarré un second processus.
-        if (!child.pid) return
+        if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
         try {
           process.kill(-child.pid, 'SIGKILL')
         } catch {
@@ -138,6 +142,12 @@ async function run(
           terminate()
         }
       })
+      // Garder uniquement la fin du diagnostic, même si le programme écrit en boucle.
+      child.stderr.setEncoding('utf8')
+      child.stderr.on('data', (chunk: string) => {
+        stderr = (stderr + chunk).slice(-16 * 1024)
+      })
+      child.stderr.on('error', () => terminate())
       // Un binaire qui quitte avant la lecture de stdin peut émettre EPIPE.
       child.stdin.on('error', () => terminate())
       child.stdout.on('error', () => terminate())
@@ -145,9 +155,8 @@ async function run(
       child.once('close', (code) => {
         stop.removeEventListener('abort', terminate)
         if (stop.aborted) reject(stop.reason)
-        else if (tooLarge) reject(new RangeError())
-        else if (code !== 0) reject(new Error())
-        else resolve(Buffer.concat(chunks).toString('utf8'))
+        else if (tooLarge) reject(new ProviderError(id, 'too_large'))
+        else resolve({ ok: code === 0, stdout: Buffer.concat(chunks).toString('utf8'), stderr })
       })
       child.stdin.end(input)
     })
@@ -157,23 +166,22 @@ async function run(
 }
 
 async function connected(id: Provider, signal?: AbortSignal) {
-  if (id === 'claude') {
-    const raw = await run(
-      id,
-      ['--safe-mode', '--strict-mcp-config', 'auth', 'status', '--json'],
-      undefined,
-      signal,
-    )
-    return JSON.parse(raw)?.loggedIn === true
-  }
-  await run(id, ['login', 'status'], undefined, signal)
-  return true // Le code de sortie de codex login status indique l'état.
+  const argv =
+    id === 'claude'
+      ? ['--safe-mode', '--strict-mcp-config', 'auth', 'status', '--json']
+      : ['login', 'status']
+  const result = await run(id, argv, undefined, signal)
+  if (!result.ok) throw diagnose(id, [], result.stderr, 'auth')
+  if (id === 'codex') return true
+  return JSON.parse(result.stdout)?.loggedIn === true
 }
 
 export async function providers(): Promise<Status[]> {
   return Promise.all(
     (['codex', 'claude'] as const).map(async (id) => {
-      const output = await run(id, ['--version']).catch(() => '')
+      const output = await run(id, ['--version'])
+        .then((r) => (r.ok ? r.stdout : ''))
+        .catch(() => '')
       const version = output.match(/\b\d+\.\d+\.\d+\b/)?.[0] ?? ''
       return {
         id,
@@ -221,27 +229,51 @@ function agentArgs(id: Provider, options: ModelOptions) {
     : [...args.claude, ...selection]
 }
 
-function answer(id: Provider, output: string): string {
+function answer(id: Provider, { ok, stdout, stderr }: Execution): string {
   let text: unknown
-  if (id === 'claude') {
-    const event = JSON.parse(output)
-    if (event?.type === 'result' && event.is_error === false && event.subtype === 'success') {
-      text = event.result
+  let completed = false
+  let failed = false
+  const failures: unknown[] = []
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    let event
+    try {
+      event = JSON.parse(line)
+    } catch {
+      failed = true
+      if (!ok) failures.push(line)
+      continue
     }
-  } else {
-    let completed = false
-    for (const line of output.trim().split(/\r?\n/)) {
-      const event = JSON.parse(line)
-      if (event?.type === 'turn.failed' || event?.type === 'error') throw new Error()
+    // Ne jamais inspecter les textes générés, les informations de compte ou
+    // le raisonnement pour en déduire un quota. Seuls les échecs font foi.
+    if (event?.type === 'error') failures.push(event)
+    if (id === 'claude') {
+      if (event?.type === 'rate_limit_event' && event.rate_limit_info?.status === 'rejected') {
+        failures.push(event.rate_limit_info)
+      }
+      if (event?.type === 'assistant' && event.error) failures.push(event.error)
+      if (event?.type !== 'result') continue
+      if (event.is_error === false && event.subtype === 'success') {
+        text = event.result
+        completed = true
+      } else {
+        failed = true
+        failures.push(event)
+      }
+    } else {
+      if (event?.type === 'turn.failed') {
+        failures.push(event)
+        failed = true
+      }
       if (event?.type === 'item.completed' && event.item?.type === 'agent_message') {
         text = event.item.text
+        completed = false
       }
       if (event?.type === 'turn.completed') completed = true
     }
-    if (!completed) throw new Error()
   }
-  if (typeof text !== 'string' || !text.trim()) throw new Error()
-  return text.trim()
+  if (ok && completed && !failed && typeof text === 'string' && text.trim()) return text.trim()
+  throw diagnose(id, failures, stderr)
 }
 
 export async function askAgent(
@@ -254,21 +286,25 @@ export async function askAgent(
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 64 * 1024) {
     throw new Error('La demande doit contenir entre 1 octet et 64 Kio.')
   }
-  const name = provider === 'codex' ? 'Codex' : 'Claude Code'
-  const login = provider === 'codex' ? 'codex login' : 'claude auth login'
   const argv = agentArgs(provider, options)
   const timeoutMs = extendedEffort(options.effort) ? 600_000 : 90_000
-  const ready = !signal?.aborted && (await connected(provider, signal).catch(() => false))
-  if (signal?.aborted) throw new Error('Demande annulée.')
-  if (!ready) throw new Error(`${name} indisponible. Vérifiez son installation et lancez « ${login} ».`)
   try {
+    signal?.throwIfAborted()
+    if (!(await connected(provider, signal))) throw new ProviderError(provider, 'auth')
     return answer(provider, await run(provider, argv, prompt, signal, timeoutMs))
   } catch (error) {
-    if (signal?.aborted) throw new Error('Demande annulée.')
+    if (signal?.aborted) throw new ProviderError(provider, 'cancelled')
+    if (error instanceof ProviderError) throw error
     if (error instanceof DOMException && error.name === 'TimeoutError') {
-      throw new Error(`${name} n’a pas répondu dans les ${timeoutMs / 1000} secondes.`)
+      throw new ProviderError(provider, 'timeout')
     }
-    if (error instanceof RangeError) throw new Error(`Réponse de ${name} trop volumineuse.`)
-    throw new Error(`Échec de ${name}. Vérifiez la version du CLI, la connexion et le quota.`)
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      ['ENOENT', 'EACCES', 'ENOEXEC'].includes(String(error.code))
+    ) {
+      throw new ProviderError(provider, 'configuration')
+    }
+    throw new ProviderError(provider, 'unknown')
   }
 }

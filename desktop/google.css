@@ -1,7 +1,7 @@
 .googlePanel {
   min-width: 0;
   padding-bottom: 20px;
-  color: #23393e;
+  color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
 .ggTop,
@@ -31,19 +31,19 @@
 }
 .ggDemo {
   font-size: 12px;
-  color: #735523;
+  color: var(--warning);
   padding: 7px 10px;
   border-radius: 7px;
-  background: #fff5da;
+  background: var(--tint-warning);
   gap: 6px;
 }
 .ggBtn,
 .ggField,
 .ggDate input {
   border-radius: 7px;
-  border: 1px solid #d5e0e0;
+  border: 1px solid var(--edge);
   padding: 7px 10px;
-  background: #fff;
+  background: var(--field);
   font-size: 12.5px;
   line-height: 16px;
   white-space: nowrap;
@@ -53,21 +53,21 @@
 }
 .ggBtn:enabled:hover,
 .ggBtn[aria-pressed='true'] {
-  border-color: #b4d7ce;
-  color: var(--teal);
-  background: var(--pale);
+  border-color: var(--edge);
+  color: var(--ink);
+  background: var(--selected);
 }
 .ggControls {
   display: grid;
   gap: 12px;
 }
 .ggControls input:focus-visible {
-  outline: 2px solid #219882;
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 .ggDate {
   font-size: 12px;
-  color: #52686d;
+  color: var(--mute);
 }
 .ggDate input {
   width: 140px;
@@ -75,7 +75,7 @@
 .ggHint,
 .ggNotes,
 .ggLab {
-  color: #53686e;
+  color: var(--mute);
   font-size: 12px;
   line-height: 1.55;
 }
@@ -99,7 +99,7 @@
   height: 14px;
   cursor: pointer;
   margin: 0;
-  accent-color: var(--teal);
+  accent-color: var(--accent);
   flex: none;
 }
 .googlePanel input[type='checkbox']:disabled {
@@ -124,11 +124,11 @@
 .ggError,
 .ggMessage {
   margin-top: 10px;
-  color: var(--teal);
+  color: var(--ink);
 }
 .ggError {
-  background: #fff3ec;
-  color: #893c28;
+  background: var(--tint-danger);
+  color: var(--danger);
 }
 .ggStats {
   display: grid;
@@ -147,7 +147,7 @@
 .ggStats span,
 .ggStats small {
   font-size: 11.5px;
-  color: #52686e;
+  color: var(--mute);
   font-weight: 450;
   letter-spacing: 0;
 }
@@ -158,9 +158,9 @@
 .ggStats strong {
   display: block;
   margin: 4px 0;
-  font-weight: 610;
-  font-size: clamp(18px, 1.9vw, 25px);
-  letter-spacing: -0.7px;
+  font-weight: 520;
+  font-size: 23px;
+  letter-spacing: -0.35px;
   overflow-wrap: anywhere;
 }
 .ggTools {
@@ -196,8 +196,8 @@
 .googlePanel th {
   position: sticky;
   top: 0;
-  background: #f4f8f7;
-  color: #526569;
+  background: var(--raised);
+  color: var(--body);
   font-weight: 550;
   z-index: 1;
 }
@@ -209,7 +209,7 @@
 }
 .googlePanel th button:hover,
 .googlePanel th[aria-sort]:not([aria-sort='none']) {
-  color: var(--teal);
+  color: var(--ink);
 }
 .googlePanel th:first-child,
 .googlePanel td:first-child {
@@ -241,11 +241,11 @@
   border-bottom: 0;
 }
 .googlePanel tbody tr:hover {
-  background: #f8fbfa;
+  background: var(--hover);
 }
 .ggUrl button {
   min-width: 0;
-  color: var(--teal);
+  color: var(--ink);
   font-weight: 530;
   max-width: 100%;
 }
@@ -266,19 +266,19 @@
   text-align: center;
 }
 .ggScore.good {
-  color: #116246;
-  background: #e4f5ee;
+  color: var(--success);
+  background: var(--tint-success);
 }
 .ggScore.mid {
-  color: #865214;
-  background: #fff2d6;
+  color: var(--warning);
+  background: var(--tint-warning);
 }
 .ggScore.low {
-  color: #973f32;
-  background: #ffebe7;
+  color: var(--danger);
+  background: var(--tint-danger);
 }
 .ggLab {
-  background: #f7faf9;
+  background: var(--surface);
 }
 .ggNotes {
   margin-top: 12px;

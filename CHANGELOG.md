@@ -1,5 +1,11 @@
 # Historique des versions
 
+## 0.4.4 · 20 décembre 2026
+
+- Le chat conserve la question en cas d’erreur et distingue le quota d’utilisation, la limite de requêtes, la facturation, les droits, la connexion, la configuration et les problèmes de modèle. Le message inclut un horaire de reprise si le service le communique.
+- Le menu des modèles regroupe les onglets des fournisseurs, la recherche, les favoris, les raccourcis clavier et un curseur de réflexion. Un changement de fournisseur après un refus attend une nouvelle confirmation avant tout envoi.
+- L’application adopte un thème sombre et un thème clair, avec une préférence mémorisée sur le Mac. Les rapports imprimables conservent un fond blanc.
+
 ## 0.4.3 · 20 décembre 2026
 
 - Le chat propose le modèle et le niveau de réflexion annoncés par Codex et Claude Code. Les deux logiciels conservent leurs propres réglages après redémarrage.

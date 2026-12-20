@@ -29,6 +29,7 @@ import { pending } from '../src/checkpoint.ts'
 import { insightAnswer, insightPrompt } from '../src/insight-chat.ts'
 import { clearCheckpoint, runScan } from './runner.ts'
 import { validateOptions, requestedOptions, extendedEffort } from '../src/model-options.ts'
+import { ProviderError } from '../src/provider-errors.ts'
 import { providers, askAgent, modelCatalog } from '../src/providers.ts'
 import type { Mode, Pair, ScanConfig } from './bridge.ts'
 
@@ -352,13 +353,26 @@ function register() {
           cancelId: 0,
         })
         if (response === 2) return result
-        if (response !== 1) throw new Error('Envoi annulé.')
-        return {
-          ...result,
-          explanation:
+        if (response !== 1) return { failure: { kind: 'cancelled', message: 'Envoi annulé.' } }
+        try {
+          const explanation =
             mode === 'ollama'
               ? await askOllama(model!, prompt, signal)
-              : await askAgent(mode, prompt, signal, options),
+              : await askAgent(mode, prompt, signal, options)
+          return { ...result, explanation }
+        } catch (error) {
+          if (signal.aborted) return { failure: { kind: 'cancelled', message: 'Demande arrêtée.' } }
+          if (error instanceof ProviderError)
+            return { failure: { kind: error.kind, message: error.message } }
+          if (mode === 'ollama')
+            return {
+              failure: {
+                kind: 'unavailable',
+                message: 'Ollama ne répond pas. Vérifie le serveur local et le modèle installé.',
+              },
+            }
+          const failure = new ProviderError(mode, 'unknown')
+          return { failure: { kind: failure.kind, message: failure.message } }
         }
       }),
     async export(id: number) {
@@ -393,7 +407,7 @@ function createWindow() {
     title: 'Sillage',
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 18, y: 23 },
-    backgroundColor: '#ffffff',
+    backgroundColor: '#141211',
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
       sandbox: true,

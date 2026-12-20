@@ -37,25 +37,25 @@
   flex: none;
   padding: 3px;
   border-radius: 10px;
-  background: #ecf1f0;
+  background: var(--raised);
   gap: 2px;
 }
 .mapToggle button {
   justify-content: center;
   font-size: 12.5px;
-  font-weight: 510;
-  color: #536368;
+  font-weight: 460;
+  color: var(--mute);
   border-radius: 7px;
   padding: 8px 13px;
   flex: auto;
 }
 .mapToggle button[aria-pressed='true'] {
-  color: var(--teal);
-  background: white;
-  box-shadow: 0 1px 3px #25463e21;
+  color: var(--ink);
+  background: var(--selected);
+  font-weight: 520;
 }
 .mapToggle button:hover {
-  color: var(--teal);
+  color: var(--ink);
 }
 .mapRail,
 .mapMain {
@@ -65,7 +65,7 @@
   min-width: 0;
 }
 .mapRail {
-  background: #f7faf9;
+  background: var(--surface);
   border-right: 1px solid var(--line);
   padding: 18px 0 0;
 }
@@ -76,7 +76,7 @@
   margin: 0 15px;
 }
 .mapRail > .search {
-  background: white;
+  background: var(--field);
   width: auto;
   max-width: none;
   flex: none;
@@ -92,7 +92,7 @@
   flex: none;
   font-weight: 540;
   font-size: 12px;
-  color: #52666c;
+  color: var(--mute);
   min-height: 34px;
 }
 .mapCount b,
@@ -100,10 +100,10 @@
 .mapToggle b {
   font-size: 11.5px;
   font-weight: 520;
-  color: #596d72;
+  color: var(--mute);
 }
 .mapCount b {
-  background: #e8efef;
+  background: var(--raised);
   margin-left: 3px;
   padding: 2px 6px;
   border-radius: 5px;
@@ -115,7 +115,7 @@
 .mapPager button,
 .mapHistory button,
 .mapRecord button {
-  color: #466161;
+  color: var(--mute);
   justify-content: center;
   width: 27px;
   height: 27px;
@@ -128,8 +128,8 @@
 .mapPager button:enabled:hover,
 .mapHistory button:enabled:hover,
 .mapRecord button:hover {
-  color: var(--teal);
-  background: #e2eeeb;
+  color: var(--ink);
+  background: var(--hover);
 }
 .mapList {
   padding: 0 10px 12px;
@@ -145,14 +145,14 @@
   font-size: 12.5px;
   border-radius: 8px;
   margin-bottom: 2px;
-  color: #34484f;
+  color: var(--body);
 }
 .mapList button:hover {
-  background: #ebf1f0;
+  background: var(--hover);
 }
 .mapList button[aria-pressed='true'] {
-  color: #0c584e;
-  background: #dceee9;
+  color: var(--ink);
+  background: var(--selected);
 }
 .mapList strong,
 .mapNode strong,
@@ -176,11 +176,11 @@
   font-size: 11.5px;
   font-weight: 420;
   letter-spacing: 0;
-  color: #63737b;
+  color: var(--mute);
   margin-top: 4px;
 }
 .mapList button[aria-pressed='true'] small {
-  color: #3e6965;
+  color: var(--body);
 }
 .mapList .badge {
   gap: 4px;
@@ -198,7 +198,7 @@
 }
 .mapHistory span {
   padding-left: 10px;
-  color: #3c5a60;
+  color: var(--body);
   user-select: all;
   font-weight: 470;
 }
@@ -208,10 +208,10 @@
   justify-content: space-between;
   flex: 1;
   min-height: 0;
-  background-color: #f8fbfb;
-  background-image: radial-gradient(#dce8e7 0.8px, transparent 0.9px);
+  background-color: var(--surface);
+  background-image: radial-gradient(var(--line) 0.8px, transparent 0.9px);
   background-size: 17px 17px;
-  border: 1px solid #dfe9e7;
+  border: 1px solid var(--line);
   border-radius: 14px;
   padding: 0 clamp(16px, 1.8vw, 32px);
 }
@@ -225,10 +225,10 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 48px minmax(0, 1fr) 48px;
-  --wire: #92b3cd;
+  --wire: color-mix(in oklab, var(--info) 67%, var(--bg));
 }
 .mapOut {
-  --wire: #68b8a7;
+  --wire: color-mix(in oklab, var(--success) 70%, var(--bg));
 }
 .mapSide .mapCount {
   gap: 0 2px;
@@ -262,7 +262,7 @@
   vector-effect: non-scaling-stroke;
 }
 .mapWires path.highlight {
-  stroke: var(--teal);
+  stroke: var(--accent);
   stroke-width: 2.5;
 }
 .mapNode {
@@ -270,15 +270,14 @@
   text-align: left;
   justify-content: space-between;
   padding: 10px 11px;
-  background: white;
-  border: 1px solid #d8e3e3;
+  background: var(--field);
+  border: 1px solid var(--edge);
   border-radius: 10px;
-  box-shadow: 0 2px 5px #1a454808;
 }
 .mapNode:hover,
 .mapNode:focus-visible {
-  border-color: #429a8b;
-  background: #f2fcf8;
+  border-color: var(--focus);
+  background: var(--hover);
 }
 .mapNode::before {
   content: '';
@@ -294,30 +293,30 @@
 }
 .mapOut .mapNode::before {
   left: -7px;
-  border-left: 7px solid var(--wire);
-  border-top: 4px solid transparent;
-  border-bottom: 4px solid transparent;
+  width: 7px;
+  height: 8px;
+  background: var(--wire);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
 }
 .mapNone {
   text-align: center;
-  border: 1px dashed #c9d9d9;
+  border: 1px dashed var(--edge);
   padding: 18px 8px;
   font-size: 12px;
   line-height: 1.5;
   color: var(--mute);
-  background: #f9fbfb;
+  background: var(--surface);
   border-radius: 9px;
 }
 .mapCenter {
   align-self: center;
-  background: #095f57;
-  box-shadow: 0 5px 15px #09483b22;
-  color: white;
+  background: var(--primary);
+  color: var(--on-primary);
   padding: 18px;
-  border-radius: 13px;
+  border-radius: 12px;
 }
 .mapCenter > div {
-  color: #c1e9de;
+  color: var(--on-primary);
   font-size: 11.5px;
   font-weight: 540;
 }
@@ -339,7 +338,7 @@
 .mapCenter p {
   font-size: 12px;
   line-height: 1.48;
-  color: #d5eee8;
+  color: var(--on-primary);
 }
 .mapCenter button {
   width: 100%;
@@ -348,12 +347,12 @@
   font-weight: 560;
   margin-top: 16px;
   padding: 9px 10px;
-  color: #08534d;
-  background: white;
-  border-radius: 7px;
+  color: var(--ink);
+  background: var(--field);
+  border-radius: 999px;
 }
 .mapCenter button:hover {
-  background: #e6f4f1;
+  background: var(--hover);
 }
 .mapMain > h2,
 .mapBlank h2 {
@@ -361,7 +360,7 @@
 }
 .mapHelp,
 .mapBlank p {
-  color: #53676d;
+  color: var(--mute);
   line-height: 1.5;
   font-size: 13px;
 }
@@ -372,7 +371,7 @@
   background: var(--soft);
 }
 .mapMain > .mapCount > .search {
-  background: white;
+  background: var(--field);
   margin-left: auto;
 }
 .mapBlank {
@@ -383,7 +382,7 @@
   text-align: center;
 }
 .mapBlank svg {
-  color: var(--teal);
+  color: var(--ink);
   margin-bottom: 14px;
 }
 .atlas > .mapBlank {
@@ -402,7 +401,7 @@
   gap: 12px;
 }
 .mapRecord:hover {
-  background: #f7fbfa;
+  background: var(--hover);
 }
 .mapRecord > div {
   flex: 1;
@@ -417,21 +416,21 @@
   min-width: 26px;
   height: 26px;
   border-radius: 14px;
-  color: #1e6057;
-  background: var(--pale);
+  color: var(--body);
+  background: var(--selected);
   font-weight: 570;
   font-size: 11.5px;
 }
 .mapError {
   padding: 14px;
   line-height: 1.55;
-  color: #9d4937;
+  color: var(--danger);
   overflow-wrap: anywhere;
   border-bottom: 1px solid var(--line);
 }
 .mapSource {
   margin-top: 14px;
-  color: #496466;
+  color: var(--body);
 }
 .mapSource small {
   margin-left: auto;
@@ -440,14 +439,14 @@
 }
 .mapGauge {
   padding: 3px 4px 22px;
-  color: #526367;
+  color: var(--mute);
   font-size: 12px;
 }
 .mapGauge strong {
   font-size: 24px;
   letter-spacing: -0.6px;
   font-weight: 620;
-  color: var(--teal);
+  color: var(--ink);
 }
 .mapGauge progress {
   display: block;
@@ -458,11 +457,11 @@
   margin: 12px 0;
 }
 .mapGauge progress::-webkit-progress-bar {
-  background: #dfe9e8;
+  background: var(--raised);
   border-radius: 6px;
 }
 .mapGauge progress::-webkit-progress-value {
-  background: #14927d;
+  background: var(--success);
   border-radius: 6px;
 }
 @media (max-width: 1190px) {

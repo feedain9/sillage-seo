@@ -299,20 +299,20 @@ function escape(value: string | number) {
 const sheet = `
 @page{size:A4;margin:16mm}
 *{box-sizing:border-box}
-body{margin:auto;max-width:980px;color:#172e32;background:#fff;padding:6%;font:15px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
-header{border-top:5px solid #09675d;padding:18px 0}
-h1,h2,p{margin:0 0 8px}h1{font-size:2em;line-height:1.15;letter-spacing:-.03em}h2{font-size:1.25em;margin-top:24px;break-after:avoid}
-small,.muted{color:#506369;font-size:.9em}
-.kicker{font-weight:650;color:#08685e;font-size:1.1em}
+body{margin:auto;max-width:980px;color:#26251e;background:#fff;padding:6%;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+header{padding-bottom:18px}
+h1,h2,p{margin:0 0 8px}h1{font-size:2em;font-weight:550;line-height:1.15;letter-spacing:-.02em}h2{font-size:1.25em;margin-top:24px;break-after:avoid}
+small,.muted{color:#605d57;font-size:.9em}
+.kicker{font-weight:550;color:#a93600;font-size:1.1em}
 .metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px}
-.metrics p{padding:10px 12px;border:1px solid #d5e0dc;border-radius:8px;font-size:.9em}
-.metrics strong{display:block;color:#08685e;font-size:1.7em}
+.metrics p{padding:10px 12px;border:1px solid #d6d5cf;border-radius:8px;font-size:.9em}
+.metrics strong{display:block;color:#26251e;font-size:1.7em;font-weight:550}
 table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:.94em}
-th,td{text-align:left;padding:9px 5px;border-bottom:1px solid #dfe7e5;vertical-align:top}
-th{font-size:.9em;background:#f4f8f6}tr,li,.metrics{break-inside:avoid}
+th,td{text-align:left;padding:9px 5px;border-bottom:1px solid #e6e5e0;vertical-align:top}
+th{font-size:.9em;background:#ebeae5}tr,li,.metrics{break-inside:avoid}
 td p:last-child{margin:0}ul{padding-left:18px;margin:6px 0}
-.high{color:#a73524}.medium{color:#8f5407}.low{color:#12675d}.info{color:#637479}
-footer{margin-top:24px;padding-top:12px;border-top:1px solid #ccd8d4;font-size:.86em;color:#52666b}
+.high{color:#ac1c40}.medium{color:#824d04}.low{color:#096348}.info{color:#605d57}
+footer{margin-top:24px;padding-top:12px;border-top:1px solid #d6d5cf;font-size:.86em;color:#605d57}
 @media(max-width:600px){body{font-size:13px}.metrics{grid-template-columns:1fr 1fr}}
 @media print{body{padding:0;font-size:10pt}thead{display:table-header-group}}
 `

@@ -1,8 +1,8 @@
-import { ModelPicker, useModelPicker } from './model-picker.tsx'
-import { SessionMenu, SessionHelp, useSessions } from './sessions.tsx'
+import { ModelMenu, ModelTrigger, useModelPicker } from './model-picker.tsx'
+import { SessionHelp, useSessions } from './sessions.tsx'
 import { agentNames as agents } from '../src/session.ts'
 import { Workspace } from './workspace.tsx'
-import { PanelsTopLeft } from 'lucide-react'
+import { PanelsTopLeft, Sun, Moon } from 'lucide-react'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -57,10 +57,19 @@ import { partialReasons } from '../src/coverage.ts'
 import { audit, labels, keys, type Filter } from '../src/audit.ts'
 import type { Entry } from '../src/history.ts'
 import type { Page } from '../src/types.ts'
-import type { Mode, Snapshot, ScanConfig } from './bridge.ts'
+import type { Mode, Snapshot, ScanConfig, ChatFailure } from './bridge.ts'
 import './ui.css'
+import './chat-menu.css'
 
 const api = window.sillage
+function initialTheme() {
+  try {
+    return localStorage.getItem('sillage.theme') === 'light' ? 'light' : 'dark'
+  } catch {
+    return 'dark'
+  }
+}
+document.documentElement.dataset.theme = initialTheme()
 const questions = [
   'Quelles pages pointent vers des 404 ?',
   'Quels liens vers des 404 sont nouveaux ?',
@@ -147,7 +156,19 @@ function App() {
   const [tools, setTools] = useState(false)
   const [automatic, setAutomatic] = useState(false)
   const session = useSessions()
-  const { mode, models, model, setModel } = session
+  const { mode, model } = session
+  const [theme, setTheme] = useState(initialTheme)
+  const [failure, setFailure] = useState<ChatFailure & { mode: Mode }>()
+  function switchTheme() {
+    const next = theme === 'dark' ? 'light' : 'dark'
+    document.documentElement.dataset.theme = next
+    setTheme(next)
+    try {
+      localStorage.setItem('sillage.theme', next)
+    } catch {
+      /* Memory only. */
+    }
+  }
   const picker = useModelPicker(mode)
   const [evidence, setEvidence] = useState<ChatReply['evidence']>()
   const [map, setMap] = useState<{ tab: MapTab; url?: string }>()
@@ -170,6 +191,13 @@ function App() {
   const input = useRef<HTMLInputElement>(null)
   const chat = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    setFailure(undefined)
+  }, [session.choice, picker.saved, model])
+  const alternative =
+    failure && ['quota', 'billing', 'rate_limit', 'unavailable', 'access'].includes(failure.kind)
+      ? session.sessions.find((s) => s.id !== failure.mode && s.connected)?.id
+      : undefined
   const data = snapshot?.data
   const results = useMemo(() => data && audit(data), [data])
   const pages = useMemo(() => new Map(data?.pages.map((p) => [p.url, p])), [data])
@@ -198,6 +226,8 @@ function App() {
     setAddress(s.id ? s.data.seed : '')
     view('all')
     setMessages([])
+    setFailure(undefined)
+    setOptions(false)
     setQuestion('')
     setNotice('')
   }
@@ -288,39 +318,51 @@ function App() {
       setBusy(null)
     }
   }
-  async function ask(raw: string) {
+  function toggleMenu() {
+    if (!options) {
+      void session.refresh()
+      if (mode === 'ollama') void session.refreshModels()
+    }
+    setOptions(!options)
+  }
+  async function ask(raw: string, localOnly = false) {
+    const target = localOnly ? 'local' : mode
     const q = raw.trim()
     if (!q || !snapshot || busy) return
-    if (picker.problem) {
-      setNotice(picker.problem)
-      return
-    }
+    if (!localOnly && (picker.problem || (mode === 'ollama' && !model))) return
     setBusy('ask')
-    setNotice('')
+    setFailure(undefined)
     setQuestion('')
     setOptions(false)
     try {
       const item = await api.ask(
         snapshot.id,
         q,
-        mode,
-        mode === 'ollama' ? model : picker.options.model,
-        picker.options.effort,
+        target,
+        target === 'ollama' ? model : localOnly ? '' : picker.options.model,
+        localOnly ? '' : picker.options.effort,
       )
+      if ('failure' in item) {
+        setQuestion(q)
+        if (item.failure.kind !== 'cancelled') {
+          setFailure({ ...item.failure, mode: target })
+          if (item.failure.kind === 'auth') void session.refresh()
+        }
+        return
+      }
       setMessages((items) => [
         ...items,
         {
           ...item,
           question: q,
-          mode,
+          mode: target,
           generation: picker.provider ? picker.caption : mode === 'ollama' ? model : undefined,
         },
       ])
       if (!item.focus && !item.map) view(item.filter, item.evidence)
     } catch (e) {
       setQuestion(q)
-      if (mode === 'codex' || mode === 'claude') void session.refresh()
-      setNotice(errorText(e))
+      setFailure({ mode: target, kind: 'unknown', message: errorText(e) })
     } finally {
       setBusy(null)
     }
@@ -496,6 +538,14 @@ function App() {
         </button>
         <button className="compareLink" disabled={!!busy || !snapshot} onClick={() => setTools(true)}>
           <PanelsTopLeft size={16} /> Outils
+        </button>
+        <button
+          className="toolbar"
+          title={theme === 'dark' ? 'Activer le thème clair' : 'Activer le thème sombre'}
+          aria-label={theme === 'dark' ? 'Activer le thème clair' : 'Activer le thème sombre'}
+          onClick={switchTheme}
+        >
+          {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
         </button>
         <button
           className="toolbar"
@@ -852,6 +902,7 @@ function App() {
               disabled={!!busy}
               onClick={() => {
                 setMessages([])
+                setFailure(undefined)
                 setQuestion('')
                 setOptions(false)
               }}
@@ -871,7 +922,7 @@ function App() {
                   const Icon = glyphs[i]
                   return (
                     <button
-                      disabled={!!busy || !!picker.problem}
+                      disabled={!!busy || (mode === 'ollama' && !model) || !!picker.problem}
                       key={q}
                       className="suggest"
                       onClick={() => ask(q)}
@@ -940,30 +991,70 @@ function App() {
             )}
           </div>
           <div className="composer">
-            {options && <SessionMenu state={session} close={() => setOptions(false)} />}
-            <ModelPicker state={picker} busy={!!busy} />
-            {mode === 'ollama' &&
-              (models.length ? (
-                <label className="ollamaModel">
-                  Modèle
-                  <select
-                    aria-label="Modèle Ollama"
-                    disabled={!!busy}
-                    value={model}
-                    onChange={(e) => setModel(e.target.value)}
+            {options && <ModelMenu session={session} picker={picker} close={() => setOptions(false)} />}
+            {!options && failure && (
+              <div className="chatFailure" role="alert" data-kind={failure.kind}>
+                <div>
+                  <AlertCircle size={15} />
+                  <strong>{agents[failure.mode]}</strong>
+                  <button
+                    type="button"
+                    aria-label="Fermer le message"
+                    onClick={() => setFailure(undefined)}
                   >
-                    {models.map((m) => (
-                      <option key={m}>{m}</option>
-                    ))}
-                  </select>
-                </label>
-              ) : (
-                <p className="login">
-                  Démarre Ollama, installe un modèle local avec <code>ollama pull qwen2.5:0.5b</code>{' '}
-                  puis actualise les connexions.
+                    <X size={14} />
+                  </button>
+                </div>
+                <p>{failure.message}</p>
+                <div className="recover">
+                  {failure.mode !== 'local' && (
+                    <button
+                      type="button"
+                      disabled={!!busy || !question.trim()}
+                      onClick={() => void ask(question, true)}
+                    >
+                      Analyse locale
+                    </button>
+                  )}
+                  {alternative ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        session.select(alternative)
+                        setFailure(undefined)
+                      }}
+                    >
+                      Passer à {agents[alternative]}
+                    </button>
+                  ) : (
+                    <button type="button" onClick={toggleMenu}>
+                      Changer de modèle
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            {!options && !failure && picker.problem && picker.catalog && (
+              <p className="modelProblem" role="alert">
+                {picker.problem}
+              </p>
+            )}
+            {!options &&
+              !failure &&
+              !picker.problem &&
+              picker.catalog &&
+              picker.catalog.source !== 'cli' && (
+                <p className="modelProblem">
+                  Catalogue indisponible.{' '}
+                  {picker.catalog.source === 'aliases'
+                    ? 'Vérifie les alias dans Claude Code.'
+                    : 'Réglages par défaut du CLI.'}
                 </p>
-              ))}
-            {session.missing && (
+              )}
+            {!options && mode === 'ollama' && !model && (
+              <p className="login">Démarre Ollama, installe un modèle et actualise les modèles.</p>
+            )}
+            {!options && session.missing && !failure && (
               <SessionHelp key={session.missing} id={session.missing} state={session} />
             )}
             <form
@@ -978,7 +1069,11 @@ function App() {
                 rows={2}
                 placeholder="Pose une question sur ce crawl…"
                 value={question}
-                onChange={(e) => setQuestion(e.target.value)}
+                disabled={busy === 'ask'}
+                onChange={(e) => {
+                  setQuestion(e.target.value)
+                  setFailure(undefined)
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault()
@@ -987,22 +1082,13 @@ function App() {
                 }}
               />
               <div>
-                <button
-                  type="button"
+                <ModelTrigger
+                  session={session}
+                  picker={picker}
+                  open={options}
                   disabled={!!busy}
-                  aria-expanded={options}
-                  onClick={() => {
-                    if (!options) {
-                      void session.refresh()
-                      if (mode === 'ollama') void session.refreshModels()
-                    }
-                    setOptions(!options)
-                  }}
-                >
-                  <span className={'dot ' + (mode !== 'ollama' || model ? 'ok' : '')} />
-                  {agents[mode]}
-                  <ChevronDown size={13} />
-                </button>
+                  toggle={toggleMenu}
+                />
                 {busy === 'ask' ? (
                   <button
                     type="button"
@@ -1016,7 +1102,9 @@ function App() {
                   <button
                     aria-label="Envoyer"
                     className="send"
-                    disabled={!!busy || !!picker.problem || !question.trim()}
+                    disabled={
+                      !!busy || (mode === 'ollama' && !model) || !!picker.problem || !question.trim()
+                    }
                   >
                     <ArrowUp size={18} />
                   </button>

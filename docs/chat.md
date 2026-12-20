@@ -25,14 +25,14 @@ Au premier démarrage, le chat interroge les logiciels installés sur le Mac. Ce
 | Codex ou Claude Code | Le logiciel choisi est conservé. Si sa session est indisponible, le chat reste en local jusqu’à la reconnexion. |
 | Analyse locale | Aucun modèle requis. Les états des logiciels sont vérifiés seulement si on ouvre le menu. |
 
-Le menu sous le champ de question permet de changer de mode et d’actualiser les connexions. Si un logiciel installé est déconnecté, le sélectionner, copier sa commande de connexion, la lancer dans le Terminal et suivre les indications du logiciel. Revenir dans Sillage puis cliquer sur **Vérifier** si nécessaire. Pour changer de compte, effectuer l’opération dans le logiciel concerné.
+Cliquer sur le modèle ou **Analyse locale** en bas à gauche du champ de question. Ouvrir **Mode de réponse** pour choisir un logiciel ou **Automatique**. La flèche circulaire actualise les connexions et les modèles. Si un logiciel installé est déconnecté, le sélectionner, copier sa commande de connexion, la lancer dans le Terminal et suivre les indications du logiciel. Revenir dans Sillage puis cliquer sur **Vérifier** si nécessaire. Pour changer de compte, effectuer l’opération dans le logiciel concerné.
 
 | Programme | Vérifier dans le Terminal | Ouvrir une session |
 |---|---|---|
 | [Codex](https://developers.openai.com/codex/auth/) | `codex login status` | `codex login` |
 | [Claude Code](https://code.claude.com/docs/en/cli-reference) | `claude auth status` | `claude auth login` |
 
-Ne jamais publier la sortie brute des commandes d’état, qui peut contenir des informations de compte. Le menu expose uniquement le nom et la version du logiciel, sa détection et son état de connexion. Un logiciel connecté peut encore refuser une demande selon son quota, sa version ou la politique de l’organisation. Les [conditions d’Anthropic](https://code.claude.com/docs/en/legal-and-compliance) s’appliquent à l’utilisation de Claude Code.
+Ne jamais publier la sortie brute des commandes d’état, qui peut contenir des informations de compte. Le menu de connexion indique la version du logiciel et son état de connexion. Il masque les identifiants de compte. Un logiciel connecté peut encore refuser une demande selon son quota, sa version ou la politique de l’organisation. Les [conditions d’Anthropic](https://code.claude.com/docs/en/legal-and-compliance) s’appliquent à l’utilisation de Claude Code.
 
 ### Si le Terminal et Sillage affichent des états différents
 
@@ -42,10 +42,12 @@ Vérifier l’emplacement du CLI avec `command -v codex` ou `command -v claude`.
 
 ## Choisir le modèle et la réflexion
 
-1. Dans le menu sous le champ de question, sélectionner **Claude Code** ou **Codex**. En mode **Automatique**, les réglages correspondent au logiciel qui a été retenu. Avec **Analyse locale**, aucun modèle n’est utilisé.
-2. Au-dessus du champ, ouvrir **Modèle** et choisir une entrée. Le repère **Auto** indique la valeur par défaut annoncée par le logiciel. Laisser ce réglage sur la première entrée pour que le CLI choisisse le modèle à chaque demande.
-3. Ouvrir **Réflexion** pour choisir le niveau d’effort. La liste dépend du modèle. Un changement de modèle rétablit l’effort par défaut. Si le logiciel ne fournit aucun niveau pour cette entrée, la liste est désactivée.
-4. Essayer **Montre les 301** sur la démonstration. Dans l’aperçu, vérifier le modèle et l’effort demandés. Choisir **Analyse locale** pour obtenir les deux URL sans envoyer la question au fournisseur.
+1. Cliquer sur le bouton en bas à gauche du champ de question. Dans le menu, choisir l’onglet **Claude Code** ou **Codex**. La consultation d’un autre catalogue conserve le modèle actif.
+2. Saisir une partie du nom et cliquer sur un modèle. Au clavier, utiliser les flèches puis **Entrée**, ou **⌘1** à **⌘9** pour les neuf premières lignes visibles dans les résultats. Le choix du modèle active son fournisseur. L’étoile d’une ligne ajoute ou retire un favori. L’onglet étoile rassemble les favoris des sessions connectées.
+3. Déplacer le curseur pour modifier la **Réflexion**, à la souris ou avec les flèches. Le libellé affiche le niveau demandé. **Auto** suit la valeur du logiciel lorsqu’elle est connue. La flèche à côté du niveau rétablit l’effort par défaut. Changer de modèle le rétablit aussi. Le curseur apparaît uniquement si le modèle annonce des niveaux de réflexion compatibles.
+4. Cliquer dans le champ de question pour fermer le menu. **Échap** efface d’abord une recherche en cours, puis ferme le menu. Essayer **Montre les 301** sur la démonstration et vérifier les réglages dans l’aperçu. Choisir **Analyse locale** pour obtenir les deux URL sans envoyer la question au fournisseur.
+
+![Exemple de catalogue fictif dans le menu du chat](modeles.png)
 
 Sillage garde les choix de chaque logiciel sur ce Mac, même après redémarrage. La flèche circulaire **Actualiser les modèles** relit la liste, par exemple après un changement de compte. La flèche de retour **Rétablir les réglages du CLI** retire les deux réglages pour le logiciel actif. Si un choix enregistré disparaît, l’envoi reste bloqué jusqu’à l’actualisation, la sélection d’une autre valeur ou la réinitialisation.
 
@@ -57,11 +59,29 @@ Les modèles viennent du [catalogue Codex](https://developers.openai.com/codex/a
 
 L’aperçu indique le fournisseur, les réglages demandés, les consignes, les compteurs et la question. Vérifier tout contenu collé dans le texte. **Annuler** ferme l’aperçu sans envoi et rend la question modifiable. **Analyse locale** utilise les règles locales pour ce tour. **Envoyer** appelle le programme sélectionné et affiche son commentaire après les observations locales. Une demande refusée ou interrompue n’est jamais rejouée chez un autre fournisseur.
 
+## Comprendre un refus ou une interruption
+
+L’alerte apparaît dans le chat et la question reste modifiable. **Analyse locale** traite cette question sur le Mac. Si l’autre logiciel est connecté, **Passer à Codex** ou **Passer à Claude Code** peut être proposé. Cette action ne transmet rien. Pour utiliser la nouvelle session, relire la question, puis l’envoyer et confirmer l’aperçu.
+
+| Message | Action |
+|---|---|
+| Quota d’utilisation atteint | Attendre le renouvellement ou choisir l’autre logiciel. L’alerte affiche l’heure locale si le fournisseur donne un horodatage exploitable. |
+| Limite de requêtes atteinte | Attendre le délai indiqué. Une erreur HTTP 429 seule ne permet pas de déduire le solde de l’abonnement. |
+| Crédits insuffisants ou plafond de dépenses atteint | Vérifier les crédits ou la facturation du compte concerné. |
+| Session absente ou expirée | Suivre la commande proposée dans le Terminal puis actualiser la connexion. |
+| Accès refusé | Vérifier les droits du compte et les restrictions de l’organisation. |
+| Modèle ou niveau indisponible | Actualiser le catalogue, choisir une valeur disponible ou rétablir les réglages du logiciel. |
+| Connexion impossible ou service indisponible | Vérifier le réseau ou attendre le rétablissement du service. |
+| Délai dépassé, contexte dépassé ou réponse trop volumineuse | Alléger la question, réduire l’effort ou demander une réponse courte. |
+| Configuration incompatible ou réponse inexploitable | Vérifier la version et le fonctionnement du logiciel dans le Terminal. |
+
+Une demande annulée remet le texte dans le champ. L’arrêt d’une génération en cours ne garantit pas que le fournisseur annule son décompte. Sillage ne mesure pas le quota restant avant la demande et ne relance jamais une génération après un refus.
+
 ## Utiliser Ollama
 
 Installer [Ollama](https://ollama.com/download/mac) séparément. Avec le service local actif, télécharger un modèle compatible avec la mémoire disponible. Par exemple, pour un essai léger dans le Terminal, lancer `ollama pull qwen2.5:0.5b`. Ce petit modèle convient à un essai de connexion. Vérifier ses explications avec les observations locales avant d’agir.
 
-1. Sous le champ de question, ouvrir **Autres modèles → Ollama**. Le mode automatique ne teste pas le serveur Ollama.
+1. Ouvrir le menu, puis **Mode de réponse → Autres modèles → Ollama**. Le mode automatique ne teste pas le serveur Ollama.
 2. Sélectionner un modèle installé, poser une question et lire l’aperçu.
 3. Après confirmation, comparer le commentaire fourni par le modèle aux URL sélectionnées par Sillage.
 

@@ -109,7 +109,8 @@ try {
   await click('Autres modèles')
   await win.locator('.options button').filter({ hasText: 'Ollama' }).click()
   if (process.env.SILLAGE_TEST_OLLAMA === '1') {
-    await win.getByLabel('Modèle Ollama').selectOption('qwen2.5:0.5b')
+    await win.locator('.modelTrigger[data-provider=ollama]').click()
+    await win.locator('.ollamaChoice').filter({ hasText: 'qwen2.5:0.5b' }).click()
     await app.evaluate(({ dialog }) => {
       dialog.showMessageBox = async (_win, opts) => {
         if (

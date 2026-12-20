@@ -1,6 +1,6 @@
 # Sillage
 
-**Sillage 0.4.3 est un crawler SEO open source pour Mac Apple Silicon.** Explorez un site public, interrogez les données en français et retrouvez les pages qui justifient chaque diagnostic. Programmez une nouvelle visite pour vérifier les corrections. Sillage peut utiliser la session de Codex ou de Claude Code déjà ouverte sur le Mac. Le moteur, les rapports et la démonstration fonctionnent sans compte.
+**Sillage 0.4.4 est un crawler SEO open source pour Mac Apple Silicon.** Explorez un site public, interrogez les données en français et retrouvez les pages qui justifient chaque diagnostic. Programmez une nouvelle visite pour vérifier les corrections. Sillage peut utiliser la session de Codex ou de Claude Code déjà ouverte sur le Mac. Le moteur, les rapports et la démonstration fonctionnent sans compte.
 
 [**Télécharger la version Mac et les sources**](https://github.com/feedain9/sillage-seo/releases/latest) · [Vérifications GitHub Actions](https://github.com/feedain9/sillage-seo/actions/workflows/ci.yml)
 
@@ -12,7 +12,7 @@ Le DMG est une version de test signée localement, sans notarisation Apple. macO
 
 ## Essayer en une minute
 
-Ouvrir **Sillage** et choisir **Démonstration**. Les deux visites fictives du même site comportent chacune 24 URL et fonctionnent sans connexion.
+Ouvrir **Sillage** et choisir **Démonstration**. Le bouton soleil ou lune en haut à droite permet de passer du thème sombre au thème clair. Le Mac mémorise ce choix. Les deux visites fictives du même site comportent chacune 24 URL et fonctionnent sans connexion.
 
 1. Choisir **Maillage**, puis `/collection`. Sélectionner la cible rouge `/lampe-iris` pour voir les deux pages qui pointent vers elle. **Inspecter la page** ouvre sa fiche.
 2. Ouvrir **Chaînes et boucles**. La première chaîne passe par `/boutique` avant d’arriver sur `/collection`. La boucle relie `/soldes` à `/promotions`.
@@ -70,7 +70,7 @@ Un dépassement prouvé déclenche une régression même si une partie du site r
 
 ## Choisir le mode de réponse
 
-Le sélecteur sous le champ de question affiche le mode actif. Au premier lancement, **Automatique** demande aux deux logiciels installés leur état de connexion. Il choisit Codex si sa session est active, puis Claude Code si seul celui-ci est connecté. Sans session, le chat utilise **Analyse locale**. Le [guide de connexion](docs/chat.md#utiliser-sa-session-sur-le-mac) détaille les profils et le dépannage.
+Le bouton en bas à gauche du champ de question affiche le modèle actif ou **Analyse locale**. Cliquer dessus puis sur **Mode de réponse** pour accéder aux sessions. Au premier lancement, **Automatique** demande aux deux logiciels installés leur état de connexion. Il choisit Codex si sa session est active, puis Claude Code si seul celui-ci est connecté. Sans session, le chat utilise **Analyse locale**. Le [guide de connexion](docs/chat.md#utiliser-sa-session-sur-le-mac) détaille les profils et le dépannage.
 
 | Mode | Fonctionnement |
 |---|---|
@@ -78,7 +78,9 @@ Le sélecteur sous le champ de question affiche le mode actif. Au premier lancem
 | Codex | Utilise le [CLI officiel](https://learn.chatgpt.com/docs/non-interactive-mode) installé séparément. Connexion dans le Terminal avec `codex login`. |
 | Claude Code | Utilise le [CLI officiel](https://code.claude.com/docs/en/headless) installé séparément. Connexion dans le Terminal avec `claude auth login`. Consulter les [conditions d’Anthropic](https://code.claude.com/docs/en/legal-and-compliance) pour la mise à disposition dans un produit tiers. |
 
-Avec **Codex** ou **Claude Code**, deux menus apparaissent au-dessus du champ de question. Choisissez le **Modèle**, puis la **Réflexion**. Sillage retient ces deux réglages séparément pour chaque logiciel. L’aperçu permet de les vérifier avant tout envoi. [Régler le modèle et la réflexion](docs/chat.md#choisir-le-modèle-et-la-réflexion).
+Avec **Codex** ou **Claude Code**, un seul menu regroupe les fournisseurs, les favoris, la recherche de modèle et le curseur de réflexion. Sillage retient les réglages par logiciel. En cas de quota atteint, le chat garde la question et indique l’heure de reprise si le fournisseur la communique. **Analyse locale** répond sans nouvel envoi. [Utiliser le menu et comprendre les erreurs](docs/chat.md#choisir-le-modèle-et-la-réflexion).
+
+![Le menu des modèles avec recherche, raccourcis et curseur de réflexion dans la démonstration](docs/modeles.png)
 
 Sillage mémorise le mode choisi. Si le logiciel sélectionné se déconnecte, le chat repasse en local et permet de vérifier la reconnexion. L’option **Autres modèles** donne accès à [Ollama](docs/chat.md#utiliser-ollama) sur demande. Les deux CLI sont facultatifs. Ils gardent la gestion de leurs identifiants. Le projet ne les redistribue pas. Les options utilisées ont été préparées pour Codex 0.179.0 et Claude Code 2.1.353. Le compte, la version du CLI et les politiques de l’organisation peuvent limiter leur utilisation.
 

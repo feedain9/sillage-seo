@@ -1,3 +1,4 @@
+import type { ProviderErrorKind } from '../src/provider-errors.ts'
 import type { Mode } from '../src/session.ts'
 import type { GoogleBridge } from '../src/google-types.ts'
 import type { ReportOptions } from '../src/report.ts'
@@ -8,6 +9,7 @@ import type { ChatReply } from '../src/comparison-chat.ts'
 import type { providers, Provider, modelCatalog } from '../src/providers.ts'
 import type { Check, Rule, Comparison } from '../src/contracts.ts'
 
+export type ChatFailure = { kind: ProviderErrorKind; message: string }
 export type ScanConfig = { javascript: boolean; sitemap?: string }
 export type { Mode } from '../src/session.ts'
 export type Snapshot = { id: number; data: Crawl }
@@ -32,7 +34,13 @@ export type Bridge = GoogleBridge & {
   stop(): Promise<void>
   providers(): ReturnType<typeof providers>
   modelCatalog(provider: Provider, refresh?: boolean): ReturnType<typeof modelCatalog>
-  ask(id: number, question: string, mode: Mode, model?: string, effort?: string): Promise<ChatReply>
+  ask(
+    id: number,
+    question: string,
+    mode: Mode,
+    model?: string,
+    effort?: string,
+  ): Promise<ChatReply | { failure: ChatFailure }>
   export(id: number): Promise<boolean>
   progress(cb: (total: number, url: string) => void): () => void
 }

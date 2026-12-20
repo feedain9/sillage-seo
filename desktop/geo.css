@@ -6,7 +6,7 @@
 .geoEvidence p,
 .geoEvidence li {
   line-height: 1.55;
-  color: #52666b;
+  color: var(--mute);
   font-size: 12.5px;
 }
 .geoPanel > p {
@@ -14,8 +14,8 @@
 }
 .geoPanel .geoMissing {
   padding: 9px 13px;
-  background: #fff2de;
-  color: #8f5711;
+  background: var(--tint-warning);
+  color: var(--warning);
   border-radius: 8px;
 }
 .geoStats,
@@ -40,13 +40,13 @@
   text-align: left;
   height: 100%;
   font-size: 12px;
-  color: #51636b;
+  color: var(--body);
 }
 .geoStats strong {
   font-size: 23px;
   font-weight: 630;
   letter-spacing: -0.7px;
-  color: var(--teal);
+  color: var(--ink);
 }
 .geoStats small {
   font-size: 12px;
@@ -61,12 +61,12 @@
 }
 .geoStats button[aria-pressed='true'],
 .geoList button[aria-pressed='true'] {
-  background: var(--pale);
-  color: var(--teal);
+  background: var(--selected);
+  color: var(--ink);
   font-weight: 570;
 }
 .geoStats button[aria-pressed='true'] {
-  border-color: #9fcfbe;
+  border-color: var(--edge);
 }
 .geoControls {
   grid-template-columns: 1fr 1fr minmax(160px, 1.3fr);
@@ -78,15 +78,15 @@
   gap: 8px;
   appearance: auto;
   padding: 0 10px;
-  border: 1px solid #d8e1e1;
+  border: 1px solid var(--edge);
   border-radius: 8px;
   height: 34px;
-  background: white;
+  background: var(--field);
   font-size: 12.5px;
   min-width: 0;
 }
 .geoControls label:focus-within {
-  border-color: var(--teal);
+  border-color: var(--focus);
 }
 .geoGrid {
   grid-template-columns: minmax(0, 1.2fr) minmax(320px, 1fr);
@@ -108,7 +108,7 @@
 }
 .geoLine button {
   padding: 5px;
-  color: var(--teal);
+  color: var(--ink);
   font-size: 12px;
   font-weight: 600;
   border-radius: 7px;
@@ -140,7 +140,7 @@
   background: var(--soft);
   font-size: 11.5px;
   font-weight: 550;
-  color: #55676e;
+  color: var(--body);
 }
 .geoCells span:first-child {
   white-space: nowrap;
@@ -160,10 +160,10 @@
   color: var(--mute);
 }
 .geoYes {
-  color: var(--teal);
+  color: var(--success);
 }
 .geoNo {
-  color: #98420a;
+  color: var(--warning);
 }
 .geoEvidence {
   border: 1px solid var(--line);
@@ -172,7 +172,7 @@
   overflow-wrap: anywhere;
 }
 .geoEvidence .geoAddress {
-  color: #223b3b;
+  color: var(--ink);
   font-weight: 550;
   margin-bottom: 3px;
 }

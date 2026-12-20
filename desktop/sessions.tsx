@@ -77,8 +77,8 @@ export function useSessions() {
 }
 
 type State = ReturnType<typeof useSessions>
-export function SessionMenu({ state, close }: { state: State; close: () => void }) {
-  const { choice, select, sessions, checking, refresh, refreshModels } = state
+export function SessionModes({ state, close }: { state: State; close: () => void }) {
+  const { choice, select, sessions, checking, refreshModels } = state
   const [more, setMore] = useState(choice === 'ollama')
   const option = (id: Preference, title: string, detail: string) => (
     <button
@@ -102,22 +102,7 @@ export function SessionMenu({ state, close }: { state: State; close: () => void 
   const preferred = resolveSession('auto', sessions)
   const order: Provider[] = preferred === 'claude' ? ['claude', 'codex'] : ['codex', 'claude']
   return (
-    <div className="options" aria-label="Mode de réponse">
-      <div className="chatHead">
-        <strong>Sessions sur ce Mac</strong>
-        <button
-          type="button"
-          title="Actualiser les connexions"
-          aria-label="Actualiser les connexions"
-          disabled={checking}
-          onClick={() => {
-            void refresh()
-            if (choice === 'ollama') void refreshModels()
-          }}
-        >
-          <RotateCw size={15} className={checking ? 'spin' : ''} />
-        </button>
-      </div>
+    <div className="sessionModes" aria-label="Modes disponibles">
       {option(
         'auto',
         'Automatique',

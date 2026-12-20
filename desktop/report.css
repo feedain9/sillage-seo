@@ -12,11 +12,11 @@
   margin-right: auto;
 }
 .reportBar button:first-of-type {
-  height: 36px;
-  border: 1px solid #d5dfdf;
-  border-radius: 9px;
+  height: 34px;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
   padding: 0 12px;
-  color: var(--teal);
+  color: var(--ink);
   font-weight: 550;
 }
 .reportBar button:first-of-type:hover {
@@ -26,7 +26,7 @@
 .reportPanel li {
   font-size: 12.5px;
   line-height: 1.55;
-  color: #52666b;
+  color: var(--mute);
 }
 .reportPanel > p {
   margin-top: 7px;
@@ -34,8 +34,8 @@
 .reportPanel > [role='status']:not(:empty) {
   margin-top: 13px;
   border-radius: 8px;
-  color: var(--teal);
-  background: var(--pale);
+  color: var(--ink);
+  background: var(--selected);
   padding: 10px 12px;
 }
 .reportGrid {
@@ -81,20 +81,20 @@
   width: 100%;
   padding: 0 10px;
   height: 34px;
-  background: white;
-  border: 1px solid #d7e1e2;
+  background: var(--field);
+  border: 1px solid var(--edge);
   border-radius: 8px;
   font-weight: 420;
 }
 .reportForm input:focus-visible {
-  outline: 2px solid #36a895;
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 .reportForm input[type='checkbox'] {
   width: 15px;
   height: 15px;
   flex-shrink: 0;
-  accent-color: var(--teal);
+  accent-color: var(--accent);
   cursor: pointer;
   margin: 0;
 }
@@ -112,12 +112,12 @@
 }
 .reportForm button {
   font-weight: 550;
-  color: var(--teal);
+  color: var(--ink);
   justify-self: start;
   padding: 4px 0;
 }
 .reportScreen {
-  background: var(--soft);
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 13px;
   padding: 14px 18px 18px;
@@ -133,16 +133,14 @@
 }
 .reportPaper {
   border: 1px solid var(--line);
-  border-top: 4px solid var(--teal);
-  background: white;
-  box-shadow: 0 4px 10px #17372e08;
+  background: var(--field);
   padding: 22px 24px;
   overflow-wrap: anywhere;
 }
 .reportPaper > strong,
 .reportRecord button,
 .reportNumbers b {
-  color: var(--teal);
+  color: var(--ink);
 }
 .reportPaper h2 {
   margin: 7px 0;
@@ -161,7 +159,7 @@
 }
 .reportNumbers div {
   font-size: 11.5px;
-  color: #52666b;
+  color: var(--mute);
   background: var(--soft);
   padding: 8px;
   border-radius: 6px;

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { askAgent, providers, type Provider } from '../src/providers.ts'
+import { ProviderError, type ProviderErrorKind } from '../src/provider-errors.ts'
 
 // PATH isolé. Aucun compte réel, réseau ou CLI installé n'est utilisé par la suite.
 async function fixture(t: TestContext, binaries: Provider[] = ['codex', 'claude']) {
@@ -58,7 +59,9 @@ if (args[0] === '--version') {
     }
     assert.equal(args[args.indexOf('--tools') + 1], '')
     assert.equal(args[args.indexOf('--disallowedTools') + 1], 'mcp__*')
-    assert.equal(args[args.indexOf('--output-format') + 1], 'json')
+    assert.equal(args[args.indexOf('--output-format') + 1], 'stream-json')
+    assert.ok(args.includes('--verbose'))
+    assert.ok(!args.includes('--input-format'))
   } else {
     for (const flag of ['exec', '--ephemeral', '--ignore-user-config', '--skip-git-repo-check',
       '--no-subagents', '--json', 'web_search="disabled"', 'approval_policy="never"']) {
@@ -80,7 +83,39 @@ if (args[0] === '--version') {
   assert.deepEqual(args.slice(end-selection.length,end),selection)
   const base=args.slice(0,end-selection.length)
   assert(!base.some(v=>v==='--model'||v==='--effort'||v.startsWith('model_reasoning_effort=')))
-  if (stdin === 'grand') console.log('x'.repeat(300000))
+  if(stdin==='limite') {
+    if (cli==='claude') {
+      send({type:'rate_limit_event',rate_limit_info:{status:'rejected',resetsAt:Math.round(Date.now()/1000)+3600}})
+      send({type:'result',subtype:'success',is_error:true,api_error_status:429,result:'Rate limited · privé'})
+    } else {
+      send({type:'item.completed',item:{type:'agent_message',text:'brouillon privé'}})
+      send({type:'turn.failed',error:{message:"You've hit your usage limit. Try again in 4 minutes. privé"}})
+    }
+    process.exitCode = 1
+  } else if (stdin==='warning') {
+    console.error('HTTP 429 warning privé')
+    if (cli==='claude') {
+      send({type:'rate_limit_event',rate_limit_info:{status:'allowed_warning',resetsAt:Math.round(Date.now()/1000)+3600}})
+      send({type:'assistant',message:{content:[{type:'thinking',thinking:'privé'}]}})
+      send({type:'result',subtype:'success',is_error:false,result:'réponse complète'})
+    } else {
+      send({type:'error',message:'retrying...'})
+      send({type:'item.completed',item:{type:'agent_message',text:'réponse complète'}})
+      send({type:'turn.completed'})
+    }
+  } else if (stdin==='stderr') {
+    console.error('quota exceeded privé'+'x'.repeat(100000))
+    console.error('Network error ECONNRESET privé')
+    process.exitCode = 1
+  } else if (stdin==='code') {
+    send({type:'result',subtype:'success',is_error:true,api_error_status:401,result:'privé'})
+  } else if (stdin==='faux succès') {
+    send({type:'result',subtype:'success',is_error:false,result:'informations privées HTTP 429'})
+    process.exitCode=1
+  } else if (stdin==='erreurs') {
+    send({type:'result',subtype:'error_during_execution',is_error:true,errors:['Credit balance is too low privé']})
+    process.exitCode = 1
+  } else if (stdin === 'grand') console.log('x'.repeat(300000))
   else if (stdin === 'attente') setTimeout(() => {}, 8000)
   else if (stdin === 'invalide') console.log('bruit confidentiel')
   else if (stdin === 'échec') {
@@ -116,7 +151,7 @@ test('renvoie des états sans données de compte et distingue absence et déconn
     { id: 'claude', installed: true, connected: false, version: '1.2.3' },
   ])
   await assert.rejects(askAgent('claude', 'test'), /claude auth login/)
-  await assert.rejects(askAgent('codex', 'test'), /codex login/)
+  await assert.rejects(askAgent('codex', 'test'), issue('configuration'))
 })
 
 test('transmet le texte par stdin et ne renvoie que le résultat final', async (t) => {
@@ -126,30 +161,51 @@ test('transmet le texte par stdin et ne renvoie que le résultat final', async (
   assert.equal(await askAgent('claude', prompt), prompt)
 })
 
-test('rejette les échecs, le JSON invalide et les sorties partielles sans fuite des journaux', async (t) => {
+function issue(kind: ProviderErrorKind, detail?: RegExp) {
+  return (error: unknown) => {
+    assert.ok(error instanceof ProviderError)
+    assert.equal(error.kind, kind)
+    assert.doesNotMatch(error.message + JSON.stringify(error), /privé|confidentiel|brouillon|@/)
+    assert.equal(error.cause, undefined)
+    if (detail) assert.match(error.message, detail)
+    return true
+  }
+}
+
+test('rejette les échecs, le JSON invalide et les sorties partielles sans inventer un quota', async (t) => {
   await fixture(t)
   for (const id of ['codex', 'claude'] as const) {
     for (const input of ['invalide', 'échec', 'erreur']) {
-      await assert.rejects(
-        askAgent(id, input),
-        /^Error: Échec de (Claude Code|Codex)\. Vérifiez la version du CLI, la connexion et le quota\.$/,
-      )
+      await assert.rejects(askAgent(id, input), issue('unknown'))
     }
   }
-  await assert.rejects(askAgent('codex', 'coupure'), /Échec/)
+  await assert.rejects(askAgent('codex', 'coupure'), issue('unknown'))
+  await assert.rejects(askAgent('claude', 'faux succès'), issue('unknown'))
+})
+
+test('interprète les diagnostics sur les sorties en échec, y compris les codes non nuls', async (t) => {
+  await fixture(t)
+  await assert.rejects(askAgent('codex', 'limite'), issue('quota', /4 min/))
+  await assert.rejects(askAgent('claude', 'limite'), issue('quota', /heure locale/))
+  await assert.rejects(askAgent('claude', 'code'), issue('auth', /claude auth login/))
+  await assert.rejects(askAgent('claude', 'erreurs'), issue('billing'))
+  for (const id of ['codex', 'claude'] as const) {
+    await assert.rejects(askAgent(id, 'stderr'), issue('network'))
+    assert.equal(await askAgent(id, 'warning'), 'réponse complète')
+  }
 })
 
 test('refuse les entrées non valides et limite les sorties', async (t) => {
   await fixture(t)
   await assert.rejects(askAgent('/autre' as Provider, 'test'), /inconnu/)
   await assert.rejects(askAgent('codex', 'é'.repeat(33000)), /64 Kio/)
-  await assert.rejects(askAgent('claude', 'grand'), /volumineuse/)
+  await assert.rejects(askAgent('claude', 'grand'), issue('too_large'))
 })
 
 test('annule une demande avant et pendant son exécution', { timeout: 5000 }, async (t) => {
   await fixture(t)
-  await assert.rejects(askAgent('codex', 'test', AbortSignal.abort()), /annulée/)
-  await assert.rejects(askAgent('claude', 'attente', AbortSignal.timeout(350)), /annulée/)
+  await assert.rejects(askAgent('codex', 'test', AbortSignal.abort()), issue('cancelled'))
+  await assert.rejects(askAgent('claude', 'attente', AbortSignal.timeout(350)), issue('cancelled'))
 })
 
 test('Claude retrouve le compte du Mac sans exposer son nom au chat ou à Codex', async (t) => {
