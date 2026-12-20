@@ -1,6 +1,6 @@
 {
   "name": "sillage-seo",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "private": true,
   "description": "Exploration SEO locale et réponses vérifiables à partir des URL du crawl",
   "type": "module",
@@ -26,6 +26,8 @@
     "parse5": "^8.1.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1",
     "robots-parser": "^3.1.2",
     "saxes": "^6.0.0",
     "zod": "^4.6.7"

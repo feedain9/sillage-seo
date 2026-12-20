@@ -135,7 +135,7 @@ export function promptFor(crawl: Crawl, question: string) {
   const { groups } = audit(crawl)
   const stats = Object.fromEntries(keys.map((key) => [labels[key], groups[key].length]))
   return [
-    'Tu aides un spécialiste SEO. Réponds en français, en texte simple, en 120 mots maximum.',
+    'Tu aides un spécialiste SEO. Réponds en français en 120 mots maximum. Utilise Markdown quand il facilite la lecture.',
     'Analyse les compteurs uniquement. Aucun outil, aucun fichier, aucune recherche.',
     'Ne donne aucun chiffre absent, ne crée aucune URL. Si un détail manque, signale-le.',
     (crawl.javascript ? 'Rendu JavaScript demandé. ' : 'HTML initial. ') +

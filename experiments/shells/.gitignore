@@ -1,0 +1,6 @@
+/target/
+/web/
+/icons/
+/gen/
+*.log
+/results.json

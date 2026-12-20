@@ -5,7 +5,7 @@
 Cloner le [dépôt public](https://github.com/feedain9/sillage-seo) avec `git clone https://github.com/feedain9/sillage-seo.git`. Le ZIP contient les sources et les fichiers de collaboration sous `.github`. Le bundle conserve l’historique Git et permet une copie hors ligne.
 
 ```sh
-git clone Sillage-0.4.5.bundle Sillage
+git clone Sillage-0.4.6.bundle Sillage
 cd Sillage
 git fsck --full
 git status

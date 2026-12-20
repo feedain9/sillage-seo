@@ -1,6 +1,6 @@
 # Sillage
 
-**Sillage 0.4.5 est un crawler SEO open source pour Mac Apple Silicon.** Explorez un site public, interrogez les données en français et retrouvez les pages qui justifient chaque diagnostic. Programmez une nouvelle visite pour vérifier les corrections. Sillage peut utiliser la session de Codex ou de Claude Code déjà ouverte sur le Mac. Le moteur, les rapports et la démonstration fonctionnent sans compte.
+**Sillage 0.4.6 est un crawler SEO open source pour Mac Apple Silicon.** Explorez un site public, interrogez les données en français et retrouvez les pages qui justifient chaque diagnostic. Programmez une nouvelle visite pour vérifier les corrections. Sillage peut utiliser la session de Codex ou de Claude Code déjà ouverte sur le Mac. Le moteur, les rapports et la démonstration fonctionnent sans compte.
 
 [**Télécharger la version Mac et les sources**](https://github.com/feedain9/sillage-seo/releases/latest) · [Vérifications GitHub Actions](https://github.com/feedain9/sillage-seo/actions/workflows/ci.yml)
 
@@ -69,6 +69,8 @@ Un dépassement prouvé déclenche une régression même si une partie du site r
 ![Le chat ouvre le filtre des pages sources et la fiche affiche la destination en erreur](docs/demonstration.png)
 
 ## Choisir le mode de réponse
+
+Les assistants peuvent répondre en Markdown. Le chat affiche les listes, tableaux et extraits de code dans les deux thèmes. Utiliser le bouton de copie pour conserver le formatage de la réponse ou récupérer un bloc de code. [Voir un exemple sur la démonstration](docs/chat.md#lire-et-copier-les-réponses).
 
 Le bouton en bas à gauche du champ de question affiche le modèle actif ou **Analyse locale**. Cliquer dessus puis sur **Mode de réponse** pour accéder aux sessions. Au premier lancement, **Automatique** demande aux deux logiciels installés leur état de connexion. Il choisit Codex si sa session est active, puis Claude Code si seul celui-ci est connecté. Sans session, le chat utilise **Analyse locale**. Le [guide de connexion](docs/chat.md#utiliser-sa-session-sur-le-mac) détaille les profils et le dépannage.
 

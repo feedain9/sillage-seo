@@ -25,7 +25,7 @@ export function insightAnswer(data: Crawl, question: string): (Reply & { map: Ma
           : undefined
   if (!map) return
   const report = insights(data)
-  const n = (v: number, word: string) => v + ' ' + word + (v === 1 ? '' : 's')
+  const n = (v: number, word: string) => v + ' ' + word + (v > 1 ? 's' : '')
   const s = report.sitemap
   const answers: Record<MapTab, [number, string]> = {
     graph: [
@@ -54,7 +54,8 @@ export function insightAnswer(data: Crawl, question: string): (Reply & { map: Ma
 }
 export function insightPrompt(text: string, question: string) {
   return [
-    'Explique en français ce diagnostic SEO en 120 mots maximum. Aucun outil, aucun fichier, aucune recherche.',
+    'Explique en français ce diagnostic SEO en 120 mots maximum. Utilise Markdown quand il facilite la lecture.',
+    'Aucun outil, aucun fichier, aucune recherche.',
     'N’invente ni URL ni chiffre. Une page sans lien entrant observé reste à vérifier.',
     text,
     'Question de l’utilisateur',

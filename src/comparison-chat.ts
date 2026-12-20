@@ -68,7 +68,8 @@ export function comparisonPrompt(diff: Comparison, question: string) {
     return { groupe: name, observations: rows.length, cibles: new Set(rows.map((r) => r.target)).size }
   })
   return [
-    'Réponds en français sur ces deux audits SEO en 120 mots maximum. Aucun outil, aucun fichier, aucune recherche.',
+    'Réponds en français sur ces deux audits SEO en 120 mots maximum. Utilise Markdown quand il facilite la lecture.',
+    'Aucun outil, aucun fichier, aucune recherche.',
     'Ne donne aucun chiffre absent, ne crée aucune URL. Une observation non vérifiée ne prouve pas une correction.',
     'Pour les liens, chaque observation est un couple source-cible. Les autres contrôles comptent par page.',
     JSON.stringify({ contrôle: checks[diff.check], partiel: diff.partial, counts }),

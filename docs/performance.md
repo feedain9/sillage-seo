@@ -44,6 +44,24 @@ Le total inclut les ouvertures et fermetures de bases et certains contrôles int
 
 Ce test n’inclut ni réseau, ni temporisation de politesse, ni rendu JavaScript, ni sitemap, ni affichage Electron. Les réponses synthétiques sont toutes en 200 et le graphe est peu dense. De grands documents, des menus contenant des centaines de liens et des URL longues augmentent fortement les coûts. Le temps local de 1,129 s ne prédit pas la durée d’un audit sur Internet.
 
+## Tauri et Rust sur Mac
+
+Le [banc d’essai](../experiments/shells/README.md) compile la même interface React pour deux fenêtres minimales. Elles ouvrent la démonstration de 24 URL avec des données en mémoire. Le test démarre un processus, attend le tableau et deux cycles d’affichage, puis ferme la fenêtre. Chaque moteur bénéficie d’un lancement de préchauffage avant les cinq mesures alternées.
+
+Tauri utilise [WKWebView fourni par macOS](https://v2.tauri.app/reference/webview-versions/). Electron livre sa copie de Chromium. Ce choix explique une grande partie de la différence de taille. Le test exclut l’installateur, le moteur de crawl, les connecteurs et l’impression. Il ne permet de déduire ni l’empreinte mémoire d’une version complète, ni le temps gagné sur un crawl.
+
+Sur le Mac M4 de 24 Gio sous macOS 27.3, les prototypes avec l’interface Markdown occupent environ **14,1 Mo pour Tauri 2.11.5 et 265,7 Mo pour Electron 45.8.2**, en taille logique hors liens symboliques. Ce sont les tailles des deux prototypes seuls. Le DMG compressé de Sillage contient d’autres composants.
+
+Pour donner un point de comparaison avec l’application complète, sur ce même Mac, cinq lancements de Sillage 0.4.5 sous Playwright avec des profils vierges et des assistants simulés ont donné une médiane de 564 ms entre le lancement et l’apparition des 24 lignes et des commandes actives. Deux secondes plus tard, la somme des empreintes physiques des quatre processus déclarés par Electron atteignait 202 Mio en médiane selon l’outil macOS `footprint`. Ce protocole est distinct de celui des fenêtres minimales. Mesurer aussi les processus WebKit serait nécessaire pour comparer la mémoire.
+
+### Avant de migrer
+
+1. **Mesurer sur un audit de 10 000 URL.** Comparer le délai d’ouverture, le coût de transfert d’une capture entière vers l’interface et la mémoire de tous les processus, y compris les processus de rendu. Essayer de retourner uniquement les lignes visibles et les compteurs. Mesurer aussi la relecture du même audit pour plusieurs questions.
+2. **Conserver le contrat de l’interface.** Implémenter d’abord la consultation de l’historique et d’un audit derrière [les mêmes fonctions](../desktop/bridge.ts) avec des [commandes Rust](https://v2.tauri.app/develop/calling-rust/). Vérifier que les résultats correspondent au moteur actuel sur une copie de la base. Pour les autres fonctions, évaluer la taille et la mémoire d’un [processus Node séparé](https://v2.tauri.app/develop/sidecar/).
+3. **Vérifier la parité avant de changer de moteur.** Les [pages JavaScript](../desktop/render.ts) et l’[export PDF](../desktop/print.ts) utilisent Chromium. Tester le filtrage des requêtes, les redirections, les délais, la mise en page et les documents volumineux. Vérifier également la reprise, les tâches programmées, le stockage des autorisations Google et les sessions des assistants.
+
+Sillage 0.4.6 conserve Electron. La cadence minimale de 500 ms entre deux départs de requête reste la même dans les deux architectures.
+
 ## Plafonds et couverture partielle
 
 | Ressource | Comportement en 0.4 |

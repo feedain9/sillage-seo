@@ -1,0 +1,154 @@
+.chatMarkdown {
+  white-space: normal;
+  line-height: 1.55;
+}
+.chatMarkdown :where(p, ol, ul, blockquote, pre) {
+  margin: 0;
+}
+.chatMarkdown > * + *,
+.chatMarkdown blockquote > * + * {
+  margin-top: 10px;
+}
+.chatMarkdown p {
+  white-space: pre-line;
+}
+.chatMarkdown .mdPlain {
+  white-space: pre-wrap;
+}
+.chatMarkdown :is(h1, h2, h3, h4, h5, h6) {
+  display: block;
+  white-space: normal;
+  text-transform: none;
+  letter-spacing: -0.01em;
+  font-size: 1.05em;
+  line-height: 1.35;
+  font-weight: 620;
+  color: var(--ink);
+  margin: 15px 0 6px;
+}
+.chatMarkdown :is(h1, h2) {
+  font-size: 1.17em;
+}
+.chatMarkdown :is(h1, h2, h3, h4, h5, h6):first-child {
+  margin-top: 0;
+}
+.chatMarkdown :is(h1, h2, h3, h4, h5, h6) + * {
+  margin-top: 0;
+}
+.chatMarkdown strong {
+  font-weight: 660;
+}
+.chatMarkdown :is(ul, ol) {
+  padding-left: 1.45em;
+}
+.chatMarkdown li + li,
+.chatMarkdown li :is(p + p, ol, ul) {
+  margin-top: 4px;
+}
+.chatMarkdown li::marker {
+  color: var(--mute);
+}
+.chatMarkdown .task-list-item {
+  list-style: none;
+  margin-left: -1.45em;
+}
+.chatMarkdown input[type='checkbox'] {
+  width: auto;
+  margin: 0 4px 0 0;
+  vertical-align: middle;
+}
+.chatMarkdown blockquote {
+  color: var(--body);
+  padding-left: 12px;
+  border-left: 1px solid var(--edge);
+}
+.chatMarkdown hr {
+  border: 0;
+  height: 1px;
+  background: var(--line);
+}
+.chatMarkdown code {
+  font-size: 0.9em;
+}
+.chatMarkdown :not(pre) > code {
+  padding: 1px 4px;
+  background: var(--hover);
+  border-radius: 4px;
+}
+.mdBlock,
+.mdTable {
+  max-width: 100%;
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid var(--edge);
+}
+.mdBlock pre {
+  white-space: pre;
+  overflow: auto;
+  padding: 10px;
+  background: var(--bg);
+}
+.mdTools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px 3px 10px;
+  font-size: 11.5px;
+  color: var(--body);
+  background: var(--raised);
+}
+.mdTable table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  text-align: left;
+}
+.mdTable :is(th, td) {
+  min-width: 5em;
+  padding: 6px 9px;
+  vertical-align: top;
+}
+.mdTable th {
+  background: var(--raised);
+  font-weight: 560;
+}
+.mdTable td {
+  border-top: 1px solid var(--line);
+}
+.mdTable [data-align='right'] {
+  text-align: right;
+}
+.mdTable [data-align='center'] {
+  text-align: center;
+}
+.mdCopy {
+  margin-left: auto;
+  flex: none;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  color: var(--mute);
+  border-radius: 5px;
+}
+.mdCopy:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.by .mdCopy svg {
+  color: inherit;
+}
+.mdLink {
+  display: inline;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-align: inherit;
+  overflow-wrap: anywhere;
+}
+.mdLink svg {
+  margin-left: 3px;
+  vertical-align: middle;
+}
+.mdLink:hover {
+  color: var(--ink);
+}

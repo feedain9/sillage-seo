@@ -15,6 +15,16 @@ Pour essayer la démonstration sans appel à un modèle, choisir **Mode de répo
 
 Chaque réponse conserve son propre bouton de résultats. L’utiliser pour retrouver les lignes après une autre question. La recherche réduit ces lignes, la croix retire la sélection et un clic sur une ligne ouvre les détails. Les règles reconnaissent des constructions françaises et des critères précis. Chaque question est analysée séparément. Vérifier les filtres interprétés, surtout avec une formulation ambiguë ou des données partielles.
 
+## Lire et copier les réponses
+
+Sous **Interprétation IA**, le chat affiche le Markdown de la réponse. Les titres, listes, cases à cocher, citations, tableaux et extraits de code restent lisibles dans le volet latéral. Faire défiler un tableau large ou une longue ligne de code horizontalement dans son cadre.
+
+Le bouton de copie à droite du nom de l’assistant conserve le Markdown d’origine. Celui d’un bloc de code copie uniquement le code. Survoler un lien HTTP ou HTTPS pour vérifier sa destination, puis cliquer pour copier son adresse. Les images distantes ne sont pas téléchargées et le HTML reste du texte.
+
+Les questions, les données du crawl et les réponses de l’**Analyse locale** conservent leurs caractères d’origine. Si le formatage échoue ou si une réponse dépasse 32 768 caractères UTF-16, le chat affiche le texte intégral sans mise en forme.
+
+![Réponse simulée sur les redirections de la démo, avec texte en gras, tableau et liste numérotée](markdown.png)
+
 ## Utiliser sa session sur le Mac
 
 Au premier démarrage, le chat interroge les logiciels installés sur le Mac. Cette vérification ne demande aucune génération. L’application n’a pas de formulaire de clé ou de mot de passe. Elle lance le programme officiel qui gère sa propre connexion. Chaque envoi à un fournisseur peut consommer du quota sur le compte utilisé.

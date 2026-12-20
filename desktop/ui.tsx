@@ -1,5 +1,6 @@
 import { ModelMenu, ModelTrigger, useModelPicker } from './model-picker.tsx'
 import { SessionHelp, useSessions } from './sessions.tsx'
+import { ChatMarkdown, CopyText } from './markdown.tsx'
 import { extendedEffort } from '../src/model-options.ts'
 import { agentNames as agents } from '../src/session.ts'
 import { Workspace } from './workspace.tsx'
@@ -61,6 +62,7 @@ import type { Page } from '../src/types.ts'
 import type { Mode, Snapshot, ScanConfig, ChatFailure } from './bridge.ts'
 import './ui.css'
 import './chat-menu.css'
+import './markdown.css'
 
 const api = window.sillage
 function initialTheme() {
@@ -272,7 +274,15 @@ function App() {
     }
   }, [])
   useEffect(() => {
-    if (chat.current) chat.current.scrollTop = chat.current.scrollHeight
+    const pane = chat.current
+    if (!pane) return
+    pane.scrollTop = pane.scrollHeight
+    // Keep the beginning of a long answer in view, even on a short screen.
+    const answer = pane.querySelector('.turn:last-child .aiHeading')
+    if (answer) {
+      const offset = answer.getBoundingClientRect().top - pane.getBoundingClientRect().top
+      if (offset < 12) pane.scrollTop += offset - 12
+    }
   }, [messages, busy, panel])
   async function start(resume = false) {
     if (busy) return
@@ -974,12 +984,13 @@ function App() {
                 )}
                 {m.explanation && (
                   <>
-                    <p className="by">
+                    <p className="by aiHeading">
                       <Bot size={15} />
                       {agents[m.mode]} · Interprétation IA
+                      <CopyText value={m.explanation} label="Copier la réponse en Markdown" />
                     </p>
                     {m.generation && <p className="responseModel">{m.generation}</p>}
-                    <p>{m.explanation}</p>
+                    <ChatMarkdown text={m.explanation} />
                   </>
                 )}
               </div>

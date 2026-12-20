@@ -61,6 +61,40 @@ const claudeCatalog = {
 }
 const question = 'Montre les 301'
 const expectedPrompt = promptFor(await demo(), question) + '\n' + JSON.stringify({ resultats: 2 })
+const bold = {
+  claude: '2 redirections permanentes',
+  codex: 'Aucun contenu dupliqué à l’identique n’a été détecté',
+}
+const answers = {
+  claude: [
+    'Le crawl a relevé **' + bold.claude + '**.',
+    '',
+    '| Statut HTTP | URL |',
+    '| --- | ---: |',
+    '| `301` | 2 |',
+    '| Autres statuts | 22 |',
+    '',
+    '1. Vérifie la destination de chaque lien.',
+    '2. Remplace les liens internes par leur cible finale.',
+  ],
+  codex: [
+    '**' + bold.codex + '** parmi les 99 pages comparées.',
+    '',
+    '### Vérification',
+    '',
+    '> Le crawl est partiel.',
+    '',
+    '- [ ] [Contrôler la canonique](https://example.test/guide)',
+    '',
+    '```html',
+    '<link rel="canonical" href="https://example.test/' + 'a'.repeat(180) + '">',
+    '```',
+    '',
+    '![pixel](https://example.test/pixel) [ouvrir](javascript:alert%281%29)',
+    '',
+    '<script>alert(1)</script><img src="https://example.test/track" onerror="alert(1)">',
+  ],
+}
 const errors = []
 let app
 delete process.env.ELECTRON_RUN_AS_NODE
@@ -69,6 +103,15 @@ async function installFixtures() {
   await mkdir(bin, { recursive: true })
   await writeFile(log, '')
   for (const [id, version] of Object.entries(versions)) {
+    const text = [...answers[id], '', '*Résultat fictif · ' + labels[id] + '*'].join('\n')
+    const events =
+      id === 'claude'
+        ? [{ type: 'result', subtype: 'success', is_error: false, result: text }]
+        : [
+            { type: 'item.completed', item: { type: 'agent_message', text } },
+            { type: 'turn.completed' },
+          ]
+    await writeFile(join(profile, id + '.jsonl'), events.map((e) => JSON.stringify(e) + '\n').join(''))
     await writeFile(
       join(bin, id),
       `#!/bin/sh
@@ -118,12 +161,7 @@ if test -f "$HOME/refused"; then
   fi
   exit 1
 fi
-if [ '${id}' = claude ]; then
-  echo '{"type":"result","subtype":"success","is_error":false,"result":"Résultat fictif claude"}'
-else
-  echo '{"type":"item.completed","item":{"type":"agent_message","text":"Résultat fictif codex"}}'
-  echo '{"type":"turn.completed"}'
-fi
+/bin/cat "$HOME/${id}.jsonl"
 `,
       { mode: 0o700 },
     )
@@ -288,6 +326,52 @@ async function submit(win, id, click = false) {
   }
   return next
 }
+
+async function checkMarkdown(turn, id) {
+  const reply = turn.locator('.chatMarkdown')
+  await reply.getByText('Résultat fictif · ' + labels[id], { exact: true }).waitFor()
+  assert.equal(await reply.locator('strong').innerText(), bold[id])
+  assert.ok(!(await reply.innerText()).includes('**'))
+  if (id === 'claude') {
+    assert.equal(await reply.locator('ol > li').count(), 2)
+    assert.equal(await reply.locator('table tbody tr').count(), 2)
+    assert.equal(await reply.locator('td code').innerText(), '301')
+  } else {
+    assert.equal(await reply.locator('h3').innerText(), 'Vérification')
+    assert.equal(await reply.locator('blockquote').innerText(), 'Le crawl est partiel.')
+    assert.equal(await reply.locator('input[type=checkbox]:disabled').count(), 1)
+    assert.match(await reply.locator('pre code').innerText(), /^<link rel="canonical"/)
+    assert.equal(
+      await reply.locator('img, script, link, [onerror], [href^="javascript:" i]').count(),
+      0,
+    )
+    // Keep the user's clipboard intact, even when testing the installed app.
+    await turn.page().evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (value) => {
+            window.copied = value
+          },
+        },
+      })
+    })
+    const copy = async (name) => {
+      await turn.getByRole('button', { name, exact: true }).click()
+      return turn.page().evaluate(() => window.copied)
+    }
+    assert.equal(
+      await copy('Copier le lien vers https://example.test/guide'),
+      'https://example.test/guide',
+    )
+    assert.equal(await copy('Copier le code'), await reply.locator('pre code').textContent())
+    assert.ok((await copy('Copier la réponse en Markdown')).startsWith('**' + bold[id] + '**'))
+  }
+  for (const box of [reply, turn.page().locator('.chat')]) {
+    assert.ok(await box.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'Chat trop large')
+  }
+}
+
 async function ask(win, id, custom = false) {
   const before = await readFile(log, 'utf8')
   // Pour chaque fournisseur, le bouton envoie le modèle choisi et Entrée teste les réglages par défaut.
@@ -295,7 +379,7 @@ async function ask(win, id, custom = false) {
   await win.locator('.turn').nth(next).locator('.evidence').waitFor()
   if (id) {
     const turn = win.locator('.turn').nth(next)
-    await turn.getByText('Résultat fictif ' + id, { exact: true }).waitFor()
+    await checkMarkdown(turn, id)
     const caption = await turn.locator('.responseModel').innerText()
     if (custom) {
       const selectedModel = id === 'claude' ? 'Sonnet 5.5' : 'GPT Test'
@@ -357,6 +441,15 @@ try {
   assert.equal(await win.locator('.turn').count(), 0)
   assert.equal(await readFile(log, 'utf8'), '')
   await ask(win, 'claude', true)
+  if (process.env.SILLAGE_SHOTS) {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 860))
+    await win.screenshot({
+      animations: 'disabled',
+      scale: 'css',
+      path: join(process.env.SILLAGE_SHOTS, 'markdown.png'),
+    })
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1080, 680))
+  }
   await refusal(win, 'claude')
 
   await openModes(win)
@@ -493,7 +586,7 @@ try {
   await noDialog()
   assert.deepEqual(errors, [])
   console.log(
-    'OK · menu, recherche, favoris, raccourcis, réflexion, quota, limite temporaire, brouillon, envoi direct sans dialogue, mode local et reconnexion',
+    'OK · Markdown, menu, recherche, favoris, raccourcis, réflexion, quota, limite temporaire, brouillon, envoi direct sans dialogue, mode local et reconnexion',
   )
 } finally {
   await app?.close()

@@ -1,0 +1,13 @@
+{
+  "productName": "Sillage Shell Bench",
+  "version": "0.1.0",
+  "identifier": "org.sillage.shellbench",
+  "build": { "frontendDist": "./web" },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'"
+    }
+  },
+  "bundle": { "active": false }
+}
