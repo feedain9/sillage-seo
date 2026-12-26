@@ -89,11 +89,13 @@ function register() {
       limit > 10000 ||
       typeof config?.javascript !== 'boolean' ||
       (config.sitemap !== undefined &&
-        (typeof config.sitemap !== 'string' || config.sitemap.length > 4096))
+        (typeof config.sitemap !== 'string' || config.sitemap.length > 4096)) ||
+      (config.resources !== undefined && typeof config.resources !== 'boolean')
     )
       throw new Error('Paramètres invalides.')
+    const { javascript, sitemap, resources } = config
     return runScan(
-      { seed, limit, javascript: config.javascript, sitemap: config.sitemap, checkpoint, historyPath },
+      { seed, limit, javascript, sitemap, resources, checkpoint, historyPath },
       signal,
       (total, url) => win?.webContents.send('progress', total, url),
     )

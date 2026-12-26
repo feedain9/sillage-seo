@@ -248,7 +248,7 @@ fn validate(data: &Value) -> Result<(&str, &[Value])> {
         if !internal(&page["url"])
             || !seen.insert(address)
             || !matches!(page["depth"].as_u64(), Some(0..=9999))
-            || !(status.is_null() || matches!(status.as_u64(), Some(100..=599)))
+            || !(status.is_null() || matches!(status.as_u64(), Some(100..=999)))
             || !page["noindex"].is_boolean()
             || !["title", "description", "error", "contentType"]
                 .iter()
@@ -261,9 +261,11 @@ fn validate(data: &Value) -> Result<(&str, &[Value])> {
             || !page["h1"]
                 .as_array()
                 .is_some_and(|a| a.len() <= 50 && a.iter().all(Value::is_string))
-            || !page["links"]
-                .as_array()
-                .is_some_and(|a| a.len() <= 1000 && a.iter().all(internal))
+            || !page["links"].as_array().is_some_and(|a| {
+                a.len() <= 1000
+                    && a.iter().all(internal)
+                    && crate::html::technical::valid(page, a.len())
+            })
             || page.get("linksTruncated").is_some_and(|v| !v.is_boolean())
             || page.get("wordCount").is_some_and(|v| !v.is_u64())
             || page
@@ -511,6 +513,77 @@ mod tests {
         redirect["status"] = json!(301);
         redirect["links"] = json!([]);
         json!({"seed": SEED, "truncated": true, "pages": [page,redirect]})
+    }
+
+    #[test]
+    fn optional_technical_fields_are_validated_on_import() {
+        let mut data = sample();
+        assert!(validate(&data).is_ok());
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/technical.json")).unwrap();
+        data["pages"][0]["technical"] = fixture["expected"].clone();
+        assert!(validate(&data).is_ok());
+        for (field, invalid) in [
+            ("emptyAlt", json!(5)),
+            ("missingDimensions", json!(-1)),
+            ("lang", json!("<html>")),
+            ("ogTitle", json!(1)),
+            (
+                "hreflang",
+                json!([{"url":"https://demo:pass@exemple.test/", "lang":"fr"}]),
+            ),
+            ("hreflang", json!([{"url":SEED, "lang":"fr_FR"}])),
+            (
+                "hreflang",
+                json!(vec![json!({"url": SEED, "lang":"fr"}); 33]),
+            ),
+        ] {
+            let mut changed = data.clone();
+            changed["pages"][0]["technical"][field] = invalid;
+            assert!(validate(&changed).is_err());
+        }
+        let http = json!({"bytes": 2, "gzip": false, "charset": true, "nofollow": false,
+            "hsts": true, "csp": false, "nosniff": true, "frame": false});
+        let site = json!({"robots": 404, "invalid": 0, "sitemaps": 0});
+        let changed = |key: &str, value: Value| {
+            let mut data = data.clone();
+            data["pages"][0][key] = value;
+            validate(&data).is_ok()
+        };
+        let with = |base: &Value, key: &str, value: Value| {
+            let mut copy = base.clone();
+            copy[key] = value;
+            copy
+        };
+        let nofollow = |positions| with(&fixture["expected"], "nofollowLinks", positions);
+        for (key, value) in [
+            ("http", http.clone()),
+            ("http", with(&http, "ms", json!(12))),
+            ("similarity", json!("")),
+            ("similarity", json!("0123456789abcdef")),
+            ("searchBlocked", json!(["Bingbot", "Googlebot"])),
+            ("site", site.clone()),
+            ("technical", nofollow(json!([0, 1]))),
+        ] {
+            assert!(changed(key, value.clone()), "{key} {value}");
+        }
+        for (key, value) in [
+            ("http", with(&http, "bytes", json!(2_097_153))),
+            ("http", with(&http, "gzip", json!("oui"))),
+            ("http", with(&http, "ms", json!(-1))),
+            ("similarity", json!("xyz")),
+            ("similarity", json!("0123456789ABCDEF")),
+            ("searchBlocked", json!(["Autre"])),
+            ("searchBlocked", json!(["Bingbot", "Bingbot"])),
+            ("searchBlocked", json!("Googlebot")),
+            ("site", json!({"robots": 200, "invalid": 0})),
+            ("site", with(&site, "robots", json!(99))),
+            ("technical", nofollow(json!([1, 0]))),
+            ("technical", nofollow(json!([1, 1]))),
+            ("technical", nofollow(json!([2]))),
+        ] {
+            assert!(!changed(key, value.clone()), "{key} {value}");
+        }
     }
 
     #[test]

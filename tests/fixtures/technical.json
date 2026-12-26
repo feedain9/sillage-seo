@@ -1,0 +1,899 @@
+{
+  "markup": [
+    "<!doctype html><html lang=' fr-CA '><head><title>Premier</title><title>Second</title>",
+    "<meta name='description' content='Contenu'><meta name=' Description '>",
+    "<meta name='VIEWPORT' content='width=device-width'>",
+    "<meta property='OG:title' content='Aperçu privé'><meta property='og:image:url' content='image.png'>",
+    "<link rel='canonical' href='/'><link rel='unused CANONICAL' href='/bis'>",
+    "<link rel='ALTERNATE' hreflang=' FR-CA ' href='https://EXEMPLE.TEST:443/#top'>",
+    "<link rel='alternate' hreflang='x-default' href='https://autre.test/en'>",
+    "<link rel='alternate' hreflang='zh-Hant-TW' href='https://autre.test/tw'>",
+    "<link rel='alternate' type='application/rss+xml' href='/rss'>",
+    "<link rel='alternate' hreflang='fr_CA' href='https://autre.test/ca'>",
+    "<link rel='alternate' hreflang='en' href='//autre.test/en'>",
+    "<link rel='alternate' hreflang='de' href='/de'>",
+    "<link rel='alternate' hreflang='fr' href='https://nom:secret@autre.test/'>",
+    "<link rel='alternate' hreflang='fr' href='mailto:support@autre.test'>",
+    "<link rel='alternate' hreflang='fr' href='http:///sans-domaine'>",
+    "<link rel='alternate' hreflang='fr'>",
+    "<link rel='alternate' hreflang='' href='https://autre.test/'>",
+    "<link rel='stylesheet' href='http://assets.test/feuille.css'>",
+    "<script src='http://assets.test/script.js'>secret</script></head><body>",
+    "<img src='http://assets.test/canape.jpg'><img src='//assets.test/bord.jpg' alt='' width='2' height='3'>",
+    "<img src='/chaise.jpg' alt='Photo privée' width='0' height='6'><img src='/fond.jpg' alt='   ' width='100%' height='6'>",
+    "<video src='https://assets.test/clip.mp4' poster='http://assets.test/clip.jpg'></video>",
+    "<a href='http://autre.test/'>Lien externe</a>",
+    "<template><img src='/modele.png'><script src='http://assets.test/faux'></script></template>",
+    "<noscript><img src='/repli.jpg'></noscript></body></html>"
+  ],
+  "expected": {
+    "doctype": true,
+    "charset": false,
+    "titleCount": 2,
+    "descriptionCount": 2,
+    "canonicalCount": 2,
+    "misplaced": 0,
+    "refresh": false,
+    "nofollow": false,
+    "lang": "fr-CA",
+    "viewport": true,
+    "viewportWidth": true,
+    "zoomBlocked": false,
+    "ogTitle": true,
+    "ogImage": true,
+    "ogType": false,
+    "ogUrl": "",
+    "twitterCard": false,
+    "headingSkips": 0,
+    "placeholder": false,
+    "emptyApp": false,
+    "images": 4,
+    "missingAlt": 1,
+    "emptyAlt": 2,
+    "missingDimensions": 3,
+    "nofollowLinks": [],
+    "emptyAnchors": 0,
+    "genericAnchors": 0,
+    "localUrls": 0,
+    "malformedLinks": 0,
+    "insecureLinks": 0,
+    "missingFragments": 0,
+    "insecureResources": 4,
+    "insecureForms": 0,
+    "hreflang": [
+      {
+        "lang": "fr-ca",
+        "url": "https://exemple.test/"
+      },
+      {
+        "lang": "x-default",
+        "url": "https://autre.test/en"
+      },
+      {
+        "lang": "zh-hant-tw",
+        "url": "https://autre.test/tw"
+      }
+    ],
+    "hreflangInvalid": 8,
+    "hreflangTruncated": false
+  },
+  "cases": [
+    {
+      "name": "charset en meta, sans doctype",
+      "html": "<html><head><meta charset='UTF-8'><title>A</title></head>",
+      "technical": {
+        "doctype": false,
+        "charset": true,
+        "titleCount": 1
+      }
+    },
+    {
+      "name": "charset en http-equiv, déclaration vide ignorée",
+      "html": "<!DOCTYPE html><meta charset=' '><meta http-equiv='Content-Type' content='text/html; Charset = latin1'>",
+      "technical": {
+        "doctype": true,
+        "charset": true
+      }
+    },
+    {
+      "name": "charset vide seul",
+      "html": "<!DOCTYPE html><meta charset=' '><meta http-equiv='content-type' content='text/html'>",
+      "technical": {
+        "charset": false
+      }
+    },
+    {
+      "name": "balises SEO rejetées dans body",
+      "html": "<head><title>A</title><div>Bloc invalide dans head</div><title>B</title><meta name=description content=C><meta name=Robots content=noindex><meta name=viewport content='width=1'><link rel=canonical href=/><link rel=alternate hreflang=fr href=https://exemple.test/><link rel=stylesheet href=/a.css>",
+      "technical": {
+        "misplaced": 5,
+        "titleCount": 2,
+        "viewport": true
+      },
+      "page": {
+        "title": "A",
+        "description": "C",
+        "noindex": true,
+        "canonical": "https://exemple.test/"
+      }
+    },
+    {
+      "name": "redirection meta refresh",
+      "html": "<meta http-equiv='REFRESH' content=' 0 ; URL = /autre '>",
+      "technical": {
+        "refresh": true
+      }
+    },
+    {
+      "name": "redirection meta refresh avec virgule et sans url=",
+      "html": "<meta http-equiv=refresh content='5,/suite'>",
+      "technical": {
+        "refresh": true
+      }
+    },
+    {
+      "name": "redirection meta refresh séparée par une espace",
+      "html": "<meta http-equiv=refresh content='0 url=/suite'>",
+      "technical": {
+        "refresh": true
+      }
+    },
+    {
+      "name": "rechargement sans adresse ou sans délai",
+      "html": "<meta http-equiv=refresh content='300'><meta http-equiv=refresh content='300;'><meta http-equiv=refresh content='9; url='><meta http-equiv=refresh content='30 '><meta http-equiv=refresh content='; url=/suite'><meta http-equiv=refresh content='5s url=/suite'>",
+      "technical": {
+        "refresh": false
+      }
+    },
+    {
+      "name": "nofollow de page",
+      "html": "<meta name=robots content='index, NOFOLLOW'>",
+      "technical": {
+        "nofollow": true
+      },
+      "page": {
+        "noindex": false
+      }
+    },
+    {
+      "name": "directive propre à Googlebot",
+      "html": "<meta name=Googlebot content=none>",
+      "technical": {
+        "nofollow": true
+      },
+      "page": {
+        "noindex": true
+      }
+    },
+    {
+      "name": "robot non suivi",
+      "html": "<meta name=autrebot content='noindex, nofollow'>",
+      "technical": {
+        "nofollow": false
+      },
+      "page": {
+        "noindex": false
+      }
+    },
+    {
+      "name": "viewport sans largeur",
+      "html": "<meta name=viewport content='initial-scale=1, minimum-width=3'>",
+      "technical": {
+        "viewport": true,
+        "viewportWidth": false,
+        "zoomBlocked": false
+      }
+    },
+    {
+      "name": "zoom bloqué par user-scalable",
+      "html": "<meta name=viewport content='width = device-width, user-scalable = NO'>",
+      "technical": {
+        "viewportWidth": true,
+        "zoomBlocked": true
+      }
+    },
+    {
+      "name": "zoom bloqué par maximum-scale",
+      "html": "<meta name=viewport content='width=device-width;maximum-scale=1.0'>",
+      "technical": {
+        "zoomBlocked": true
+      }
+    },
+    {
+      "name": "zoom limité à cinq",
+      "html": "<meta name=viewport content='width=device-width, maximum-scale=5, user-scalable=yes'>",
+      "technical": {
+        "zoomBlocked": false
+      }
+    },
+    {
+      "name": "partage complet, og:url égale à la canonique",
+      "html": "<link rel=canonical href=/page><meta property=og:type content=website><meta property=og:url content='https://exemple.test/page#haut'><meta name=twitter:card content=summary>",
+      "technical": {
+        "ogType": true,
+        "ogUrl": "same",
+        "twitterCard": true,
+        "ogTitle": false
+      }
+    },
+    {
+      "name": "og:url comparée à l’adresse sans canonique, premier exemplaire retenu",
+      "html": "<meta name=og:url content=/><meta property=og:url content=https://autre.test/>",
+      "technical": {
+        "ogUrl": "same"
+      }
+    },
+    {
+      "name": "og:url différente ou illisible",
+      "html": "<meta property=og:url content='http://['>",
+      "technical": {
+        "ogUrl": "other"
+      }
+    },
+    {
+      "name": "niveaux de titres sautés",
+      "html": "<h3>Avant</h3><h1>A</h1><h3>B</h3><h2>C</h2><h4>D</h4><h4>E</h4><h6>F</h6><h2>G</h2>",
+      "technical": {
+        "headingSkips": 3
+      }
+    },
+    {
+      "name": "texte de remplissage réparti sur deux balises",
+      "html": "<p>Lorem  <b>IPSUM</b> dolor</p>",
+      "technical": {
+        "placeholder": true
+      }
+    },
+    {
+      "name": "texte de remplissage dans un attribut",
+      "html": "<p title='lorem ipsum'>Texte réel</p>",
+      "technical": {
+        "placeholder": false
+      }
+    },
+    {
+      "name": "application vide, script et noscript compris",
+      "html": "<div id=root><script>rendu()</script><noscript>Active JavaScript</noscript> </div>",
+      "technical": {
+        "emptyApp": true
+      }
+    },
+    {
+      "name": "application Angular vide",
+      "html": "<app-root></app-root>",
+      "technical": {
+        "emptyApp": true
+      }
+    },
+    {
+      "name": "application rendue par le serveur",
+      "html": "<div id=__next><p>Texte</p></div><div id=Root></div>",
+      "technical": {
+        "emptyApp": false
+      }
+    },
+    {
+      "name": "noms accessibles des liens internes",
+      "html": "<a href=\"/a\">Cliquez ici !</a><a href=\"/b\">Lire la suite…</a><a href=\"/c\">  En savoir\n plus </a><a href=\"/d\">Lire l’article</a><a href=\"/e\"></a><a href=\"/f\"><img src=/x.png alt=''></a><a href=\"/g\"><i class=icone></i></a><a href=\"/h\"><img src=/x.png alt='Canapé'></a><a href=\"/i\" aria-label='Fermer'></a><a href=\"/j\" title=Plan></a><a href=\"/k\"><svg aria-label=Panier></svg></a><a href=\"/l\"><svg><title>Compte</title></svg></a><a href=\"/m\" aria-labelledby=x></a><a href=\"/n\" aria-hidden=true></a><a href=\"/o\" hidden></a><a href=\"/p\">L’article sur le chêne</a><a href=\"https://autre.test/\">ici</a><a href=\"mailto:a@exemple.test\"></a><map><area href=/q></map><a href=\"/r\"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></a><a href=\"/s\"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></a>",
+      "technical": {
+        "emptyAnchors": 4,
+        "genericAnchors": 4
+      }
+    },
+    {
+      "name": "cibles liées seulement en nofollow",
+      "html": "<a href=\"/a\" rel=nofollow>A</a><a href=\"/b\" rel='ugc NOFOLLOW'>B</a><a href=\"/a\">A</a><a href=\"/c\">C</a><a href=\"/c\" rel=nofollow>C</a><a href=\"/d\" rel='sponsored nofollow'>D</a><a href=\"https://autre.test/\" rel=nofollow>E</a>",
+      "technical": {
+        "nofollowLinks": [1, 3]
+      },
+      "page": {
+        "links": [
+          "https://exemple.test/a",
+          "https://exemple.test/b",
+          "https://exemple.test/c",
+          "https://exemple.test/d"
+        ]
+      }
+    },
+    {
+      "name": "adresses locales, mal formées et non sécurisées",
+      "html": "<a href=\"http://localhost:3000/\">Suite du texte</a><a href=\"https://app.localhost/\">Suite du texte</a><a href=\"http://192.168.1.10/\">Suite du texte</a><a href=\"http://172.16.0.1/\">Suite du texte</a><img src='http://127.0.0.1/a.png' alt=''><a href=\"http://172.32.0.1/\">Suite du texte</a><a href=\"https//exemple.test/a\">Suite du texte</a><a href=\"http:page\">Suite du texte</a><a href=\"www.exemple.test\">Suite du texte</a><a href=\"http://[\">Suite du texte</a><a href=\"javascript:void(0)\">Suite du texte</a><a href=\"tel:+33100000000\">Suite du texte</a><a href=\" \">Suite du texte</a><a href=\"http://exemple.test/a\">Suite du texte</a><a href=\"http://exemple.test:8080/\">Suite du texte</a><a href=\"http://autre.test/\">Suite du texte</a>",
+      "technical": {
+        "localUrls": 5,
+        "malformedLinks": 4,
+        "insecureLinks": 2,
+        "insecureResources": 1
+      }
+    },
+    {
+      "name": "ancres internes",
+      "html": "<h2 id=existe>A</h2><p id='été'>B</p><a name=ancien></a><svg><g id=dessin></g></svg><a href=\"#existe\">Suite du texte</a><a href=\"/#%C3%A9t%C3%A9\">Suite du texte</a><a href=\"#ancien\">Suite du texte</a><a href=\"#dessin\">Suite du texte</a><a href=\"#\">Suite du texte</a><a href=\"#TOP\">Suite du texte</a><a href=\"#/route\">Suite du texte</a><a href=\"#!page\">Suite du texte</a><a href=\"#:~:text=mot\">Suite du texte</a><a href=\"#absent\">Suite du texte</a><a href=\"#absent\">Suite du texte</a><a href=\"#Existe\">Suite du texte</a><a href=\"#%\">Suite du texte</a><a href=\"/autre#absent\">Suite du texte</a>",
+      "technical": {
+        "missingFragments": 3
+      }
+    },
+    {
+      "name": "formulaires",
+      "html": "<form action='http://exemple.test/envoi'></form><form action='//exemple.test/'></form><form></form><form action=' '></form>",
+      "technical": {
+        "insecureForms": 1
+      }
+    },
+    {
+      "name": "propriétés JSON-LD attendues",
+      "html": "<script type='application/ld+json'>{\"@context\": \"https://schema.org\", \"@graph\": [{\"@type\": \"Product\", \"name\": \" \", \"offers\": {\"@type\": \"Offer\", \"price\": 0}}, {\"@type\": \"http://schema.org/Product\", \"name\": \"Banc\", \"offers\": [{\"@type\": \"Offer\", \"priceCurrency\": \"EUR\"}]}, {\"@type\": \"Product\", \"@id\": \"#banc\"}, {\"@type\": \"Organization\", \"offers\": {\"@type\": \"Offer\"}}, {\"@type\": [\"BreadcrumbList\", \"Thing\"], \"itemListElement\": [{\"@type\": \"ListItem\", \"position\": 1, \"name\": \"Accueil\"}, {\"@type\": \"ListItem\", \"item\": \"https://exemple.test/\"}]}, {\"@type\": \"Event\", \"name\": \"Visite\", \"startDate\": null, \"location\": [], \"organizer\": {\"@type\": \"LocalBusiness\", \"name\": \"Atelier\"}}]}</script>",
+      "missing": [
+        "Product.name",
+        "Event.startDate",
+        "Event.location",
+        "Offer.price|priceSpecification",
+        "ListItem.position"
+      ]
+    },
+    {
+      "name": "nœuds JSON-LD cités en passant",
+      "html": "<script type='application/ld+json'>{\"@context\": \"https://schema.org\", \"@graph\": [{\"@type\": \"Review\", \"author\": \"Nina\", \"reviewRating\": {\"@type\": \"Rating\", \"ratingValue\": 5}, \"itemReviewed\": {\"@type\": \"Product\", \"name\": \"Banc\"}}, {\"@type\": \"Event\", \"name\": \"Visite\", \"startDate\": \"2027-01-10\", \"location\": {\"@type\": \"Place\", \"name\": \"Atelier\"}, \"organizer\": {\"@type\": \"LocalBusiness\", \"name\": \"Orme\"}}, {\"@type\": \"Organization\", \"makesOffer\": {\"@type\": \"Offer\", \"itemOffered\": {\"@type\": \"Product\", \"name\": \"Table\"}}}, {\"@type\": \"ProductGroup\", \"name\": \"Banc\", \"hasVariant\": [{\"@type\": \"Product\", \"url\": \"https://exemple.test/banc-vert\"}, {\"@type\": \"Product\", \"name\": \"Banc bleu\"}]}, {\"@type\": \"ItemList\", \"itemListElement\": [{\"@type\": \"ListItem\", \"position\": 1, \"item\": {\"@type\": \"Recipe\", \"name\": \"Cire\"}}]}, {\"@type\": \"Article\", \"video\": {\"@type\": \"VideoObject\", \"name\": \"Pose\"}}]}</script>",
+      "missing": [
+        "Product.offers|review|aggregateRating",
+        "VideoObject.thumbnailUrl",
+        "VideoObject.uploadDate",
+        "Recipe.image"
+      ]
+    },
+    {
+      "name": "JSON-LD complet",
+      "html": "<script type='application/ld+json'>{\"@type\":\"Product\",\"name\":\"Banc\",\"aggregateRating\":{\"@type\":\"AggregateRating\",\"ratingValue\":4,\"reviewCount\":2}}</script>",
+      "missing": []
+    },
+    {
+      "name": "menu dont le premier lien n’est pas fermé",
+      "html": "<nav><a href='/un'><div>Un <span>1</span><b>x</b></div><div><p>Texte</p>Suite<h3><a href='/deux'>Deux</a> et <a href='/trois'>trois</a></h3></div></nav>",
+      "page": {
+        "links": ["https://exemple.test/un", "https://exemple.test/deux", "https://exemple.test/trois"],
+        "wordCount": 8
+      }
+    },
+    {
+      "name": "liste dont le premier lien n’est pas fermé",
+      "html": "<a href='/un'><ul>Un<p>Texte<aside><a href='/deux'>Deux</a><a href='/trois'>Trois</a></aside></ul>",
+      "page": {
+        "links": ["https://exemple.test/un", "https://exemple.test/deux", "https://exemple.test/trois"],
+        "wordCount": 4
+      }
+    },
+    {
+      "name": "casse limitée aux lettres ASCII",
+      "html": "<meta name='viewport' content='wIdth=9, uſer-ſcalable=no'><p>Lorem ipſum</p>",
+      "technical": {
+        "viewportWidth": true,
+        "zoomBlocked": false,
+        "placeholder": false
+      }
+    }
+  ],
+  "robots": [
+    {
+      "text": "",
+      "invalid": 0,
+      "sitemaps": 0
+    },
+    {
+      "text": "﻿User-agent: *\r\nDisallow:\rAllow: /ok # commentaire\nCrawl-delay: 1\nHost: exemple.test\nSitemap: https://exemple.test/a.xml\nsitemap : HTTP://exemple.test/b.xml\n",
+      "invalid": 0,
+      "sitemaps": 2
+    },
+    {
+      "text": "Disallow: /avant\nUser-agent:\nAllow: /sans-groupe\nUser-agent: *\nDisallow /oubli\n: /vide\nDisallow: sans-barre\nDisallow: *.pdf$\nSitemap: /relatif.xml\nSitemap:\n# fin\n   \n",
+      "invalid": 8,
+      "sitemaps": 0
+    }
+  ],
+  "similarity": {
+    "base": "Le banc Aube est façonné dans notre atelier à partir de chêne massif séché pendant deux ans. Chaque planche est choisie à la main, puis rabotée, assemblée par tenons et protégée avec une huile végétale. L’assise mesure un mètre vingt et accueille deux personnes sans fléchir. Nous livrons ce meuble partout en France, monté et prêt à servir, dans un délai de six semaines.",
+    "close": "Le banc Aube est façonné dans notre atelier à partir de chêne massif séché pendant deux ans. Chaque planche est choisie à la main, puis rabotée, assemblée par tenons et protégée avec une huile végétale. L’assise mesure un mètre vingt et accueille deux personnes sans fléchir. Nous livrons ce meuble partout en France, monté et prêt à servir, dans un délai de huit semaines.",
+    "other": "La table Saule réunit huit convives autour d’un plateau ovale en noyer clair. Ses pieds fins sont tournés sur place et se démontent sans outil pour un déménagement. Le vernis mat résiste aux taches de café comme aux traces de verre, et un simple chiffon humide suffit au quotidien. Une rallonge optionnelle ajoute quarante centimètres quand la famille arrive à l’improviste.",
+    "short": "mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot mot",
+    "expected": {
+      "base": "5ef7ddb011c704d9",
+      "close": "4ef7ddb051c344c9",
+      "other": "ccd5fe5004c89f41",
+      "short": ""
+    }
+  },
+  "resources": {
+    "robots": "User-agent: *\nDisallow: /prive/\n\nUser-agent: Googlebot\nDisallow: /js/\n\nUser-agent: Bingbot\nDisallow: /js/\nDisallow: /img/",
+    "pages": {
+      "": "<html><head><link rel=\"stylesheet\" href=\"/site.css\"><link rel=\"preload STYLESHEET\" href=\"/theme.css#x\">\n<link rel=\"icon\" href=\"/favicon.ico\"><script src=\"/js/app.js\"></script></head><body>\n<img src=\"/img/un.png\"><img src=\"/img/un.png#ancre\"><img src=\"data:image/png;base64,AA==\"><img src=\" \"><img>\n<img src=\"https://cdn.test/a.png\"><img src=\"https://cdn.test/a.png#b\"><script src=\"//cdn.test/b.js\"></script>\n<img src=\"https://moi:secret@exemple.test/img/prive.png\"><img src=\"http://exemple.test/img/un.png\">\n<video poster=\"/img/affiche.jpg\" src=\"/film.mp4\"></video><audio src=\"/son.mp3\"></audio>\n<input type=\"IMAGE\" src=\"/img/bouton.gif\"><input type=\"text\" src=\"/non.gif\">\n<noscript><img src=\"/non.png\"></noscript><template><img src=\"/non.png\"></template>\n<a href=\"/deux\">Deux</a><a href=\"/trois\">Trois</a>",
+      "deux": "<head><base href=\"/medias/\"><link rel=\"stylesheet\" href=\"/site.css\"></head>\n<img src=\"trois.png\"><img src=\"/logo.png\"><img src=\"/boucle.png\"><img src=\"/sans-adresse.png\">\n<img src=\"/prive/plan.png\"><img src=\"/pixel.gif\"><img src=\"/panne.png\"><img src=\"/muet.png\">\n<script src=\"/js/app.js\"></script><script src=\"/js/brotli.js\"></script><script src=\"/js/vieux.js\"></script><script src=\"/js/expire.js\"></script><script src=\"/js/egal.js\"></script><script src=\"/js/bientot.js\"></script><script src=\"/js/janvier.js\"></script>",
+      "trois": "<p>Aucun fichier</p>"
+    },
+    "files": {
+      "site.css": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/css",
+          "content-encoding": "gzip",
+          "content-length": "4000",
+          "cache-control": "public, max-age=31536000, immutable"
+        }
+      },
+      "theme.css": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/css",
+          "content-encoding": " Identity ",
+          "content-length": "9000",
+          "cache-control": "no-cache, max-age=60"
+        }
+      },
+      "js/app.js": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/HTML; charset=utf-8",
+          "content-length": "512"
+        }
+      },
+      "img/un.png": {
+        "status": 404,
+        "headers": {
+          "content-type": "text/html",
+          "content-length": "90"
+        }
+      },
+      "img/affiche.jpg": {
+        "status": 200,
+        "headers": {
+          "content-type": "image/jpeg",
+          "content-length": "7340032",
+          "expires": "Thu, 01 Jan 2032 00:00:00 GMT",
+          "date": "Sat, 26 Dec 2026 10:00:00 GMT"
+        }
+      },
+      "img/bouton.gif": {
+        "status": 200,
+        "headers": {
+          "content-type": "image/gif",
+          "cache-control": "max-age=\"0\"",
+          "expires": "Thu, 01 Jan 2032 00:00:00 GMT",
+          "date": "Sat, 26 Dec 2026 10:00:00 GMT"
+        }
+      },
+      "medias/trois.png": {
+        "status": 301,
+        "headers": {
+          "location": "../img/trois.png#x",
+          "cache-control": "max-age=60"
+        }
+      },
+      "img/trois.png": {
+        "status": 302,
+        "headers": {
+          "location": "/img/finale.png"
+        }
+      },
+      "img/finale.png": {
+        "status": 200,
+        "headers": {
+          "content-type": "image/png",
+          "content-length": "12, 12",
+          "expires": "Thu, 01 Jan 1970 00:00:00 GMT",
+          "date": "Sat, 26 Dec 2026 10:00:00 GMT"
+        }
+      },
+      "logo.png": {
+        "status": 308,
+        "headers": {
+          "location": "https://cdn.test/logo.png"
+        }
+      },
+      "boucle.png": {
+        "status": 302,
+        "headers": {
+          "location": "/boucle-2.png"
+        }
+      },
+      "boucle-2.png": {
+        "status": 307,
+        "headers": {
+          "location": "/boucle.png"
+        }
+      },
+      "sans-adresse.png": {
+        "status": 301,
+        "headers": {
+          "location": ""
+        }
+      },
+      "pixel.gif": {
+        "status": 204,
+        "headers": {
+          "content-length": "0",
+          "cache-control": "private,s-maxage=60"
+        }
+      },
+      "panne.png": {
+        "status": 500,
+        "headers": {}
+      },
+      "js/brotli.js": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/javascript",
+          "content-encoding": "br",
+          "content-length": "614400",
+          "cache-control": "MAX-AGE = 60"
+        }
+      },
+      "js/vieux.js": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/javascript",
+          "content-length": "3000",
+          "expires": "0"
+        }
+      },
+      "js/expire.js": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/javascript",
+          "content-length": "900",
+          "expires": "Wed, 01 Jan 2020 00:00:00 GMT",
+          "date": "Sat, 26 Dec 2026 10:00:00 GMT"
+        }
+      },
+      "js/egal.js": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/javascript",
+          "content-length": "900",
+          "expires": "Sat, 26 Dec 2026 10:00:00 GMT",
+          "date": "Sat, 26 Dec 2026 10:00:00 GMT"
+        }
+      },
+      "js/bientot.js": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/javascript",
+          "content-length": "900",
+          "expires": "sun, 27 dec 2026 09:00:00 gmt",
+          "date": "Sat, 26 Dec 2026 10:00:00 GMT"
+        }
+      },
+      "js/janvier.js": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/javascript",
+          "content-length": "900",
+          "expires": "Fri, 01 Jan 2027 00:00:00 GMT",
+          "date": "Sat, 26 Dec 2026 10:00:00 GMT"
+        }
+      }
+    },
+    "calls": [
+      "robots.txt",
+      "",
+      "site.css",
+      "theme.css",
+      "js/app.js",
+      "img/un.png",
+      "img/affiche.jpg",
+      "img/bouton.gif",
+      "deux",
+      "medias/trois.png",
+      "img/trois.png",
+      "img/finale.png",
+      "logo.png",
+      "boucle.png",
+      "boucle-2.png",
+      "sans-adresse.png",
+      "pixel.gif",
+      "panne.png",
+      "muet.png",
+      "js/brotli.js",
+      "js/vieux.js",
+      "js/expire.js",
+      "js/egal.js",
+      "js/bientot.js",
+      "js/janvier.js",
+      "trois"
+    ],
+    "expected": [
+      {
+        "checked": [
+          {
+            "url": "https://exemple.test/site.css",
+            "kind": "style",
+            "status": 200,
+            "error": "",
+            "redirect": "",
+            "bytes": 4000,
+            "compressed": true,
+            "cached": true,
+            "html": false,
+            "blocked": []
+          },
+          {
+            "url": "https://exemple.test/theme.css",
+            "kind": "style",
+            "status": 200,
+            "error": "",
+            "redirect": "",
+            "bytes": 9000,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": []
+          },
+          {
+            "url": "https://exemple.test/js/app.js",
+            "kind": "script",
+            "status": 200,
+            "error": "",
+            "redirect": "",
+            "bytes": 512,
+            "compressed": false,
+            "cached": false,
+            "html": true,
+            "blocked": ["Googlebot", "Bingbot"]
+          },
+          {
+            "url": "https://exemple.test/img/un.png",
+            "kind": "image",
+            "status": 404,
+            "error": "",
+            "redirect": "",
+            "bytes": null,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": ["Bingbot"]
+          },
+          {
+            "url": "https://exemple.test/img/affiche.jpg",
+            "kind": "image",
+            "status": 200,
+            "error": "",
+            "redirect": "",
+            "bytes": 7340032,
+            "compressed": false,
+            "cached": true,
+            "html": false,
+            "blocked": ["Bingbot"]
+          },
+          {
+            "url": "https://exemple.test/img/bouton.gif",
+            "kind": "image",
+            "status": 200,
+            "error": "",
+            "redirect": "",
+            "bytes": null,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": ["Bingbot"]
+          }
+        ],
+        "used": [0, 1, 2, 3, 4, 5],
+        "unchecked": 0,
+        "external": 3
+      },
+      {
+        "checked": [
+          {
+            "url": "https://exemple.test/medias/trois.png",
+            "kind": "image",
+            "status": 301,
+            "error": "",
+            "redirect": "https://exemple.test/img/trois.png",
+            "bytes": null,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": []
+          },
+          {
+            "url": "https://exemple.test/img/trois.png",
+            "kind": "image",
+            "status": 302,
+            "error": "",
+            "redirect": "https://exemple.test/img/finale.png",
+            "bytes": null,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": ["Bingbot"]
+          },
+          {
+            "url": "https://exemple.test/img/finale.png",
+            "kind": "image",
+            "status": 200,
+            "error": "",
+            "redirect": "",
+            "bytes": null,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": ["Bingbot"]
+          },
+          {
+            "url": "https://exemple.test/logo.png",
+            "kind": "image",
+            "status": 308,
+            "error": "",
+            "redirect": "https://cdn.test/logo.png",
+            "bytes": null,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": []
+          },
+          {
+            "url": "https://exemple.test/boucle.png",
+            "kind": "image",
+            "status": 302,
+            "error": "",
+            "redirect": "https://exemple.test/boucle-2.png",
+            "bytes": null,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": []
+          },
+          {
+            "url": "https://exemple.test/boucle-2.png",
+            "kind": "image",
+            "status": 307,
+            "error": "",
+            "redirect": "https://exemple.test/boucle.png",
+            "bytes": null,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": []
+          },
+          {
+            "url": "https://exemple.test/sans-adresse.png",
+            "kind": "image",
+            "status": 301,
+            "error": "",
+            "redirect": "",
+            "bytes": null,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": []
+          },
+          {
+            "url": "https://exemple.test/prive/plan.png",
+            "kind": "image",
+            "status": null,
+            "error": "robots",
+            "redirect": "",
+            "bytes": null,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": []
+          },
+          {
+            "url": "https://exemple.test/pixel.gif",
+            "kind": "image",
+            "status": 204,
+            "error": "",
+            "redirect": "",
+            "bytes": 0,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": []
+          },
+          {
+            "url": "https://exemple.test/panne.png",
+            "kind": "image",
+            "status": 500,
+            "error": "",
+            "redirect": "",
+            "bytes": null,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": []
+          },
+          {
+            "url": "https://exemple.test/muet.png",
+            "kind": "image",
+            "status": null,
+            "error": "fetch",
+            "redirect": "",
+            "bytes": null,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": []
+          },
+          {
+            "url": "https://exemple.test/js/brotli.js",
+            "kind": "script",
+            "status": 200,
+            "error": "",
+            "redirect": "",
+            "bytes": 614400,
+            "compressed": true,
+            "cached": true,
+            "html": false,
+            "blocked": ["Googlebot", "Bingbot"]
+          },
+          {
+            "url": "https://exemple.test/js/vieux.js",
+            "kind": "script",
+            "status": 200,
+            "error": "",
+            "redirect": "",
+            "bytes": 3000,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": ["Googlebot", "Bingbot"]
+          },
+          {
+            "url": "https://exemple.test/js/expire.js",
+            "kind": "script",
+            "status": 200,
+            "error": "",
+            "redirect": "",
+            "bytes": 900,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": ["Googlebot", "Bingbot"]
+          },
+          {
+            "url": "https://exemple.test/js/egal.js",
+            "kind": "script",
+            "status": 200,
+            "error": "",
+            "redirect": "",
+            "bytes": 900,
+            "compressed": false,
+            "cached": false,
+            "html": false,
+            "blocked": ["Googlebot", "Bingbot"]
+          },
+          {
+            "url": "https://exemple.test/js/bientot.js",
+            "kind": "script",
+            "status": 200,
+            "error": "",
+            "redirect": "",
+            "bytes": 900,
+            "compressed": false,
+            "cached": true,
+            "html": false,
+            "blocked": ["Googlebot", "Bingbot"]
+          },
+          {
+            "url": "https://exemple.test/js/janvier.js",
+            "kind": "script",
+            "status": 200,
+            "error": "",
+            "redirect": "",
+            "bytes": 900,
+            "compressed": false,
+            "cached": true,
+            "html": false,
+            "blocked": ["Googlebot", "Bingbot"]
+          }
+        ],
+        "used": [0, 2, 6, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
+        "unchecked": 0,
+        "external": 0
+      },
+      {
+        "checked": [],
+        "used": [],
+        "unchecked": 0,
+        "external": 0
+      }
+    ]
+  }
+}

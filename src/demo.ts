@@ -48,6 +48,48 @@ const routes: Record<string, string[]> = {
   '/table-saule': ['/entretien'],
 }
 
+// En-têtes que le serveur de la boutique ajoute à chaque page HTML.
+const headers = {
+  'content-type': 'text/html; charset=utf-8',
+  'strict-transport-security': 'max-age=31536000',
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'SAMEORIGIN',
+}
+
+const image = (size: number) => ({
+  status: 200,
+  headers: {
+    'content-type': 'image/jpeg',
+    'content-length': String(size),
+    'cache-control': 'public, max-age=2592000',
+  },
+})
+// La photo du banc manque, celle de l’atelier est trop lourde et le script n’est ni compressé ni mis en cache.
+const files: Record<string, { status: number; headers?: Record<string, string> }> = {
+  '/orme.css': {
+    status: 200,
+    headers: {
+      'content-type': 'text/css',
+      'content-encoding': 'gzip',
+      'content-length': '18432',
+      'cache-control': 'public, max-age=31536000, immutable',
+    },
+  },
+  '/boutique.js': {
+    status: 200,
+    headers: { 'content-type': 'text/javascript', 'content-length': '245760' },
+  },
+  '/banc.jpg': { status: 404, headers: { 'content-type': 'text/html' } },
+  '/photos/atelier.jpg': image(1_887_436),
+  '/table.jpg': { status: 301, headers: { location: '/photos/table-saule.jpg' } },
+  '/photos/table-saule.jpg': image(143_360),
+}
+const photos: Record<string, string> = {
+  '/': '<img src="/photos/atelier.jpg" alt="Établi de l’atelier" width="1600" height="900">',
+  '/banc-aube': '<img src="/banc.jpg" width="600" height="400">',
+  '/table-saule': '<img src="/table.jpg" alt="Table Saule" width="1200" height="800">',
+}
+
 // A deterministic website served in memory, using the same queue and HTML parser.
 export const fixture: Transport = async (url) => {
   const path = new URL(url).pathname
@@ -69,6 +111,8 @@ export const fixture: Transport = async (url) => {
         'User-agent: GPTBot',
         'User-agent: ClaudeBot',
         'Disallow: /',
+        '',
+        'Sitemap: ' + demoSeed + 'sitemap.xml',
       ].join('\n'),
     }
   if (path === '/sitemap.xml') {
@@ -94,6 +138,7 @@ export const fixture: Transport = async (url) => {
         '</urlset>',
     }
   }
+  if (path in files) return files[path]
   if (path === '/ancienne-collection') return { status: 302, headers: { location: '/boutique' } }
   if (path === '/soldes') return { status: 301, headers: { location: '/promotions' } }
   if (path === '/promotions') return { status: 302, headers: { location: '/soldes' } }
@@ -122,13 +167,23 @@ export const fixture: Transport = async (url) => {
       <p>Pour chaque livraison, notre équipe compare la provenance des planches avec les fiches du fournisseur. Elle consulte aussi le <a href="https://bois.test/registre">registre des essences</a> avant de retenir un lot.</p>`,
     '/le-bois': '<script type="application/ld+json">{"@type":"Article",}</script>',
   }
+  const summary = `Maison Orme · ${name || 'Nuancier'}. Mobilier et objets en bois massif, dessinés et fabriqués dans notre atelier.`
   return {
     status: 200,
-    headers: { 'content-type': 'text/html; charset=utf-8' },
-    body: `<!doctype html><title>${name}</title>
-      ${['/contact', '/assises', '/banc-aube'].includes(path) ? '' : '<meta name="description" content="Maison Orme · ' + (name || 'Nuancier') + '">'}
+    headers,
+    body: `<!doctype html><html lang="fr"><head><title>${name}</title>
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta property="og:title" content="${name || 'Nuancier'}">
+      <meta property="og:type" content="website"><meta property="og:url" content="${new URL(path, demoSeed).href}">
+      <meta name="twitter:card" content="summary">
+      ${path === '/journal' ? '' : '<meta property="og:image" content="https://maison-orme.test/visuel.jpg">'}
+      ${path === '/tables' ? '<link rel="alternate" hreflang="fr" href="https://maison-orme.test/tables"><link rel="alternate" hreflang="fr-CA" href="https://maison-orme.test/collection">' : ''}
+      ${['/contact', '/assises', '/banc-aube'].includes(path) ? '' : '<meta name="description" content="' + summary + '">'}
       <link rel="canonical" href="${path}">
+      <link rel="stylesheet" href="/orme.css"><script src="/boutique.js" defer></script>
       ${['/recherche', '/mentions'].includes(path) ? '<meta name="robots" content="noindex">' : ''}
+      </head><body>
+      ${photos[path] ?? ''}
       ${content}${editorial[path] ?? ''}${links}`,
   }
 }
@@ -142,6 +197,7 @@ export const previousFixture: Transport = async (url, signal) => {
     }
   }
   if (path === '/entretien') return { status: 404, body: '<title>Page introuvable</title>' }
+  if (path === '/banc.jpg') return image(98_304)
   const reply = await fixture(url, signal)
   if (path === '/nuancier' && reply.body)
     reply.body = reply.body.replace('<title></title>', '<title>Nuancier</title>')
@@ -151,7 +207,11 @@ export const previousFixture: Transport = async (url, signal) => {
 }
 async function sample(site: Transport, created: string) {
   return {
-    ...(await crawlWithTransport(demoSeed, site, { limit: 40, sitemap: demoSeed + 'sitemap.xml' })),
+    ...(await crawlWithTransport(demoSeed, site, {
+      limit: 40,
+      sitemap: demoSeed + 'sitemap.xml',
+      resources: true,
+    })),
     created,
   }
 }

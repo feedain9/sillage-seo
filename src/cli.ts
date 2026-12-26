@@ -2,6 +2,7 @@ import { geoAudit, geoAnswer } from './geo.ts'
 import { queryAnswer } from './query.ts'
 import { defaultReportOptions, reportHtml } from './report.ts'
 import { jsonFile, loadCrawl } from './snapshot.ts'
+import { maxResources } from './technical-collect.ts'
 import { parseArgs } from 'node:util'
 import { demo, demoBefore } from './demo.ts'
 import { crawl } from './crawler.ts'
@@ -22,10 +23,14 @@ process.stdout.once('error', () => {
 
 const help = `Sillage · node src/cli.ts <commande>
   demo [question]
-  crawl <URL> [limite] [question] [--sitemap URL] [--checkpoint progression.sqlite]
+  crawl <URL> [limite] [question] [--sitemap URL] [--resources] [--checkpoint progression.sqlite]
   insights <audit.json> | --demo
   geo <audit.json> | --demo
   report <audit.json> | --demo [options.json]
+  mcp install [codex] [claude] [paradev] [--dry-run] | uninstall
+  mcp site <origine> [--max-pages 100] | status | reset
+  mcp tools | call <outil> [JSON] [--crawl [--resources]]
+  mcp --workspace [--project DOSSIER] | http [--port 37373]
   mcp [--snapshot audit.json | --history sillage.sqlite --id N] [--allow-origin URL]
   providers
   compare <avant.json> <apres.json> [regle.json] [--csv] [--include-query]
@@ -36,6 +41,7 @@ Exemple hors ligne    node src/cli.ts compare --demo --csv
 Exemple de capture    node src/cli.ts crawl https://example.org 20 > avant.json
 
 La limite est de 1 à 10 000 URL. Le CLI utilise le HTML initial.
+--resources contrôle aussi les images, CSS et JavaScript du site, ${maxResources} au plus.
 Rejoue la commande avec le même --checkpoint pour reprendre une visite.
 Une fois le crawl terminé, utilise un nouveau fichier pour la prochaine visite.
 Les captures de crawl et demo et le rapport insights conservent les URL intégrales.
@@ -102,7 +108,11 @@ async function main() {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { sitemap: { type: 'string' }, checkpoint: { type: 'string' } },
+    options: {
+      sitemap: { type: 'string' },
+      checkpoint: { type: 'string' },
+      resources: { type: 'boolean' },
+    },
   })
   if (cmd === 'demo' && Object.keys(values).length) throw new Error(help)
   let data: Crawl
@@ -122,6 +132,7 @@ async function main() {
         limit,
         sitemap,
         checkpoint: values.checkpoint,
+        resources: values.resources,
         signal: controller.signal,
       })
     } catch (e) {

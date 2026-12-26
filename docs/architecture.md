@@ -1,4 +1,4 @@
-# Architecture de Sillage 0.4
+# Architecture de Sillage
 
 **Le moteur local fait autorité sur les chiffres, les URL et le verdict.** Une question sélectionne un filtre sur un audit ou un contrôle entre deux audits. L’agent facultatif reçoit des compteurs et propose une explication. Il ne choisit ni les lignes du tableau ni le prochain site à explorer.
 
@@ -18,8 +18,10 @@ flowchart LR
   Crawl -->|Démonstration| Demo[Site en mémoire]
   Main <-->|Audits et index| DB[(SQLite local)]
   Main --> Audit[Règles et comptage]
-  Agent[Client MCP] -->|stdio| MCP[Serveur Node]
-  MCP -->|Lecture| DB
+  Client[Agent ou client MCP] -->|stdio ou HTTP local| MCP[Serveur Node]
+  MCP -->|Lecture des audits du site autorisé| DB
+  MCP -->|Sur demande| Crawl
+  Audit --> MCP
   Main --> Jobs[(Planifications)]
   Main -->|Après confirmation| Google[API Google]
   Main --> PDF[HTML et PDF hors ligne]
@@ -48,7 +50,7 @@ Le choix d’Electron et de TypeScript permet de partager les règles entre la f
 |---|---|
 | Explorer uniquement des URL HTTP(S) publiques sans identifiants | Les adresses littérales sont filtrées. Pour chaque connexion, le résolveur de la socket rejette une liste DNS contenant une adresse non publique. Il fournit directement les adresses validées à Node. Les redirections sont examinées avant toute nouvelle requête. Voir les [précautions OWASP contre les requêtes vers des ressources internes](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html). |
 | Lire `/robots.txt` avant la première page | Les codes 404 et 410 permettent de continuer. Cinq redirections de même origine au maximum sont admises. Une règle inaccessible, une réponse inattendue ou un délai demandé supérieur à 30 secondes suspend le parcours. Cette politique est plus restrictive que certaines possibilités de la [RFC 9309, section 2.3.1](https://www.rfc-editor.org/rfc/rfc9309.html#section-2.3.1). |
-| Une requête à la fois avec `SillageBot/0.4` | Départs espacés d’au moins 500 ms, davantage si les règles le demandent. Une requête expire après 12 secondes. Le parcours des pages s’arrête sur 429 ou 503. |
+| Une requête à la fois avec `SillageBot/0.5` | Départs espacés d’au moins 500 ms, davantage si les règles le demandent. Une requête expire après 12 secondes. Le parcours des pages s’arrête sur 429 ou 503. |
 | Analyser le HTML initial avec `parse5` | Le moteur suit les liens internes de `a` et `area`. Il conserve les codes de réponse et les cibles de redirection. Dans ce mode, il n’exécute aucun script du site. Les liens créés uniquement [au rendu JavaScript](https://developers.google.com/search/docs/crawling-indexing/javascript/javascript-seo-basics) lui échappent. |
 
 [`src/demo.ts`](../src/demo.ts) remplace le transport réseau par un site en mémoire, y compris pour le fichier de règles. La file, l’extraction et les calculs suivent le même chemin que pour un site public. Les tests de démonstration ne valident donc ni le réseau réel ni les fournisseurs d’IA.
@@ -71,7 +73,7 @@ Ce mode ne reproduit pas une navigation complète. Les scripts tiers, les intera
 
 ## Modèle de données et sens des chiffres
 
-[`Crawl`](../src/types.ts) contient `seed`, `pages` et `truncated`. Les captures 0.2 ajoutent la date de fin UTC `created`, la limite d’URL `limit`, la version de collecte `rulesVersion` et les motifs de coupure `reasons`. En 0.3, `javascript` précise le mode de rendu et `sitemap` conserve le relevé XML facultatif. En 0.4, le champ facultatif `geo` décrit les [signaux d’accès et de structure](geo.md). Chaque `Page` porte une URL, une profondeur de découverte, un statut HTTP éventuellement nul, un type de contenu, une redirection, une erreur, les métadonnées et les liens internes distincts. Un lien découvert peut viser une URL jamais demandée. Le statut de cette cible reste inconnu.
+[`Crawl`](../src/types.ts) contient `seed`, `pages` et `truncated`. Les captures 0.2 ajoutent la date de fin UTC `created`, la limite d’URL `limit`, la version de collecte `rulesVersion` et les motifs de coupure `reasons`. En 0.3, `javascript` précise le mode de rendu et `sitemap` conserve le relevé XML facultatif. En 0.4, le champ facultatif `geo` décrit les [signaux d’accès et de structure](geo.md). En 0.5, les fiches ajoutent les relevés de l’[audit technique](#audit-technique). Chaque `Page` porte une URL, une profondeur de découverte, un statut HTTP éventuellement nul, un type de contenu, une redirection, une erreur, les métadonnées et les liens internes distincts. Un lien découvert peut viser une URL jamais demandée. Le statut de cette cible reste inconnu.
 
 [`audit()`](../src/audit.ts) reconstruit les groupes et un index inversé des liens. Sur un même audit, deux pages qui pointent vers une même 404 donnent **une cible** dans `notFound` et **deux sources** dans `incoming404`. Le filtre `broken` couvre les erreurs HTTP à partir de 400. Les groupes se recouvrent. Les additionner gonflerait le total.
 
@@ -86,6 +88,31 @@ Ce mode ne reproduit pas une navigation complète. Les scripts tiers, les intera
 Le calcul des redirections suit les destinations de chaque départ, mémorise les fins déjà parcourues et extrait les cycles uniques. Une chaîne contient au moins deux sauts. Un chemin de plus de 32 sauts est résumé avec sa destination finale et son nombre de sauts. Les réponses manquantes restent inconnues.
 
 Pour chaque document HTML avec du texte, l’extracteur rapproche les espaces et normalise le corps en Unicode NFC. Il écarte les scripts, styles, modèles et blocs `noscript`. Il conserve le nombre de mots et une empreinte SHA-256 du texte. Les groupes réunissent les pages HTML en 200 de même empreinte. Des menus identiques ou des différences de balisage peuvent influencer ce résultat. Les anciens audits sans empreinte restent hors du calcul.
+
+## Audit technique
+
+La collecte et le jugement sont séparés. Le crawler relève des faits, les règles les interprètent ensuite. Une règle peut donc évoluer sans relancer un crawl.
+
+| Étape | Où | Rôle |
+|---|---|---|
+| Relever | [`technical-collect.ts`](../src/technical-collect.ts), [`similarity.ts`](../src/similarity.ts) et leurs équivalents Rust | Compter ou qualifier les balises, les en-têtes et les liens. Le texte du site n’est pas recopié. |
+| Contrôler les fichiers | [`resource-check.ts`](../src/resource-check.ts), [`crawl_resources.rs`](../native/src/crawl_resources.rs) | Demander une fois chaque image, CSS ou script de même origine, si l’option est active. Lire les en-têtes, compter les octets si la taille manque, abandonner le contenu. |
+| Décrire | [`technical-rules.ts`](../src/technical-rules.ts) | Donner à chaque code sa gravité, son périmètre, sa correction et ses seuils. |
+| Juger | [`technical-audit.ts`](../src/technical-audit.ts) | Classer chaque couple règle et URL. Le calcul se fait à la lecture, sans enregistrement. |
+
+Un couple règle et URL prend un seul état parmi quatre. Il est hors périmètre, correct, inconnu ou en défaut. Un défaut observé l’emporte sur une donnée manquante, et une donnée manquante l’emporte sur une observation correcte. La comparaison de deux audits repose sur ces états. Un contrôle inconnu dans la seconde visite n’est donc jamais annoncé comme résolu.
+
+Les fiches portent `technical` pour le HTML, `http` pour la réponse, `similarity` pour le texte, `searchBlocked` pour robots.txt et `resources` pour les fichiers. La page de départ ajoute `site`. Dans un audit plus ancien, ces champs manquent et les contrôles concernés restent inconnus. Les règles n’existent qu’en TypeScript. Le moteur Rust produit les mêmes relevés, vérifiés par le [banc de parité](native.md#mesurer-la-parité-et-les-performances).
+
+## Agents et serveur MCP
+
+Le [serveur](../src/mcp.ts) partage les règles et le moteur de requêtes avec la fenêtre. Il fonctionne sans elle. Le [guide MCP](mcp.md) décrit son usage.
+
+- **Un lanceur stable.** L’[installation](../src/mcp-install.ts) crée `~/.local/bin/sillage-mcp`, puis appelle la commande officielle de chaque client. Le lanceur retrouve l’application à chaque démarrage. Les mises à jour ne touchent donc pas aux configurations. Dans un terminal Paradev, un relais placé devant `claude` et `codex` impose le compte par défaut. L’installation l’ignore, vise chaque compte, puis relit le fichier avant d’annoncer un succès.
+- **Un site par projet.** Le [choix](../src/mcp-workspace.ts) est rattaché au dépôt Git, donc commun à ses worktrees. Il est enregistré dans `~/.config/sillage/projects/`, sous une clé dérivée du chemin et de l’identité du dossier. Un dépôt ne peut ni contenir ni copier cette autorisation. Le serveur relit le choix avant chaque réponse.
+- **Une capture par connexion.** La [session](../src/mcp-session.ts) garde un audit actif et sa référence en mémoire. Elle s’ouvre sur le dernier audit enregistré du site autorisé, lu [sans écriture ni migration](../src/mcp-history.ts), ou sur la démonstration.
+- **Des crawls suivis.** Codex interrompt par défaut un outil après 60 secondes. `crawl_site` rend donc la main après 45 secondes et `crawl_status` prend le relais. Annuler l’un ou l’autre arrête la visite et conserve les pages lues. Une demande pour un autre site attend la fin du crawl en cours.
+- **Un HTTP facultatif.** Le [transport HTTP](../src/mcp-http.ts) écoute sur `127.0.0.1`, vérifie l’hôte, l’origine et un jeton, puis isole chaque session.
 
 ## Historique et migration depuis la 0.1
 
@@ -143,7 +170,7 @@ Le chat peut cibler un état précis. [L’écran de comparaison](../desktop/com
 | Exporter un audit ou supprimer une entrée | Le JSON brut conserve les URL complètes, y compris les paramètres. Après confirmation, la suppression enlève l’audit et ses index de SQLite. Les exports et les sauvegardes du système restent indépendants. |
 | Exporter une comparaison | [`exportComparison()`](../src/exports.ts) masque par défaut les paramètres et fragments après calcul. Deux URL distinctes peuvent alors sembler identiques. Le domaine, les chemins et le nom de règle peuvent toujours contenir des informations sensibles. Désactiver le masquage dans la fenêtre ou passer `--include-query` conserve les URL intégrales. |
 | Poser une question locale | Le [moteur de requêtes](../src/query-engine.ts) applique les filtres et classements reconnus par le [parseur français](../src/query.ts). Les résultats GEO et Google proviennent de l’audit et des mesures chargées en mémoire. Aucun modèle n’est requis. |
-| Connecter un agent en MCP | Le [serveur](../src/mcp.ts) utilise stdio, une capture sélectionnée et des outils typés. Les paramètres des URL sont masqués par défaut. Les textes et les chemins peuvent parvenir au fournisseur. La configuration de Codex persiste pour tous les projets. |
+| Connecter un agent en MCP | Sans site autorisé, l’agent ne lit que la démonstration. Une autorisation ouvre les crawls et les audits enregistrés d’une seule origine, pour un seul dépôt. Les paramètres des URL sont masqués par défaut. Les titres et les chemins peuvent parvenir au fournisseur de l’agent. L’inscription persiste pour tous les projets jusqu’à `uninstall`. |
 | Charger Google | [Identifiants et mesures](google.md) restent en mémoire dans le processus principal pour la session. Les indicateurs dérivés sont transmis au tableau. Chaque série externe requiert un aperçu et une confirmation. |
 | Planifier | Les [visites périodiques](automatisation.md) réutilisent le moteur de crawl avec une progression distincte. Un échec ne détruit pas la visite manuelle suspendue. |
 | Générer un bilan | Le [rapport](rapports.md) est recalculé dans le processus principal. Le PDF utilise un document local isolé avec JavaScript désactivé et les accès réseau bloqués. |

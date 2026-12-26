@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { isIP } from 'node:net'
 import test from 'node:test'
+import { technicalAudit } from '../src/technical-audit.ts'
 import { crawlWithTransport, onlyPublicAddresses, type Transport } from '../src/crawler.ts'
 
 const origin = 'https://exemple.test'
@@ -42,7 +43,7 @@ test('extracts static SEO fields, resolves URLs, deduplicates targets and visits
   assert.equal(result.seed, start)
   assert.equal(result.truncated, false)
   assert.equal(result.limit, 20)
-  assert.equal(result.rulesVersion, '0.4')
+  assert.equal(result.rulesVersion, '0.5')
   assert.equal(result.javascript, false)
   assert.deepEqual(result.reasons, [])
   assert.ok(result.created)
@@ -56,8 +57,11 @@ test('extracts static SEO fields, resolves URLs, deduplicates targets and visits
     result.pages.map((p) => p.depth),
     [0, 1, 1, 2],
   )
-  const { geo, ...first } = result.pages[0]
-  assert.ok(geo)
+  const { geo, technical, http, site: robots, ...first } = result.pages[0]
+  assert.ok(geo && http)
+  assert.deepEqual(robots, { robots: 404, invalid: 0, sitemaps: 0 })
+  assert.equal(technical?.canonicalCount, 1)
+  assert.equal(technical?.hreflangInvalid, 0)
   assert.deepEqual(first, {
     url: start,
     status: 200,
@@ -70,6 +74,8 @@ test('extracts static SEO fields, resolves URLs, deduplicates targets and visits
     contentType: 'text/html',
     contentHash: '46ca8a9b1e2b7546ac46002cfffaa927dfad472a6f860a7b7a1ee30206ff7bf7',
     wordCount: 8,
+    similarity: '',
+    searchBlocked: [],
     redirect: '',
     error: '',
     noindex: false,
@@ -180,9 +186,9 @@ test('bounds queue, stops on rate limiting, reports oversized bodies and support
     stopped.pages.map((p) => p.status),
     [200, null, 429],
   )
-  assert.equal(stopped.pages[1].error, 'fetch')
+  assert.equal(stopped.pages[1].error, 'size')
   assert.equal(stopped.truncated, true)
-  assert.deepEqual(stopped.reasons, ['fetch', 'rate-limit'])
+  assert.deepEqual(stopped.reasons, ['size', 'rate-limit'])
   const controller = new AbortController()
   await assert.rejects(
     crawlWithTransport(start, transport, {
@@ -398,6 +404,104 @@ test('cancellation interrupts a renderer that never resolves', async () => {
     }),
     { name: 'AbortError' },
   )
+})
+
+test('discovers the first declared sitemap of the same origin only when asked', async () => {
+  const xml = (path: string) => ({
+    status: 200,
+    body: `<urlset><url><loc>${origin}${path}</loc></url></urlset>`,
+  })
+  const { calls, transport } = site({
+    '/robots.txt': {
+      status: 200,
+      body: [
+        'User-agent: *',
+        'Disallow: /prive',
+        'Sitemap: https://autre.test/plan.xml',
+        `Sitemap: ${origin}/prive/plan.xml`,
+        `Sitemap: ${origin}/plan.xml`,
+        `Sitemap: ${origin}/second.xml`,
+      ].join('\n'),
+    },
+    '/': { status: 200, body: 'Accueil' },
+    '/page': { status: 200, body: 'Page' },
+    '/plan.xml': xml('/page'),
+  })
+  const plain = await crawlWithTransport(start, transport)
+  assert.equal(plain.sitemap, undefined)
+  calls.length = 0
+  const result = await crawlWithTransport(start, transport, { discoverSitemap: true })
+  assert.equal(result.sitemap?.url, origin + '/plan.xml')
+  assert.deepEqual(
+    calls.map((url) => url.slice(origin.length)),
+    ['/robots.txt', '/', '/plan.xml', '/page'],
+  )
+  await assert.rejects(
+    crawlWithTransport(start, transport, { discoverSitemap: true, checkpoint: ':memory:' }),
+    /sitemap/,
+  )
+})
+
+test('un arrêt pendant la lecture du sitemap ne demande plus aucun fichier XML', async () => {
+  const xml = (root: string, entry: string, paths: string[]) => ({
+    status: 200,
+    headers: { 'content-type': 'application/xml' },
+    body: `<${root}>${paths.map((path) => `<${entry}><loc>${start}${path}</loc></${entry}>`).join('')}</${root}>`,
+  })
+  const files = Array.from({ length: 20 }, (_, i) => `plan-${i}.xml`)
+  const stop = new AbortController()
+  const calls: string[] = []
+  const data = await crawlWithTransport(
+    start,
+    async (url) => {
+      const path = url.slice(start.length)
+      calls.push(path)
+      if (path === 'index.xml') return xml('sitemapindex', 'sitemap', files)
+      if (path === files[1]) stop.abort()
+      if (files.includes(path)) return xml('urlset', 'url', ['page-' + files.indexOf(path)])
+      return { status: path ? 404 : 200, body: '' }
+    },
+    { sitemap: start + 'index.xml', finish: stop.signal },
+  )
+  assert.deepEqual(calls, ['robots.txt', '', 'index.xml', files[0], files[1]])
+  assert.deepEqual(data.reasons, ['stopped'])
+  assert.deepEqual(data.sitemap?.urls, [start + 'page-0', start + 'page-1'])
+  assert.deepEqual([data.sitemap?.skipped, data.sitemap?.errors], [18, []])
+  // Les fichiers non lus viennent de l’arrêt, pas d’un défaut du site.
+  const { state } = technicalAudit(data)
+  assert.equal(state('sitemap_skipped', start), 'unknown')
+  assert.equal(state('sitemap_unreadable', start), 'clear')
+  assert.equal(state('sitemap_missing', start), 'unknown')
+})
+
+test('finish keeps the pages already read and reports a partial crawl', async () => {
+  const { transport } = site({
+    '/': { status: 200, body: '<a href="/a">A</a><a href="/b">B</a>' },
+    '/a': { status: 200, body: 'A' },
+    '/b': { status: 200, body: 'B' },
+  })
+  const stop = new AbortController()
+  const partial = await crawlWithTransport(start, transport, {
+    finish: stop.signal,
+    onPage: ({ url }) => url.endsWith('/a') && stop.abort(),
+  })
+  assert.deepEqual(
+    partial.pages.map((p) => p.url),
+    [start, origin + '/a'],
+  )
+  assert.equal(partial.truncated, true)
+  assert.deepEqual(partial.reasons, ['stopped'])
+  // La page de départ est lue même si l’arrêt précède la première réponse.
+  const first = await crawlWithTransport(start, transport, { finish: AbortSignal.abort() })
+  assert.equal(first.pages.length, 1)
+  // Un arrêt demandé après la dernière page ne rend pas la visite partielle.
+  const late = new AbortController()
+  const complete = await crawlWithTransport(start, transport, {
+    finish: late.signal,
+    onPage: ({ url }) => url.endsWith('/b') && late.abort(),
+  })
+  assert.equal(complete.pages.length, 3)
+  assert.deepEqual(complete.reasons, [])
 })
 
 test('sitemap discovery runs after natural navigation and respects budgets and robots', async () => {

@@ -16,7 +16,16 @@ Le parcours Electron utilise des profils temporaires. Il vérifie la démonstrat
 
 Pour tester le comportement en intégration continue, exécuter `node src/cli.ts check --demo`. **Le code 1 est attendu** avec la règle par défaut. Deux nouveaux liens pointent vers une même cible 404. La commande `compare` produit le rapport et renvoie 0 si le traitement réussit.
 
-## Ajouter un contrôle SEO
+## Ajouter un contrôle à l’audit technique
+
+1. Déclarer la règle dans [`src/technical-rules.ts`](src/technical-rules.ts), avec sa gravité, son périmètre et une correction. L’évaluer dans `src/technical-page.ts`, `src/technical-graph.ts` ou `src/technical-resources.ts`. Une donnée absente donne `undefined`, donc « inconnu ».
+2. Si la règle demande un nouveau relevé, l’ajouter dans `src/technical-collect.ts` **et** dans `native/src/html_technical.rs`. Compléter ensuite [`tests/fixtures/technical.json`](tests/fixtures/technical.json). Le banc de parité y compare les deux moteurs.
+3. Tester un cas correct, un défaut et un cas inconnu dans `tests/technical-rules.test.ts`. Un test échoue tant qu’une règle n’a pas de cas en défaut.
+4. Ajouter le code dans [`docs/audit.md`](docs/audit.md). Un test compare la page aux règles.
+
+La preuve cite une URL et une mesure, jamais le texte du site.
+
+## Ajouter un filtre ou une comparaison
 
 1. Décrire le cas utilisateur et la différence entre observation, recommandation et absence de données.
 2. Ajouter des pages HTML fictives ou un graphe minimal dans `tests/`. Tester le cas normal, l’anomalie et la couverture partielle.

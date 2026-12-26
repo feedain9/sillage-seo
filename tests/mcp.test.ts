@@ -1,51 +1,22 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import test, { type TestContext } from 'node:test'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import test from 'node:test'
 import { demo, demoBefore, demoSeed } from '../src/demo.ts'
 import { createMcpServer } from '../src/mcp.ts'
+import { auditRules } from '../src/technical-audit.ts'
+import { call, directory, memory, reject, stdio } from './mcp-client.ts'
 
-function directory(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), 'sillage-mcp-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  return dir
-}
-
-async function stdio(t: TestContext, ...args: string[]) {
-  const client = new Client({ name: 'sillage-smoke', version: '1.0' })
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [join(import.meta.dirname, '../src/cli.ts'), 'mcp', ...args],
-    env: {},
-  })
-  t.after(() => client.close())
-  await client.connect(transport)
-  return client
-}
-
-async function call(client: Client, name: string, args: Record<string, unknown> = {}) {
-  const response = await client.callTool({ name, arguments: args })
-  assert.ok(!response.isError, JSON.stringify(response.content))
-  assert.ok(response.structuredContent)
-  assert.deepEqual(response.content, [
-    { type: 'text', text: JSON.stringify(response.structuredContent) },
-  ])
-  return response.structuredContent as Record<string, unknown>
-}
-async function reject(client: Client, name: string, args: Record<string, unknown> = {}) {
-  assert.equal((await client.callTool({ name, arguments: args })).isError, true)
-}
-
-test('MCP stdio réel · négociation, découverte et interrogation des sept outils hors ligne', async (t) => {
-  const client = await stdio(t)
+test('MCP stdio réel · négociation, découverte et interrogation des onze outils hors ligne', async (t) => {
+  const client = await stdio(t, [])
   assert.equal(client.getServerVersion()?.name, 'sillage')
   const { tools } = await client.listTools()
   assert.deepEqual(tools.map((t) => t.name).sort(), [
+    'audit_changes',
+    'audit_findings',
+    'audit_overview',
+    'audit_rules',
     'audit_summary',
     'compare_runs',
     'get_links',
@@ -77,7 +48,7 @@ test('MCP stdio réel · négociation, découverte et interrogation des sept out
   assert.deepEqual(diff.verdict, { status: 'fail', count: 2, threshold: 0 })
   await reject(client, 'crawl_site', { url: demoSeed })
   await reject(client, 'list_pages', { limit: 51 })
-  await reject(client, 'list_pages', { status: [700] })
+  await reject(client, 'list_pages', { status: [1000] })
   await reject(client, 'list_pages', { filters: ['__proto__'] })
   await reject(client, 'audit_summary', { path: 'other.json' })
   await reject(client, 'get_page', { page: 'file:///etc/hosts' })
@@ -93,12 +64,12 @@ test('MCP stdio · capture explicite masquée, référence seulement si fournie'
   example.pages[0].canonical = demoSeed + '?private=original'
   writeFileSync(path, JSON.stringify(example))
   writeFileSync(old, JSON.stringify(await demoBefore()))
-  const masked = await stdio(t, '--snapshot', path)
+  const masked = await stdio(t, ['--snapshot', path])
   assert.equal((await call(masked, 'audit_summary')).beforeAvailable, false)
   assert.doesNotMatch(JSON.stringify(await call(masked, 'get_page', { page: 'p1' })), /original/)
   await reject(masked, 'compare_runs')
   await reject(masked, 'compare_runs', { before: old })
-  const visible = await stdio(t, '--snapshot', path, '--before', old, '--include-query')
+  const visible = await stdio(t, ['--snapshot', path, '--before', old, '--include-query'])
   assert.match(JSON.stringify(await call(visible, 'get_page', { page: 'p1' })), /original/)
   assert.equal((await call(visible, 'compare_runs', { check: 'title', change: 'new' })).total, 1)
 })
@@ -121,7 +92,7 @@ test('MCP stdio · deux captures SQLite anciennes, sans migration ni accès à u
     db.close()
   }
   const bytes = readFileSync(path)
-  const client = await stdio(t, '--history', path, '--id', '3', '--before-id', '5')
+  const client = await stdio(t, ['--history', path, '--id', '3', '--before-id', '5'])
   const summary = await call(client, 'audit_summary')
   assert.equal(summary.created, (await demo()).created)
   assert.equal(summary.source, 'history')
@@ -172,11 +143,7 @@ test('crawl optionnel sous plafond et origine explicites, aucune écriture, prem
       }
     },
   )
-  const client = new Client({ name: 'sillage-test', version: '1.0' })
-  const [a, b] = InMemoryTransport.createLinkedPair()
-  await server.connect(a)
-  await client.connect(b)
-  t.after(() => client.close())
+  const client = await memory(t, server)
   const tool = (await client.listTools()).tools.find((t) => t.name === 'crawl_site')
   assert.equal(tool?.annotations?.readOnlyHint, false)
   assert.equal(tool?.annotations?.openWorldHint, true)
@@ -194,7 +161,7 @@ test('crawl optionnel sous plafond et origine explicites, aucune écriture, prem
   await reject(client, 'crawl_site', { url: demoSeed, checkpoint: '/tmp/foo' })
   assert.deepEqual(requests, [])
   const response = await call(client, 'crawl_site', { url: demoSeed })
-  assert.equal(response.beforeAvailable, true)
+  assert.equal(response.beforeAvailable, false) // La démo ne sert jamais de référence à un site réel.
   assert.equal(response.source, 'crawl')
   assert.equal(response.pages, 7)
   const failure = await client.callTool({ name: 'crawl_site', arguments: { url: demoSeed } })
@@ -202,4 +169,133 @@ test('crawl optionnel sous plafond et origine explicites, aucune écriture, prem
   assert.doesNotMatch(JSON.stringify(failure), /divulguer/)
   assert.equal((await call(client, 'audit_summary')).pages, 7)
   assert.deepEqual(requests, [demoSeed, demoSeed])
+})
+
+test('Audit technique · priorités, pagination et preuves contextualisées jusque dans get_page', async (t) => {
+  const client = await stdio(t, ['--demo'])
+  const overview = await call(client, 'audit_overview', { limit: 1 })
+  assert.equal(overview.source, 'demo')
+  assert.equal(overview.ruleCount, Object.keys(auditRules).length)
+  const categories = new Set(Object.values(auditRules).map((rule) => rule.category))
+  assert.equal((overview.categories as unknown[]).length, categories.size)
+  assert.equal(overview.nextOffset, 1)
+  assert.match(JSON.stringify(overview.rows), /"severity":"error"/)
+  // Les priorités d’un dossier suivent ses compteurs, pas ceux du site entier.
+  const folder = await call(client, 'audit_overview', { pathPrefix: '/liv' })
+  const ranks = (folder.rows as { severity: string; affected: number }[]).map((row) => [
+    ['error', 'warning', 'notice'].indexOf(row.severity),
+    -row.affected,
+  ])
+  assert.ok(ranks.length > 3)
+  assert.deepEqual(
+    ranks,
+    ranks.toSorted((a, b) => a[0] - b[0] || a[1] - b[1]),
+  )
+  const catalog = await call(client, 'audit_rules', { category: 'images' })
+  assert.equal(catalog.total, 4)
+  assert.match(JSON.stringify(catalog.rows), /"scope":/)
+  await reject(client, 'audit_findings', { state: 'unknown' })
+  const unknown = await call(client, 'audit_findings', { code: 'http_4xx', state: 'unknown' })
+  assert.equal(unknown.total, 1)
+  assert.match(JSON.stringify(unknown.rows), /prive/)
+  const broken = await call(client, 'audit_findings', { code: 'broken_link', limit: 1 })
+  assert.equal(broken.total, 4)
+  assert.equal(broken.affectedUrls, 4)
+  assert.equal(broken.nextOffset, 1)
+  const detail = await call(client, 'audit_findings', { page: '/collection', code: 'broken_link' })
+  assert.equal(detail.total, 1)
+  assert.match(JSON.stringify(detail.rows), /lampe-iris/)
+  assert.match(JSON.stringify(detail.rows), /"status":404/)
+  // La correction est décrite une fois par contrôle, pas à chaque preuve.
+  assert.doesNotMatch(JSON.stringify(detail.rows), /fix/)
+  assert.match(JSON.stringify(detail.rules), /"broken_link":\{.*"fix":/)
+  const image = await call(client, 'audit_findings', { category: 'images', pathPrefix: '/banc' })
+  assert.deepEqual(
+    (image.rows as { code: string }[]).map((row) => row.code),
+    ['image_broken', 'image_alt_missing'],
+  )
+  const alt = await call(client, 'get_page', { page: '/banc-aube' })
+  assert.match(JSON.stringify(alt.technical), /"missingAlt":1/)
+  const lang = await call(client, 'audit_findings', { code: 'hreflang_return_missing' })
+  assert.equal(lang.total, 1)
+  assert.match(JSON.stringify(lang.rows), /collection/)
+  const changes = await call(client, 'audit_changes', { code: 'http_4xx', change: 'new' })
+  assert.equal(changes.total, 1)
+  assert.match(JSON.stringify(changes.rows), /lampe-iris/)
+  assert.deepEqual(changes.counts, { new: 1, persistent: 1, resolved: 1, unknown: 0 })
+  const photo = await call(client, 'audit_changes', { code: 'image_broken' })
+  assert.deepEqual(photo.counts, { new: 1, persistent: 0, resolved: 0, unknown: 0 })
+  for (const code of ['constructor', '__proto__', 'inconnu'])
+    await reject(client, 'audit_rules', { code }, /Code inconnu|match/)
+  await reject(client, 'audit_findings', { code: 'broken_links' }, /broken_link/)
+  await reject(client, 'audit_findings', { category: 'constructor' }, /Catégorie inconnue/)
+  await reject(client, 'audit_findings', { offset: -1 })
+  await reject(client, 'audit_overview', { site: 'https://example.test' })
+  await reject(client, 'audit_changes', { change: 'maybe' })
+})
+
+test('Audit technique · inconnues historiques, retrait des paramètres et périmètre de comparaison', async (t) => {
+  const dir = directory(t)
+  const path = join(dir, 'after.json')
+  const before = join(dir, 'before.json')
+  const data = await demo()
+  const original = structuredClone(data)
+  for (const p of original.pages) delete p.technical
+  data.pages = data.pages.filter((p) => p.status !== 404)
+  data.truncated = true
+  const page = data.pages.find((p) => p.url.endsWith('/tables'))!
+  page.url += '?token=prive-1'
+  page.technical!.hreflang[0].url += '?secret=prive-2'
+  page.technical!.missingAlt = page.technical!.images = 1
+  writeFileSync(path, JSON.stringify(data))
+  writeFileSync(before, JSON.stringify(original))
+  const client = await stdio(t, ['--snapshot', path, '--before', before])
+  for (const [name, args] of [
+    ['audit_findings', {}],
+    ['get_page', { page: '/tables' }],
+    ['audit_changes', {}],
+  ] as const)
+    assert.doesNotMatch(JSON.stringify(await call(client, name, args)), /prive-[12]/)
+  const diff = await call(client, 'audit_changes', { code: 'http_4xx' })
+  assert.equal(diff.partial, true)
+  assert.deepEqual(diff.counts, { new: 0, persistent: 0, resolved: 0, unknown: 2 })
+  assert.equal(
+    (await call(client, 'audit_changes', { code: 'image_alt_missing', change: 'new' })).total,
+    0,
+  )
+  const snapshot = await stdio(t, ['--snapshot', before])
+  await reject(snapshot, 'audit_changes')
+  assert.match(
+    JSON.stringify((await call(snapshot, 'audit_rules', { code: 'image_alt_missing' })).rows),
+    /"unknown":17/,
+  )
+  original.seed = original.pages[1].url
+  writeFileSync(before, JSON.stringify(original))
+  await reject(await stdio(t, ['--snapshot', path, '--before', before]), 'audit_changes')
+})
+
+test('MCP · sitemap contraint, invalidation de l’analyse et référence du second crawl', async (t) => {
+  let runs = 0
+  const server = await createMcpServer(['--allow-origin', demoSeed], async (_, opts) => {
+    assert.equal(opts?.sitemap, demoSeed + 'sitemap.xml')
+    runs++
+    return runs === 1 ? demoBefore() : demo()
+  })
+  const client = await memory(t, server)
+  assert.equal((await call(client, 'audit_findings', { code: 'title_missing' })).total, 1)
+  const args = { url: demoSeed, sitemap: demoSeed + 'sitemap.xml' }
+  for (const sitemap of [
+    'https://other.test/x',
+    'https://user@maison-orme.test/x',
+    'file:///x',
+    args.sitemap + '?private=1',
+    args.sitemap + '#fragment',
+  ])
+    await reject(client, 'crawl_site', { url: demoSeed, sitemap })
+  assert.equal(runs, 0)
+  assert.equal((await call(client, 'crawl_site', args)).beforeAvailable, false)
+  assert.equal((await call(client, 'audit_findings', { code: 'title_missing' })).total, 0)
+  await reject(client, 'audit_changes')
+  assert.equal((await call(client, 'crawl_site', args)).beforeAvailable, true)
+  assert.equal((await call(client, 'audit_changes', { code: 'title_missing', change: 'new' })).total, 1)
 })

@@ -1,6 +1,6 @@
 # Feuille de route
 
-**La version 0.4 couvre le parcours de la découverte d’une erreur à sa vérification lors de la visite suivante.** Les [versions publiques](https://github.com/feedain9/sillage-seo/releases) ciblent les Mac Apple Silicon. Les paquets de test sont signés localement. Les pistes de la prochaine étape restent à prioriser avec les utilisateurs.
+**La version 0.5, en bêta, ajoute l’audit technique complet et les agents au parcours de la 0.4, de la découverte d’une erreur à sa vérification.** Les [versions publiques](https://github.com/feedain9/sillage-seo/releases) ciblent les Mac Apple Silicon. Les paquets de test sont signés localement. Les pistes de la prochaine étape restent à prioriser avec les utilisateurs.
 
 ## 0.1 · Du crawl au diagnostic vérifiable
 
@@ -49,7 +49,6 @@ Les [mesures et plafonds](performance.md) précisent les conditions de l’essai
 Tester deux déploiements autorisés, avec le même périmètre et le même mode de rendu. Mesurer la fréquence des contrôles incertains, le coût des ressources JavaScript, les coupures liées aux plafonds et le temps nécessaire pour vérifier les corrections. Évaluer ensuite les améliorations suivantes.
 
 - Importer des listes d’URL. Rapprocher les URL de deux environnements ou de deux modes de rendu avec une correspondance explicite.
-- Distinguer les contenus proches, les canoniques contradictoires, les hreflang non réciproques, les erreurs JSON-LD et les images sans alternative.
 - Réduire le volume de données transféré à l’interface pour les sites denses et mesurer la latence sur les plus gros rapports.
 
 ## 0.4 · Questions composées et connecteurs
@@ -63,12 +62,24 @@ Tester deux déploiements autorisés, avec le même périmètre et le même mode
 | [Planification](automatisation.md) | Vérifier le rattrapage d’une visite manquée et l’archivage. |
 | [Rapports](rapports.md) | Préparer et relire le même bilan en HTML et PDF hors ligne. |
 
+## 0.5 · Audit technique et agents
+
+Livrée en bêta dans [Sillage Native](native.md). La version classique la recevra avec sa prochaine publication.
+
+| Fonction livrée | Scénario de vérification |
+|---|---|
+| [Audit technique de 124 contrôles](audit.md) | Sur la démonstration, ouvrir **Liens internes** et retrouver les quatre liens vers `/lampe-iris` et `/catalogue.pdf`. Un site sans défaut ne déclenche aucune règle dans les tests et chacune a son cas en défaut. |
+| Contenus proches, canoniques contradictoires, hreflang non réciproques, images sans alternative | Mêmes tests, avec deux moteurs qui doivent relever les mêmes signaux. |
+| Images, CSS et JavaScript | Sur la démonstration, ouvrir **Images** et retrouver l’image introuvable et la photo de 1,8 Mio. Un test suspend la visite pendant un fichier et la reprend sans redemander les autres. |
+| [Agents par projet](mcp.md) | Installer une fois, autoriser un site dans un worktree, le retrouver dans un autre et retirer l’accès sans reconnexion. |
+
 ## Pistes pour la suite
 
-1. **Du constat au correctif.** Sur un dépôt de site explicitement choisi, relier la source d’un lien cassé à un fichier ou un modèle. Montrer les preuves et les incertitudes. Tester le changement dans une branche isolée et demander validation avant publication d’une demande de fusion.
-2. **Qualité des mesures.** Confronter les rapprochements à des propriétés Google autorisées et étudier CrUX en distinguant données de terrain et tests de laboratoire.
-3. **Surveillance.** Étudier un service macOS facultatif pour les visites lorsque la fenêtre est fermée, la rétention des historiques et les notifications de régression.
-4. **Assistant.** Mesurer les erreurs d’interprétation du français. Proposer le partage de passages choisis avec aperçu et vérifier la résistance aux consignes insérées dans les pages.
+1. **Sites en développement.** Permettre à un agent d’auditer un serveur local ou une préproduction, avec une autorisation distincte des sites publics.
+2. **Du constat au correctif.** Un agent peut déjà relier un constat au code du dépôt. Mesurer la justesse de ce lien sur plusieurs gabarits, puis proposer une demande de fusion vérifiée par un nouveau crawl.
+3. **Qualité des mesures.** Confronter les rapprochements à des propriétés Google autorisées et étudier CrUX en distinguant données de terrain et tests de laboratoire.
+4. **Surveillance.** Étudier un service macOS facultatif pour les visites lorsque la fenêtre est fermée, la rétention des historiques et les notifications de régression.
+5. **Assistant.** Mesurer les erreurs d’interprétation du français. Proposer le partage de passages choisis avec aperçu et vérifier la résistance aux consignes insérées dans les pages.
 
 ## Distribution et maintenance
 

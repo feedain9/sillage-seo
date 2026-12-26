@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, CodeXml, FileCode2, X } from 'lucide-react'
+import { Check, CodeXml, FileCode2, Images, X } from 'lucide-react'
+import { maxResources } from '../src/technical-collect.ts'
 import type { ScanConfig } from './bridge.ts'
 
 export function ScanOptions({
@@ -13,6 +14,7 @@ export function ScanOptions({
 }) {
   const [javascript, setJavascript] = useState(config.javascript)
   const [sitemap, setSitemap] = useState(config.sitemap ?? '')
+  const [resources, setResources] = useState(!!config.resources)
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const node = dialog.current!
@@ -24,7 +26,7 @@ export function ScanOptions({
       <form
         onSubmit={(event) => {
           event.preventDefault()
-          save({ javascript, sitemap: sitemap.trim() || undefined })
+          save({ javascript, sitemap: sitemap.trim() || undefined, resources })
         }}
       >
         <div>
@@ -49,6 +51,21 @@ export function ScanOptions({
         <p>
           Indique un chemin ou une adresse du même site. Sillage explore d’abord les liens, puis les URL
           supplémentaires du sitemap dans la limite choisie.
+        </p>
+        <label htmlFor="files">
+          <Images size={17} />
+          Images, CSS et JavaScript
+          <input
+            id="files"
+            type="checkbox"
+            checked={resources}
+            onChange={(e) => setResources(e.target.checked)}
+          />
+        </label>
+        <p>
+          Sillage demande aussi les fichiers du même site utilisés par les pages, {maxResources} au
+          plus. L’audit signale ceux qui manquent, pèsent trop lourd ou se chargent mal. La visite dure
+          plus longtemps.
         </p>
         {window.sillage.native ? (
           <p>

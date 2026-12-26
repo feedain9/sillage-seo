@@ -83,8 +83,25 @@ try {
   }
   console.log('OK · questions combinées, preuves, audit GEO et rapports HTML et PDF')
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1080, 680))
-  for (const name of ['Planification', 'Rapports', 'Audit GEO', 'Serveur MCP']) {
+  await click('Audit technique')
+  await win.getByLabel('Thème du contrôle').selectOption('links')
+  await win.getByLabel('Résultat du contrôle').selectOption('error')
+  await win.getByLabel('Rechercher un contrôle').fill('broken_link')
+  await win.getByRole('button', { name: /Lien interne en erreur/ }).click()
+  assert.equal(await win.locator('.proofItem').count(), 4)
+  assert.match(await win.locator('.auditProofs details').textContent(), /audit_findings.+broken_link/)
+  await shot('preuves-techniques')
+  await win.locator('.proofTarget button').filter({ hasText: '/lampe-iris' }).first().click()
+  await win
+    .getByRole('dialog')
+    .getByText('https://maison-orme.test/lampe-iris', { exact: true })
+    .waitFor()
+  await click('Fermer la fiche')
+  await click('Outils')
+  for (const name of ['Planification', 'Rapports', 'Audit GEO', 'Audit technique', 'Serveur MCP']) {
     await click(name)
+    if (name === 'Audit technique') await shot('audit-technique')
+    if (name === 'Serveur MCP') await shot('installation-mcp')
     assert.equal(
       await win.locator('.toolScroll').evaluate((el) => el.scrollWidth <= el.clientWidth),
       true,
@@ -92,6 +109,51 @@ try {
     )
   }
   const { server } = await win.evaluate(() => window.sillage.mcpPaths())
+  const install = win.locator('.connectorRow>code').first()
+  assert.equal(await install.innerText(), "node '" + server + "' install")
+  const snippet = win.locator('.mcpManual .connectorRow>code')
+  await click('Codex')
+  assert.match(await snippet.innerText(), /^codex mcp add sillage -- .* --workspace$/)
+  await click('Claude Code')
+  assert.match(
+    await snippet.innerText(),
+    /^claude mcp add --transport stdio --scope local sillage -- .* --workspace$/,
+  )
+  await click('Paradev')
+  assert.match(
+    await snippet.innerText(),
+    /^pdev mcp add sillage --local --exposure direct -- .* --workspace$/,
+  )
+  const origin = win.getByLabel('Origine autorisée')
+  for (const invalid of [
+    'https://example.test/path',
+    'https://other@example.test',
+    'https://example.test/?q',
+  ]) {
+    await origin.fill(invalid)
+    await win.getByRole('alert').waitFor()
+    assert.equal(await win.locator('.connectorRow>code').count(), 2)
+  }
+  await origin.fill('https://example.test/')
+  await win.getByLabel('Limite par crawl').selectOption('500')
+  assert.equal(
+    await win.locator('.connectorRow>code').nth(1).innerText(),
+    "node '" + server + "' site 'https://example.test' --max-pages 500",
+  )
+  await shot('serveur-mcp')
+  await click('JSON · stdio')
+  assert.deepEqual(JSON.parse(await snippet.innerText()).mcpServers.sillage.args, [
+    server,
+    '--workspace',
+  ])
+  await win.getByLabel('Source MCP').selectOption('demo')
+  await click('VS Code')
+  assert.deepEqual(JSON.parse(await snippet.innerText()).servers.sillage, {
+    type: 'stdio',
+    command: 'node',
+    args: [server, '--demo'],
+  })
+  console.log('OK · audit technique, preuves, Codex, Claude Code, Paradev, JSON et VS Code')
   const client = new Client({ name: 'sillage-smoke', version: '1' })
   try {
     await client.connect(
@@ -105,6 +167,10 @@ try {
     const result = await client.callTool({ name: 'audit_summary', arguments: {} })
     assert.ok(!result.isError)
     assert.match(JSON.stringify(result.content), /24/)
+    const proof = await client.callTool({ name: 'audit_findings', arguments: { code: 'broken_link' } })
+    assert.ok(!proof.isError)
+    assert.equal(proof.structuredContent.affectedUrls, 4)
+    assert.match(JSON.stringify(proof.content), /lampe-iris/)
   } finally {
     await client.close()
   }

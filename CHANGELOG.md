@@ -1,5 +1,16 @@
 # Historique des versions
 
+## Sillage Native 0.5.0-beta.4 · 26 décembre 2026
+
+- **Audit technique.** 124 contrôles en 17 thèmes signalent les liens cassés, redirections, canoniques, hreflang, textes proches, images, en-têtes de sécurité et données structurées. Chaque constat donne l’URL en preuve et la correction. Une donnée manquante reste « inconnue ». La [page de l’audit](docs/audit.md) compare cette couverture aux listes publiques d’Ahrefs et de Semrush.
+- **Agents.** `sillage-mcp install` configure Codex, Claude Code et Paradev en une fois, pour tous les projets. L’agent demande l’accord de la personne avant d’explorer un site. Le choix vaut pour le dépôt et tous ses worktrees. Quinze outils permettent d’auditer, de relire les audits enregistrés et de vérifier une correction. Ils répondent aussi [en ligne de commande et en HTTP local](docs/mcp.md).
+- **Images, CSS et JavaScript.** Une option demande une fois chaque fichier du site, 500 au plus. Elle repère les fichiers introuvables, lourds, sans compression ou sans cache.
+- **Mise à niveau.** Terminer dans la bêta 3 toute visite suspendue, car la bêta 4 ne la reprend pas et propose seulement de la supprimer. Les audits enregistrés restent lisibles. Les nouveaux contrôles y sont « inconnus » jusqu’au prochain crawl.
+- Correction de liens et de textes perdus par le moteur Rust quand une balise de lien n’était pas fermée autour d’un bloc.
+- Correction de règles robots.txt ignorées par le moteur Rust quand le fichier contient une marque d’ordre des octets ailleurs qu’au début.
+- Correction d’une visite suspendue illisible quand les fichiers temporaires de SQLite avaient disparu.
+- Correction d’un audit impossible à enregistrer quand une page répond avec un code hors norme, comme HTTP 999.
+
 ## Sillage Native 0.5.0-beta.3 · 20 décembre 2026
 
 - Le crawl lancé depuis la fenêtre Tauri se déroule entièrement en Rust. Le moteur gère HTTP et HTTPS, les directives de robots, les sitemaps XML et gzip, les métadonnées HTML, les empreintes de texte et les signaux GEO.

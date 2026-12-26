@@ -24,6 +24,30 @@ window.addEventListener('DOMContentLoaded', async () => {
       '24 lignes absentes ' + document.querySelector('.notice')?.innerText,
     )
     check(document.querySelector('.modelTrigger')?.textContent.includes('Analyse locale'), 'mode local')
+    async function click(label) {
+      const match = () =>
+        [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label)
+      await wait(match, label)
+      match().click()
+    }
+    await click('Outils')
+    await click('Audit technique')
+    await wait(() => document.querySelectorAll('.auditControl').length === 124, 'catalogue technique')
+    document.querySelector('.auditControl button').click()
+    await wait(() => document.querySelectorAll('.proofItem').length === 4, 'preuves de liens cassés')
+    check(
+      document.querySelector('.auditProofs details').textContent.includes('broken_link'),
+      'consigne MCP',
+    )
+    await click('Serveur MCP')
+    await click('Paradev')
+    await wait(
+      () =>
+        document.querySelector('.mcpManual code')?.textContent.includes('pdev mcp add sillage') &&
+        document.querySelector('.connectorRow code').textContent.endsWith(' install'),
+      'Paradev',
+    )
+    await click('Retour au crawl')
     const demo = await api.open(0)
     check(demo.report.duplicates.length > 0 && demo.report.loops.length, 'analyse de démo')
     check((await api.ask(0, 'Montre les 301', 'local')).count === 2, 'chat local')
@@ -31,8 +55,10 @@ window.addEventListener('DOMContentLoaded', async () => {
       (await api.ask(0, 'Quels liens vers des 404 sont nouveaux ?', 'local')).focus.baseline === -1,
       'comparaison',
     )
-    const scan = await api.scan('https://sillage.test/', 20, { javascript: false })
+    const scan = await api.scan('https://sillage.test/', 20, { javascript: false, resources: true })
     check(scan.data.pages.length === 3 && scan.report.duplicates.length === 1, 'analyse du crawl')
+    check(scan.data.pages[0].technical?.titleCount === 1, 'mesures HTML natives')
+    check(scan.data.pages[0].resources?.checked[0].status === 404, 'contrôle des fichiers')
     check((await api.list()).length === 1 && !(await api.pending()), 'historique')
     check((await api.open(scan.id)).data.pages[2].status === 404, 'lecture')
     check(

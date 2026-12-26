@@ -115,6 +115,27 @@ test('parameter changes and an altered frontier cannot trigger requests on resum
   assert.deepEqual(calls, [])
 })
 
+test('un crawl commencé par une autre version reste visible, sans pouvoir reprendre', async (t) => {
+  const checkpoint = pathFor(t)
+  await suspend(checkpoint)
+  const db = new DatabaseSync(checkpoint)
+  try {
+    db.exec("UPDATE session SET version='0.4'")
+  } finally {
+    db.close()
+  }
+  // La fenêtre a besoin de ces données pour proposer sa suppression.
+  assert.deepEqual(pending(checkpoint), {
+    seed,
+    limit: 20,
+    javascript: false,
+    total: 1,
+    outdated: true,
+  })
+  const transport: Transport = async () => assert.fail('requête envoyée')
+  await assert.rejects(crawlWithTransport(seed, transport, { checkpoint }), /Supprime-le/)
+})
+
 test('an aborted renderer or failed initial request leaves the current page retryable', async (t) => {
   const checkpoint = pathFor(t)
   const controller = new AbortController()

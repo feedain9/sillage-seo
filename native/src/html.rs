@@ -1,26 +1,62 @@
 //! Extraction SEO à partir du HTML reçu. Seule l'empreinte du texte normalisé
 //! est conservée dans la capture, avec les compteurs et métadonnées publics.
+use crate::similarity::fingerprint;
 use ego_tree::{iter::Edge, NodeRef};
 use regex::Regex;
-use scraper::{Html, Node};
+use scraper::{node::Element, Html, Node};
+use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 use unicode_normalization::{is_nfc_quick, IsNormalized, UnicodeNormalization};
 use url::Url;
 
 #[path = "html_geo.rs"]
 mod geo;
+#[path = "html_technical.rs"]
+pub(crate) mod technical;
 
-const HTML_NS: &str = "http://www.w3.org/1999/xhtml";
 const MAX_FIELD: usize = 2_048;
 const MAX_URL: usize = 4_096;
 const MAX_LINKS: usize = 1_000;
+// Des balises imbriquées à l’infini ne doivent pas multiplier les parcours du même contenu.
+const MAX_ANCHOR_NODES: usize = 200;
+const MAX_CONTAINERS: usize = 8;
+// Conteneurs que les applications JavaScript remplissent après le chargement.
+const APP_ROOTS: [&str; 7] = [
+    "root",
+    "app",
+    "__next",
+    "__nuxt",
+    "___gatsby",
+    "q-app",
+    "svelte",
+];
+
+#[derive(Deserialize)]
+struct Requirement {
+    #[serde(rename = "in")]
+    parents: Option<Vec<String>>,
+    need: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Tables {
+    anchors: HashSet<String>,
+    schema_parts: HashSet<String>,
+    schema: HashMap<String, Requirement>,
+}
+
+/// Listes communes aux deux moteurs, embarquées à la compilation.
+static TABLES: LazyLock<Tables> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../src/audit-tables.json")).expect("audit-tables.json")
+});
 
 // Whitespace and UTF-16 lengths here match ECMAScript so a page keeps the
 // same fingerprint and metadata when compared with an earlier Node audit.
-fn space(c: char) -> bool {
+pub(crate) fn space(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 
@@ -56,23 +92,37 @@ fn append_words(out: &mut String, text: &str) {
     }
 }
 
+pub(crate) static WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\p{L}\p{N}][\p{L}\p{N}\p{M}'’-]*").unwrap());
+
 fn words(text: &str, limit: usize) -> usize {
-    static WORD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[\p{L}\p{N}][\p{L}\p{N}\p{M}'’-]*").unwrap());
     WORD.find_iter(text).take(limit).count()
 }
 
-fn noindex(value: &str) -> bool {
+fn nfc(text: String) -> String {
+    if text.is_ascii() || is_nfc_quick(text.chars()) == IsNormalized::Yes {
+        text
+    } else {
+        text.nfc().collect()
+    }
+}
+
+fn token(value: Option<&str>, word: &str) -> bool {
+    value.is_some_and(|s| s.split(space).any(|s| s.eq_ignore_ascii_case(word)))
+}
+
+/// noindex ou nofollow. « none » demande les deux.
+fn directive(value: &str, name: &str) -> bool {
     value
         .split(|c| space(c) || c == ',')
-        .any(|word| word.eq_ignore_ascii_case("noindex") || word.eq_ignore_ascii_case("none"))
+        .any(|word| word.eq_ignore_ascii_case(name) || word.eq_ignore_ascii_case("none"))
 }
 
 /// A named bot owns all following directives until the next bot or wildcard.
-pub fn header_noindex(value: &str) -> bool {
-    let mut generic = true;
-    value.split(',').any(|mut directive| {
-        if let Some((name, rule)) = directive.split_once(':') {
+pub fn header_directive(value: &str, wanted: &str) -> bool {
+    let mut applies = true;
+    value.split(',').any(|mut rule| {
+        if let Some((name, rest)) = rule.split_once(':') {
             let name = name.trim_matches(space);
             if !name.is_empty()
                 && name
@@ -87,11 +137,11 @@ pub fn header_noindex(value: &str) -> bool {
                 .iter()
                 .any(|special| name.eq_ignore_ascii_case(special))
             {
-                generic = name == "*";
-                directive = rule;
+                applies = name == "*" || name.eq_ignore_ascii_case("googlebot");
+                rule = rest;
             }
         }
-        generic && noindex(directive)
+        applies && directive(rule, wanted)
     })
 }
 
@@ -115,6 +165,10 @@ fn target(base: &Url, raw: Option<&str>) -> Option<Url> {
     resolve(base, raw).filter(|url| within_url_limit(url.as_str()))
 }
 
+fn is_html(el: &Element) -> bool {
+    *el.name.ns == *"http://www.w3.org/1999/xhtml"
+}
+
 // No recursive descent, even when the input contains deeply nested elements.
 fn descendants(root: NodeRef<'_, Node>) -> impl Iterator<Item = NodeRef<'_, Node>> {
     let mut ignored = None;
@@ -127,13 +181,11 @@ fn descendants(root: NodeRef<'_, Node>) -> impl Iterator<Item = NodeRef<'_, Node
         }
         Edge::Open(_) if ignored.is_some() => None,
         Edge::Open(node) => {
-            if node
-                .value()
-                .as_element()
-                .is_some_and(|el| matches!(el.name(), "script" | "style" | "template" | "noscript"))
-            {
+            let tag = node.value().as_element().map(|el| el.name());
+            if matches!(tag, Some("script" | "style" | "template" | "noscript")) {
                 ignored = Some(node.id());
-                return None;
+                // Inspect src, never the script text.
+                return (tag == Some("script")).then_some(node);
             }
             Some(node)
         }
@@ -160,6 +212,58 @@ fn node_text(root: NodeRef<'_, Node>) -> String {
     field(&collapsed)
 }
 
+/// Nom accessible d’un lien. None quand il est masqué ou ne peut pas être établi ici.
+fn anchor_name(link: NodeRef<'_, Node>) -> Option<String> {
+    fn attr(el: &Element, name: &str) -> String {
+        el.attr(name)
+            .unwrap_or_default()
+            .trim_matches(space)
+            .to_owned()
+    }
+    let el = link.value().as_element()?;
+    let label = attr(el, "aria-label");
+    if !label.is_empty() {
+        return Some(label);
+    }
+    if el.attr("aria-labelledby").is_some()
+        || el.attr("hidden").is_some()
+        || attr(el, "aria-hidden") == "true"
+    {
+        return None;
+    }
+    let (mut text, mut image) = (String::new(), String::new());
+    for (visited, node) in descendants(link).enumerate() {
+        if visited == MAX_ANCHOR_NODES {
+            return None;
+        }
+        let el = match node.value() {
+            Node::Text(s) => {
+                text.push_str(s);
+                continue;
+            }
+            Node::Element(el) => el,
+            _ => continue,
+        };
+        if el.name() == "br" {
+            text.push(' ');
+        }
+        if image.is_empty() {
+            image = attr(el, "aria-label");
+        }
+        if image.is_empty() && el.name() == "img" {
+            image = attr(el, "alt");
+        }
+    }
+    let text = text.trim_matches(space);
+    Some(if !text.is_empty() {
+        text.to_owned()
+    } else if !image.is_empty() {
+        image
+    } else {
+        attr(el, "title")
+    })
+}
+
 /// Parse one successful HTML response. The caller supplies the original URL,
 /// the HTTP noindex signal, status and bot permissions.
 pub fn extract(page: &mut Value, html: &str, reasons: &mut BTreeSet<String>) -> Result<(), String> {
@@ -168,7 +272,7 @@ pub fn extract(page: &mut Value, html: &str, reasons: &mut BTreeSet<String>) -> 
         .and_then(|s| Url::parse(s).ok())
         .filter(|url| matches!(url.scheme(), "http" | "https"))
         .ok_or("URL de page invalide.")?;
-    extract_at(page, html, reasons, &url)
+    extract_at(page, html, reasons, &url).map(|_| ())
 }
 
 pub(crate) fn extract_at(
@@ -176,7 +280,7 @@ pub(crate) fn extract_at(
     html: &str,
     reasons: &mut BTreeSet<String>,
     url: &Url,
-) -> Result<(), String> {
+) -> Result<technical::Found, String> {
     if html.len() > 2 * 1024 * 1024 {
         return Err("Document de plus de 2 Mio.".into());
     }
@@ -187,21 +291,42 @@ pub(crate) fn extract_at(
     let mut canonical = String::new();
     let mut headings = Vec::new();
     let mut excluded = page["noindex"].as_bool().unwrap_or(false);
-    let mut seen = HashSet::new();
     let mut links = Vec::new();
-    let mut links_truncated = false;
+    // Position de chaque cible dans links, et présence d’au moins un lien suivi vers elle.
+    let mut positions: HashMap<String, usize> = HashMap::new();
+    let mut followed = Vec::new();
+    let mut technical = technical::Collector::default();
+    let mut containers = 0;
     let mut body = false;
     let mut text = String::new();
     let document = Html::parse_document(html);
+    technical.doctype = document
+        .tree
+        .root()
+        .children()
+        .any(|node| node.value().is_doctype());
     for node in descendants(document.tree.root()) {
         let el = match node.value() {
             Node::Text(s) if body => {
                 append_words(&mut text, s);
                 continue;
             }
-            Node::Element(el) if el.name.ns.as_ref() == HTML_NS => el,
+            Node::Element(el) => el,
             _ => continue,
         };
+        let id = el.attr("id").filter(|s| !s.is_empty());
+        if let Some(id) = id {
+            technical.ids.insert(id.to_owned());
+        }
+        if !is_html(el) {
+            continue;
+        }
+        let from = base.as_ref().unwrap_or(url);
+        technical.inspect(el, from, url, body);
+        if id.is_some_and(|id| APP_ROOTS.contains(&id)) || el.name() == "app-root" {
+            containers += 1;
+            technical.empty_app |= containers <= MAX_CONTAINERS && node_text(node).is_empty();
+        }
         match el.name() {
             "body" => body = true,
             "base" if base.is_none() => {
@@ -219,32 +344,42 @@ pub(crate) fn extract_at(
                 let content = el.attr("content").unwrap_or_default().trim_matches(space);
                 if description.is_empty() && name.eq_ignore_ascii_case("description") {
                     description = field(content);
-                } else if name.eq_ignore_ascii_case("robots") {
-                    excluded |= noindex(content);
+                } else if ["robots", "googlebot"]
+                    .into_iter()
+                    .any(|robot| name.eq_ignore_ascii_case(robot))
+                {
+                    excluded |= directive(content, "noindex");
+                    technical.nofollow |= directive(content, "nofollow");
                 }
             }
-            "link" if canonical.is_empty() => {
-                if el.attr("rel").is_some_and(|rel| {
-                    rel.split(space)
-                        .any(|word| word.eq_ignore_ascii_case("canonical"))
-                }) {
-                    if let Some(href) = target(base.as_ref().unwrap_or(url), el.attr("href")) {
-                        canonical = href.into();
-                    }
+            "link" if canonical.is_empty() && token(el.attr("rel"), "canonical") => {
+                if let Some(href) = target(from, el.attr("href")) {
+                    canonical = href.into();
                 }
             }
-            "a" | "area" if !links_truncated => {
-                let Some(href) = target(base.as_ref().unwrap_or(url), el.attr("href")) else {
+            tag @ ("a" | "area") => {
+                if let Some(name) = el.attr("name").filter(|s| tag == "a" && !s.is_empty()) {
+                    technical.ids.insert(name.to_owned());
+                }
+                let Some(raw) = el.attr("href") else {
                     continue;
                 };
-                if href.origin() != origin || seen.contains(href.as_str()) {
+                technical.link(raw, from, url);
+                let Some(href) = target(from, Some(raw)).filter(|href| href.origin() == origin)
+                else {
                     continue;
+                };
+                if let Some(name) = Some(node).filter(|_| tag == "a").and_then(anchor_name) {
+                    technical.anchor(&name);
                 }
-                if links.len() < MAX_LINKS {
-                    seen.insert(href.as_str().to_owned());
+                let follow = !token(el.attr("rel"), "nofollow");
+                if let Some(&i) = positions.get(href.as_str()) {
+                    followed[i] |= follow;
+                } else if links.len() < MAX_LINKS {
+                    positions.insert(href.as_str().to_owned(), links.len());
+                    followed.push(follow);
                     links.push(Value::String(href.into()));
                 } else {
-                    links_truncated = true;
                     page["linksTruncated"] = true.into();
                     reasons.insert("links".into());
                 }
@@ -252,24 +387,33 @@ pub(crate) fn extract_at(
             _ => {}
         }
     }
+    let text = nfc(text);
+    static FILLER: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?i-u:lorem ipsum)").unwrap());
+    technical.placeholder = FILLER.is_match(&text);
+    technical.nofollow_links = (0..links.len()).filter(|i| !followed[*i]).collect();
+    technical.finish(if canonical.is_empty() {
+        url.as_str()
+    } else {
+        &canonical
+    });
     page["title"] = title.into();
     page["description"] = description.into();
     page["canonical"] = canonical.into();
     page["noindex"] = excluded.into();
     page["h1"] = Value::Array(headings);
     page["links"] = Value::Array(links);
+    page["technical"] = serde_json::json!(technical);
     if page["geo"].is_object() && page["status"] == 200 {
-        page["geo"]["document"] = geo::collect(&document, &origin, base.as_ref().unwrap_or(url));
-    }
-    if !text.is_ascii() && is_nfc_quick(text.chars()) != IsNormalized::Yes {
-        text = text.nfc().collect();
+        let (data, editorial) = geo::collect(&document, &origin, base.as_ref().unwrap_or(url));
+        page["geo"]["document"] = data;
+        page["similarity"] = fingerprint(&nfc(editorial)).into();
     }
     let count = words(&text, usize::MAX);
     page["wordCount"] = count.into();
     if count > 0 {
         page["contentHash"] = format!("{:x}", Sha256::digest(text.as_bytes())).into();
     }
-    Ok(())
+    Ok(technical.found())
 }
 
 #[cfg(test)]
@@ -281,12 +425,146 @@ mod tests {
         json!({"url":"https://exemple.test/", "status":200, "noindex":false, "geo":{"bots":{}}})
     }
 
+    fn fixture() -> Value {
+        serde_json::from_str(include_str!("../../tests/fixtures/technical.json")).unwrap()
+    }
+
+    fn valid(page: &Value) -> bool {
+        technical::valid(page, page["links"].as_array().unwrap().len())
+    }
+
     fn parse(html: &str) -> Value {
         let mut page = page();
         let mut reasons = BTreeSet::new();
         extract(&mut page, html, &mut reasons).unwrap();
         assert!(reasons.is_empty());
         page
+    }
+
+    #[test]
+    fn technical_observations_match_node_without_storing_asset_contents() {
+        let fixture = fixture();
+        let html: String = fixture["markup"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap())
+            .collect();
+        let result = parse(&html);
+        assert_eq!(result["technical"], fixture["expected"]);
+        assert!(valid(&result));
+        assert_eq!(result["title"], "Premier");
+        assert_eq!(result["canonical"], "https://exemple.test/");
+        assert_eq!(result["description"], "Contenu");
+        assert_eq!(result["links"], json!([]));
+        for private in ["privé", "secret", "assets.test", "support@"] {
+            assert!(!result.to_string().contains(private));
+        }
+        let mut http = page();
+        http["url"] = json!("http://exemple.test/");
+        extract(&mut http, &html, &mut BTreeSet::new()).unwrap();
+        assert_eq!(http["technical"]["insecureResources"], 0);
+    }
+
+    #[test]
+    fn every_shared_case_gives_the_same_observations_as_node() {
+        let fixture = fixture();
+        for case in fixture["cases"].as_array().unwrap() {
+            let mut result = page();
+            extract(
+                &mut result,
+                case["html"].as_str().unwrap(),
+                &mut BTreeSet::new(),
+            )
+            .unwrap();
+            assert!(valid(&result), "{}", case["name"]);
+            let missing = result["geo"]["document"]["missing"].clone();
+            for (actual, expected) in [(&result["technical"], "technical"), (&result, "page")] {
+                for (key, value) in case[expected].as_object().into_iter().flatten() {
+                    assert_eq!(&actual[key], value, "{} · {key}", case["name"]);
+                }
+            }
+            if case["missing"].is_array() {
+                assert_eq!(missing, case["missing"], "{}", case["name"]);
+            }
+        }
+        let base = fixture["similarity"]["base"].as_str().unwrap();
+        let result = parse(&format!(
+            "<nav>Accueil Boutique</nav><p>{base}</p><footer>Mentions</footer>"
+        ));
+        assert_eq!(
+            result["similarity"],
+            fixture["similarity"]["expected"]["base"]
+        );
+        assert_eq!(parse("<p>Bref</p>")["similarity"], "");
+    }
+
+    #[test]
+    fn altered_file_checks_are_rejected() {
+        let fixture = fixture();
+        let resources = &fixture["resources"]["expected"][0];
+        let mut result = parse("<p>Bref</p>");
+        result["resources"] = resources.clone();
+        assert!(valid(&result));
+        for (path, value) in [
+            ("/used", json!([1, 0])),
+            ("/used", json!([500])),
+            ("/used", Value::Null),
+            ("/unchecked", json!(-1)),
+            ("/external", Value::Null),
+            (
+                "/checked",
+                Value::Array(vec![resources["checked"][0].clone(); 501]),
+            ),
+            ("/checked/0/url", json!("https://autre.test/a.png")),
+            ("/checked/0/kind", json!("font")),
+            ("/checked/0/status", json!(99)),
+            ("/checked/0/error", json!("texte du site")),
+            ("/checked/0/redirect", json!("javascript:1")),
+            ("/checked/0/bytes", json!(-1)),
+            ("/checked/0/cached", json!("oui")),
+            ("/checked/0/html", Value::Null),
+            ("/checked/0/blocked", json!(["Autre"])),
+        ] {
+            result["resources"] = resources.clone();
+            *result["resources"].pointer_mut(path).unwrap() = value;
+            assert!(!valid(&result), "{path}");
+        }
+        result["resources"] = resources.clone();
+        let file = result["resources"]["checked"][0].as_object_mut().unwrap();
+        file.remove("bytes");
+        assert!(!valid(&result));
+    }
+
+    #[test]
+    fn nested_anchors_are_only_named_within_the_visit_limit() {
+        // Chaque niveau ajoute trois nœuds. Un lien trop profond n’est pas nommé.
+        let result = parse(&"<object><a href='/a'><div id=root>".repeat(2_000));
+        assert_eq!(
+            result["technical"]["emptyAnchors"],
+            MAX_ANCHOR_NODES / 3 + 1
+        );
+        assert_eq!(result["technical"]["emptyApp"], true);
+    }
+
+    #[test]
+    fn technical_limits_distinguish_malformed_and_omitted_variants() {
+        let variant = |path: &str| {
+            format!(r#"<link rel="alternate" hreflang="en-US" href="https://exemple.test/{path}">"#)
+        };
+        let full = variant("us").repeat(32);
+        assert_eq!(parse(&full)["technical"]["hreflangTruncated"], false);
+        for (markup, n) in [
+            (full + &variant("more"), 32),
+            (variant(&"a".repeat(4000)).repeat(9), 8),
+        ] {
+            let result = parse(&markup);
+            let signals = &result["technical"];
+            assert!(valid(&result));
+            assert_eq!(signals["hreflang"].as_array().unwrap().len(), n);
+            assert_eq!(signals["hreflangTruncated"], true);
+            assert_eq!(signals["hreflangInvalid"], 0);
+        }
     }
 
     #[test]
@@ -354,13 +632,18 @@ mod tests {
 
     #[test]
     fn scoped_headers_and_meta_robot_directives() {
-        assert!(!header_noindex("OtherBot: follow, noindex, none"));
-        assert!(!header_noindex("Other: follow, max-snippet: 1, noindex"));
-        assert!(header_noindex("Googlebot: noindex, * : follow, NoIndex"));
-        assert!(header_noindex("max-image-preview: large, NONE"));
-        assert!(!header_noindex("noindex-if-unavailable"));
+        let noindex = |value| header_directive(value, "noindex");
+        assert!(!noindex("OtherBot: follow, noindex, none"));
+        assert!(!noindex("Other: follow, max-snippet: 1, noindex"));
+        assert!(noindex("Other: noindex, * : follow, NoIndex"));
+        assert!(noindex("Other: follow, GOOGLEBOT: noindex"));
+        assert!(noindex("max-image-preview: large, NONE"));
+        assert!(!noindex("noindex-if-unavailable"));
+        assert!(header_directive("none", "nofollow"));
+        assert!(!header_directive("noindex", "nofollow"));
         let result = parse("<meta name=' robots ' content='NOINDEX, follow'>");
         assert_eq!(result["noindex"], true);
+        assert_eq!(result["technical"]["nofollow"], false);
         let mut other = page();
         other["noindex"] = true.into();
         other["status"] = 201.into();
@@ -432,7 +715,7 @@ mod tests {
             result["geo"]["document"],
             json!({
                 "h2":1, "paragraphs":5, "passages":2, "sources":2, "jsonLd":3, "invalidJson":1,
-                "limited":false, "types":["Article","WebPage","Person"]
+                "limited":false, "types":["Article","WebPage","Person"], "missing":[]
             })
         );
         assert!(!result.to_string().contains("Secret JSON"));

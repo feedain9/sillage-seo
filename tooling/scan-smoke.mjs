@@ -2,6 +2,7 @@ import { Schedules } from '../src/schedule.ts'
 import { _electron as electron } from 'playwright-core'
 import { build } from 'esbuild'
 import { cp, mkdtemp, rm } from 'node:fs/promises'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { strict as assert } from 'node:assert'
@@ -54,13 +55,35 @@ try {
   await click(win, 'Options du crawl')
   await win.getByLabel('Sitemap XML').fill('/sitemap.xml')
   await win.getByLabel('Rendu JavaScript').check()
+  await win.getByLabel('Images, CSS et JavaScript').check()
   await click(win, 'Appliquer')
   await click(win, 'Lancer le crawl')
   await win.getByText('1 / 20', { exact: true }).waitFor()
   await click(win, 'Suspendre')
   await win.getByRole('button', { name: 'Reprendre' }).waitFor()
   assert.equal(pending(checkpoint).total, 1)
+  assert.equal(pending(checkpoint).resources, true)
   await current.close()
+  // La même visite, commencée par une version précédente, s’explique et se supprime.
+  const kept = checkpoint + '.copie'
+  await cp(checkpoint, kept)
+  const old = new DatabaseSync(checkpoint)
+  old.exec("UPDATE session SET version='0.4'")
+  old.close()
+  win = await open()
+  await win.getByText(/hydratation\.test vient d’une autre version de Sillage/).waitFor()
+  assert.equal(await win.getByRole('button', { name: 'Reprendre' }).count(), 0)
+  await click(win, 'Lancer le crawl')
+  await win.getByText('Supprime le crawl en pause avant une nouvelle visite.').waitFor()
+  await current.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false })
+  })
+  await click(win, 'Supprimer la progression')
+  await win.getByText(/vient d’une autre version/).waitFor({ state: 'detached' })
+  assert.equal(pending(checkpoint), null)
+  await current.close()
+  console.log('OK · visite d’une autre version expliquée puis supprimée')
+  await cp(kept, checkpoint)
   win = await open()
   await click(win, 'Reprendre')
   await win.getByText('3 sur 3 URL').waitFor()
@@ -76,13 +99,18 @@ try {
       ['Titre hydraté', 'suite', 'catalogue'],
     )
     assert.deepEqual(data.reasons, [])
+    assert.deepEqual(
+      data.pages.flatMap((p) => p.resources.checked).map(({ url, status }) => [url, status]),
+      [['https://hydratation.test/hydrate.js', 200]],
+    )
   } finally {
     history.close()
   }
   console.log(
-    'OK · visite JS, pause, fermeture complète, reprise SQLite, sitemap et liens découverts dans le DOM',
+    'OK · visite JS, fichiers contrôlés, pause, fermeture complète, reprise SQLite, sitemap et liens découverts dans le DOM',
   )
   await click(win, 'Options du crawl')
+  assert.equal(await win.getByLabel('Images, CSS et JavaScript').isChecked(), true)
   await win.getByLabel('Rendu JavaScript').uncheck()
   await win.getByLabel('Sitemap XML').fill('')
   await click(win, 'Appliquer')
@@ -140,13 +168,11 @@ try {
   await win.getByText('Titre initial', { exact: true }).waitFor()
   await click(win, 'Outils')
   await click(win, 'Serveur MCP')
-  await win
-    .locator('.connectorRow>code')
-    .first()
-    .filter({ hasText: /--demo$/ })
-    .waitFor()
-  await win.getByRole('checkbox', { name: /Utiliser l’audit/ }).check()
-  assert.match(await win.locator('.connectorRow>code').first().innerText(), /--history .* --id \d+$/)
+  const manual = win.locator('.mcpManual .connectorRow>code')
+  await win.getByRole('button', { name: 'Codex', exact: true }).click()
+  await manual.filter({ hasText: /--workspace$/ }).waitFor()
+  await win.getByLabel('Source MCP').selectOption('history')
+  assert.match(await manual.innerText(), /--history .* --id \d+$/)
   await click(win, 'Retour au crawl')
   console.log('OK · visite automatique rattrapée au démarrage et avertissement de changement du rendu')
   await win.getByLabel('Adresse du site').fill('https://volume.test/')

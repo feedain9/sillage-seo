@@ -28,7 +28,7 @@ const config = await json(join(desktop, 'tauri.conf.json'))
 const name = 'Sillage Native'
 const appName = name + '.app'
 const executable = 'sillage-native'
-const expected = '0.5.0-beta.3'
+const expected = '0.5.0-beta.4'
 if (
   config.productName !== name ||
   config.identifier !== 'org.sillage.native' ||
@@ -101,10 +101,7 @@ async function rustNotices() {
       texts.push(await extra('MIT'))
     } else if (label === 'alloc-stdlib@0.2.4' || label === 'defmt-parser@1.0.0') {
       texts.push(await extra(pkg.name))
-    } else if (['fxhash@0.2.1', 'mac@0.1.1', 'match_token@0.35.0'].includes(label)) {
-      if (!pkg.license?.includes('Apache-2.0')) throw new Error('Licence à vérifier pour ' + label)
-      texts.push(await readFile(join(root, 'LICENSE'), 'utf8'))
-    } else if (label === 'selectors@0.36.1' || label === 'selectors@0.31.0') {
+    } else if (label === 'selectors@0.36.1' || label === 'selectors@0.41.0') {
       texts.push(await extra('MPL-2.0'))
     } else if (pkg.name === 'siphasher') {
       texts.push(await extra('MIT'))
@@ -208,7 +205,7 @@ try {
   <key>CFBundleName</key><string>${name}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.5.0</string>
-  <key>CFBundleVersion</key><string>5003</string>
+  <key>CFBundleVersion</key><string>5004</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key><string>14.5</string>
   <key>NSHighResolutionCapable</key><true/>

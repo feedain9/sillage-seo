@@ -184,7 +184,7 @@ function coverage(crawl: Crawl, which: string) {
   return 'Couverture partielle du ' + which + ' audit' + why + '.'
 }
 
-function incomplete(crawl: Crawl) {
+export function incomplete(crawl: Crawl) {
   return (
     crawl.truncated ||
     Boolean(crawl.reasons?.length) ||
@@ -195,15 +195,7 @@ function incomplete(crawl: Crawl) {
 
 export function compare(a: Crawl, b: Crawl, check: Check): Comparison {
   if (!Object.hasOwn(checks, check)) throw new Error('Contrôle inconnu.')
-  const seed = URL.parse(a.seed)
-  if (a.seed !== b.seed || !seed || !['http:', 'https:'].includes(seed.protocol)) {
-    throw new Error('Les deux audits doivent avoir la même URL de départ.')
-  }
-  if (a.created && b.created && Date.parse(a.created) > Date.parse(b.created)) {
-    throw new Error('Le premier audit est plus récent que le second. Inverse les deux audits.')
-  }
-  if (Boolean(a.javascript) !== Boolean(b.javascript))
-    throw new Error('Choisis deux audits avec le même mode de rendu HTML ou JavaScript.')
+  const seed = comparableSeed(a, b)
   const left = index(a, seed.origin)
   const right = index(b, seed.origin)
   const changedExclusions = new Set<string>()
@@ -256,4 +248,17 @@ export function evaluate(diff: Comparison, rule: Rule): Verdict {
   const uncertain = diff.partial || diff.rows.some((row) => row.change === 'unknown')
   const status = count > threshold ? 'fail' : uncertain ? 'unknown' : 'pass'
   return { status, count, threshold }
+}
+
+export function comparableSeed(a: Crawl, b: Crawl) {
+  const seed = URL.parse(a.seed)
+  if (a.seed !== b.seed || !seed || !['http:', 'https:'].includes(seed.protocol)) {
+    throw new Error('Les deux audits doivent avoir la même URL de départ.')
+  }
+  if (a.created && b.created && Date.parse(a.created) > Date.parse(b.created)) {
+    throw new Error('Le premier audit est plus récent que le second. Inverse les deux audits.')
+  }
+  if (Boolean(a.javascript) !== Boolean(b.javascript))
+    throw new Error('Choisis deux audits avec le même mode de rendu HTML ou JavaScript.')
+  return seed
 }

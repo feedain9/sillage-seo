@@ -1,6 +1,7 @@
 import type { DefaultTreeAdapterTypes as Dom } from 'parse5'
 import type robotsParser from 'robots-parser'
-import { geoBots, type GeoDocument, type GeoPage } from './geo.ts'
+import tables from './audit-tables.json' with { type: 'json' }
+import { geoBots, searchEngines, type GeoDocument, type GeoPage } from './geo.ts'
 
 export function botRules(rules: ReturnType<typeof robotsParser>, url: string): GeoPage['bots'] {
   const bots = {} as GeoPage['bots']
@@ -12,21 +13,77 @@ export function botRules(rules: ReturnType<typeof robotsParser>, url: string): G
   return bots
 }
 
+export function blockedEngines(rules: ReturnType<typeof robotsParser>, url: string) {
+  return searchEngines.filter((agent) => rules.isAllowed(url, agent) === false)
+}
+
+type Document = GeoDocument & { missing: string[] }
+type Requirement = { in?: string[]; need: string[] }
+const requirements = new Map<string, Requirement>(Object.entries(tables.schema))
+const parts = new Set(tables.schemaParts)
+const maxMissing = 24
+const maxNodes = 1000
+
+const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [value])
+function typeName(value: unknown) {
+  if (typeof value !== 'string') return
+  const name = value.replace(/^https?:\/\/schema\.org\//i, '')
+  if (/^[a-zA-Z][\w-]{0,63}$/.test(name)) return name
+}
+function filled(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(filled)
+  return value !== null && value !== undefined && (typeof value !== 'string' || !!value.trim())
+}
+
+// Propriétés que Google exige pour un résultat enrichi. Un nœud réduit à son type et à son
+// adresse n’est qu’une référence. Un nœud cité en passant, comme le produit évalué par un avis
+// ou l’organisateur d’un événement, n’a pas à être complet. Seules les parties sont suivies.
+// Renvoie false quand le bloc contient trop de nœuds pour conclure.
+function required(root: unknown, doc: Document) {
+  type Item = { value: unknown; parents: string[] }
+  const queue: Item[] = list(root)
+    .slice(0, maxNodes + 1)
+    .map((value) => ({ value, parents: [] }))
+  for (const [i, { value: node, parents }] of queue.entries()) {
+    if (i === maxNodes) return false
+    if (!node || typeof node !== 'object') continue
+    const entries = Object.entries(node)
+    const types = '@type' in node ? list(node['@type']).flatMap((t) => typeName(t) ?? []) : []
+    const described = entries.some(([key]) => !key.startsWith('@') && key !== 'url')
+    for (const type of described ? types : []) {
+      const rule = requirements.get(type)
+      if (!rule || (rule.in && !rule.in.some((parent) => parents.includes(parent)))) continue
+      for (const need of rule.need) {
+        const missing = type + '.' + need
+        if (need.split('|').some((key) => filled((node as Record<string, unknown>)[key]))) continue
+        if (!doc.missing.includes(missing) && doc.missing.length < maxMissing) doc.missing.push(missing)
+      }
+    }
+    for (const [key, value] of entries) {
+      if (!Array.isArray(node) && !parts.has(key)) continue
+      for (const child of list(value))
+        if (child && typeof child === 'object' && queue.length <= maxNodes)
+          queue.push({ value: child, parents: types })
+    }
+  }
+  return true
+}
+
 // Inspect JSON syntax and top-level types. No schema expansion, remote context or code execution.
-function jsonLd(el: Dom.Element, doc: GeoDocument) {
+function jsonLd(el: Dom.Element, doc: Document) {
   doc.jsonLd++
   if (doc.jsonLd > 16) {
     doc.limited = true
-    return
+    return true
   }
   const raw = el.childNodes.map((n) => ('value' in n ? n.value : '')).join('')
   if (Buffer.byteLength(raw) > 65536) {
     doc.limited = true
-    return
+    return true
   }
   try {
     const json: unknown = JSON.parse(raw)
-    const nodes: unknown[] = Array.isArray(json) ? json : [json]
+    const nodes = [...list(json)]
     for (let i = 0; i < nodes.length; i++) {
       if (i >= 256) {
         doc.limited = true
@@ -35,27 +92,26 @@ function jsonLd(el: Dom.Element, doc: GeoDocument) {
       const node = nodes[i]
       if (!node || typeof node !== 'object') continue
       if ('@graph' in node) {
-        const graph = Array.isArray(node['@graph']) ? node['@graph'] : [node['@graph']]
-        nodes.push(...graph.slice(0, 257 - Math.min(257, nodes.length)))
+        nodes.push(...list(node['@graph']).slice(0, 257 - Math.min(257, nodes.length)))
       }
       if (!('@type' in node)) continue
-      const types = Array.isArray(node['@type']) ? node['@type'] : [node['@type']]
-      for (const value of types) {
-        if (typeof value !== 'string') continue
-        const name = value.replace(/^https?:\/\/schema\.org\//i, '')
-        if (!/^[a-zA-Z][\w-]{0,63}$/.test(name) || doc.types.includes(name)) continue
+      for (const value of list(node['@type'])) {
+        const name = typeName(value)
+        if (!name || doc.types.includes(name)) continue
         if (doc.types.length < 12) doc.types.push(name)
         else doc.limited = true
       }
     }
+    return required(json, doc)
   } catch {
     doc.invalidJson++
+    return true
   }
 }
 
 // Reuse the parsed HTML. Persist counts only, never the paragraphs, references or JSON itself.
-export function collectGeo(root: Dom.Document, origin: string, base: string): GeoDocument {
-  const doc: GeoDocument = {
+export function collectGeo(root: Dom.Document, origin: string, base: string) {
+  const doc: Document = {
     h2: 0,
     paragraphs: 0,
     passages: 0,
@@ -64,7 +120,11 @@ export function collectGeo(root: Dom.Document, origin: string, base: string): Ge
     invalidJson: 0,
     limited: false,
     types: [],
+    missing: [],
   }
+  let complete = true
+  // Texte hors navigation, en-têtes, encadrés et pied de page, pour comparer les contenus.
+  const words: string[] = []
   const sources = new Set<string>()
   const paragraphs: { text: string }[] = []
   type Item = {
@@ -80,12 +140,14 @@ export function collectGeo(root: Dom.Document, origin: string, base: string): Ge
   while (stack.length) {
     let { node, body, editorial, paragraph, citation } = stack.pop()!
     if ('value' in node && paragraph) paragraph.text += node.value
+    if ('value' in node && body && editorial) words.push(node.value)
     if (!('tagName' in node) || node.namespaceURI !== 'http://www.w3.org/1999/xhtml') continue
     const el = node
     const attr = (name: string) => el.attrs.find((a) => a.name === name)?.value
     const tag = el.tagName
     if (tag === 'script') {
-      if (attr('type')?.split(';', 1)[0].trim().toLowerCase() === 'application/ld+json') jsonLd(el, doc)
+      if (attr('type')?.split(';', 1)[0].trim().toLowerCase() === 'application/ld+json')
+        complete = jsonLd(el, doc) && complete
       continue
     }
     if (['template', 'style', 'noscript'].includes(tag)) continue
@@ -130,5 +192,8 @@ export function collectGeo(root: Dom.Document, origin: string, base: string): Ge
     if (words >= 20 && words <= 120) doc.passages++
   }
   doc.sources = sources.size
-  return doc
+  // Sans propriété manquante relevée, un graphe trop grand laisse le contrôle inconnu.
+  const { missing, ...rest } = doc
+  const data: GeoDocument = missing.length || complete ? doc : rest
+  return { data, editorial: words.join(' ') }
 }

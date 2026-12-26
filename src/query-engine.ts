@@ -3,6 +3,8 @@ import { compare, evaluate } from './compare.ts'
 import { defaultRule, type Change, type Check } from './contracts.ts'
 import { partialReasons } from './coverage.ts'
 import { graphIndex, insights } from './insights.ts'
+import { httpFields, technicalFields } from './technical-collect.ts'
+import { judgedResources } from './technical-resources.ts'
 import type { Crawl, Page } from './types.ts'
 
 const extraLabels = {
@@ -37,6 +39,11 @@ const advice: Record<Issue, string> = {
   outsideSitemap: 'Vérifie si cette page a sa place dans le sitemap.',
   otherCanonical: 'Confirme que la page désignée est bien la version préférée.',
 }
+// Un fichier importé peut contenir des champs inconnus. Seuls ceux du contrat sont transmis.
+function pick<T extends object>(value: T, fields: Record<keyof T, unknown>) {
+  const keys = Object.keys(fields) as (keyof T)[]
+  return Object.fromEntries(keys.map((key) => [key, value[key]]))
+}
 export const issueKeys = Object.keys(advice) as Issue[]
 export const sortFields = [
   'url',
@@ -58,6 +65,7 @@ export const sections = [
   'outside',
   'issues',
   'errors',
+  'resources',
 ] as const
 export const families = ['1xx', '2xx', '3xx', '4xx', '5xx'] as const
 type Sort = (typeof sortFields)[number]
@@ -101,7 +109,7 @@ export function normalize(text: string) {
 export const maxResults = 50
 // Un groupe de milliers d’URL ou des titres anormalement longs ne doivent pas
 // saturer une réponse. Le client reprend à la première ligne réellement omise.
-function paginate<T, U>(
+export function paginate<T, U>(
   items: T[],
   { offset = 0, limit = 20 }: Window,
   project: (item: T, i: number) => U,
@@ -218,6 +226,32 @@ export function createQuery(data: Crawl, includeQuery = false) {
     url: urlOf(url),
     status: graph.pages.get(url)?.status ?? null,
   })
+  type Resource = ReturnType<typeof judgedResources>[number] & { pages: string[] }
+  let resources: Resource[] | undefined
+  /** Fichiers contrôlés, avec les pages qui les appellent. */
+  function resourceList() {
+    if (resources) return resources
+    resources = judgedResources(data).map((entry) => ({ ...entry, pages: [] }))
+    for (const page of data.pages)
+      for (const position of page.resources?.used ?? []) resources[position]?.pages.push(page.url)
+    return resources
+  }
+  const problems = ({ verdicts }: Resource) =>
+    verdicts.filter(([, failed]) => failed).map(([code]) => code)
+  function resourceRow(entry: Resource) {
+    const { url, kind, status, error, redirect, bytes, compressed, cached } = entry.file
+    return {
+      url: urlOf(url),
+      kind,
+      status,
+      error,
+      redirect: urlOf(redirect),
+      bytes,
+      compressed,
+      cached,
+      problems: problems(entry),
+    }
+  }
   function row(page: Page) {
     return {
       ...reference(page.url),
@@ -248,9 +282,18 @@ export function createQuery(data: Crawl, includeQuery = false) {
       statuses[key] = (statuses[key] ?? 0) + 1
     }
     const s = report.sitemap
+    const checked = data.pages.flatMap((p) => p.resources ?? [])
     return {
       ...meta,
       javascript: !!data.javascript,
+      resources: checked.length
+        ? {
+            checked: resourceList().length,
+            withProblems: resourceList().filter((entry) => problems(entry).length).length,
+            pagesWithUnchecked: checked.filter((r) => r.unchecked > 0).length,
+            pagesWithExternal: checked.filter((r) => r.external > 0).length,
+          }
+        : null,
       pages: data.pages.length,
       statuses,
       html: data.pages.filter(html).length,
@@ -372,9 +415,33 @@ export function createQuery(data: Crawl, includeQuery = false) {
   function detail(value: string) {
     const page = locate(value)
     const result = row(page)
+    const { technical, http, searchBlocked, site } = page
+    const files = page.resources?.used.flatMap((position) => resourceList()[position] ?? [])
+    const faulty = files?.filter((entry) => problems(entry).length) ?? []
     return {
       ...meta,
       page: result,
+      technical: technical
+        ? {
+            ...pick(technical, technicalFields),
+            nofollowLinks: technical.nofollowLinks.length,
+            hreflang: technical.hreflang.map(({ lang, url }) => ({ lang, ...reference(url) })),
+          }
+        : null,
+      http: http ? pick(http, httpFields) : null,
+      searchBlocked: searchBlocked ?? null,
+      resources: page.resources
+        ? {
+            checked: page.resources.used.length,
+            unchecked: page.resources.unchecked,
+            external: page.resources.external,
+            withProblems: faulty.length,
+            problems: faulty.slice(0, 10).map(resourceRow),
+          }
+        : null,
+      ...(site
+        ? { robotsTxt: { status: site.robots, invalid: site.invalid, sitemaps: site.sitemaps } }
+        : {}),
       findings: result.issues.map(finding),
       incomingExamples: (graph.incoming.get(page.url) ?? []).slice(0, 3).map(reference),
       brokenExamples: (graph.outgoing.get(page.url) ?? [])
@@ -440,6 +507,23 @@ export function createQuery(data: Crawl, includeQuery = false) {
       }
     }
     if (group !== undefined) throw new Error('Les groupes concernent les chaînes, boucles et doublons.')
+    if (section === 'resources') {
+      if (!data.pages.some((p) => p.resources))
+        throw new Error('Fichiers non contrôlés dans cet audit. crawl_site les visite avec resources.')
+      // Les fichiers en défaut d’abord, puis les plus utilisés.
+      const files = resourceList().toSorted(
+        (a, b) => problems(b).length - problems(a).length || b.pages.length - a.pages.length,
+      )
+      return {
+        ...meta,
+        section,
+        ...paginate(files, q, (entry) => ({
+          ...resourceRow(entry),
+          pages: entry.pages.length,
+          examples: entry.pages.slice(0, 3).map((url) => ids.get(url)!),
+        })),
+      }
+    }
     if (!report.sitemap) throw new Error('Aucun sitemap disponible pour ce crawl.')
     return {
       ...meta,
@@ -471,5 +555,19 @@ export function createQuery(data: Crawl, includeQuery = false) {
       })),
     }
   }
-  return { summary, issues, pages, detail, links, analysis, changes, select, locate, graph, partial }
+  return {
+    summary,
+    issues,
+    pages,
+    detail,
+    links,
+    analysis,
+    changes,
+    select,
+    locate,
+    graph,
+    partial,
+    reference,
+    meta,
+  }
 }

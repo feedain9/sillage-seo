@@ -6,7 +6,7 @@ import type { Work, ToWorker } from './runner.ts'
 
 const port = parentPort!
 const stop = new AbortController()
-const { seed, limit, checkpoint, historyPath, javascript, sitemap } = workerData as Work
+const { seed, limit, checkpoint, historyPath, javascript, sitemap, resources } = workerData as Work
 let number = 0
 let render:
   | { id: number; read: ReadResource; resolve: (html: string) => void; reject: (err: Error) => void }
@@ -49,28 +49,37 @@ async function requestRender(url: string, html: string, signal: AbortSignal, rea
 }
 async function run() {
   let total = pending(checkpoint)?.total ?? 0
-  let last = -Infinity
+  // Une page suit de près son dernier fichier. Chacun a sa cadence pour ne pas masquer l’autre.
+  const reporter = () => {
+    let last = -Infinity
+    return (url: string) => {
+      if (performance.now() - last <= 100 && total !== limit) return
+      last = performance.now()
+      port.postMessage({ kind: 'progress', total, url })
+    }
+  }
+  const visited = reporter()
   const data = await crawl(seed, {
     limit,
     checkpoint,
     sitemap,
+    resources,
     render: javascript ? requestRender : undefined,
     signal: stop.signal,
-    onPage: (p) => {
+    onPage: (page) => {
       total++
-      if (performance.now() - last > 100 || total === limit) {
-        last = performance.now()
-        port.postMessage({ kind: 'progress', total, url: p.url })
-      }
+      visited(page.url)
     },
+    onResource: reporter(),
   })
   stop.signal.throwIfAborted()
   const error = data.pages[0]?.error
   if (error === 'robots-unavailable')
     throw new Error('robots.txt est inaccessible ou le délai exigé est trop long. Crawl interrompu.')
   if (error === 'tls') throw new Error('Certificat HTTPS de la page non vérifiable.')
-  if (error === 'fetch')
-    throw new Error('Impossible de lire la première page. Vérifie son adresse et sa taille.')
+  if (error === 'size')
+    throw new Error('La première page dépasse 2 Mio, la limite de lecture de Sillage.')
+  if (error === 'fetch') throw new Error('Impossible de lire la première page. Vérifie son adresse.')
   const history = new History(historyPath)
   try {
     const id = history.archive(data)

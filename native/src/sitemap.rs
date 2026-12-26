@@ -1,16 +1,13 @@
 //! Read a sitemap and its indexes in breadth-first order, independent of the page frontier.
-use crate::http::{self, Error, Reply};
+use crate::http::{self, Error, Reply, MAX_BYTES};
 use crate::robots::Rules;
-use flate2::read::MultiGzDecoder;
 use regex::Regex;
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{json, Value};
 use std::collections::{hash_map::Entry, HashMap, HashSet, VecDeque};
-use std::io::Read;
 use std::sync::LazyLock;
 use url::Url;
 
-const BYTES: usize = 2 * 1024 * 1024;
 const MAX_URLS: usize = 10_000;
 const MAX_FILES: usize = 25;
 const MAX_DEPTH: usize = 3;
@@ -18,6 +15,8 @@ const MAX_REDIRECTS: usize = 5;
 const FULL: &str = "Plafond de 10 000 URL atteint.";
 const INVALID: &str = "XML invalide.";
 const BAD_ENCODING: &str = "Sitemap attendu en UTF-8.";
+const TOO_LARGE: &str = "Document de plus de 2 Mio.";
+const BAD_TRANSPORT: &str = "Encodage de transport non pris en charge.";
 
 fn location(raw: &str, rules: &Rules, base: Option<&Url>) -> Option<Url> {
     if raw.is_empty()
@@ -50,8 +49,8 @@ fn decode(url: &Url, response: Reply) -> Result<String, &'static str> {
     static CHARSET: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"(?i)charset\s*=\s*["']?([\w-]+)"#).unwrap());
     let mut bytes = response.body;
-    if bytes.len() > BYTES {
-        return Err("Document de plus de 2 Mio.");
+    if bytes.len() > MAX_BYTES {
+        return Err(TOO_LARGE);
     }
     let encoding = response
         .headers
@@ -66,7 +65,7 @@ fn decode(url: &Url, response: Reply) -> Result<String, &'static str> {
         && !encoding.eq_ignore_ascii_case("identity")
         && !encoding.eq_ignore_ascii_case("gzip")
     {
-        return Err("Encodage de transport non pris en charge.");
+        return Err(BAD_TRANSPORT);
     }
     if CHARSET.captures(mime).is_some_and(|c| !utf8(&c[1])) {
         return Err(BAD_ENCODING);
@@ -78,19 +77,13 @@ fn decode(url: &Url, response: Reply) -> Result<String, &'static str> {
         || kind.eq_ignore_ascii_case("application/x-gzip")
     {
         // Several headers and the extension may signal the same single layer.
-        // Count the combined output of every member in a concatenated stream.
-        let mut body = Vec::new();
-        MultiGzDecoder::new(bytes.as_slice())
-            .take(BYTES as u64 + 1)
-            .read_to_end(&mut body)
-            .map_err(|_| "Archive gzip invalide ou incomplète.")?;
-        if body.len() > BYTES {
-            return Err("Sitemap décompressé de plus de 2 Mio.");
-        }
-        if body.starts_with(&[0x1f, 0x8b]) {
+        bytes = http::inflate(&bytes).map_err(|error| match error {
+            Error::Size => "Sitemap décompressé de plus de 2 Mio.",
+            _ => "Archive gzip invalide ou incomplète.",
+        })?;
+        if bytes.starts_with(&[0x1f, 0x8b]) {
             return Err("Compression gzip imbriquée interdite.");
         }
-        bytes = body;
     }
     String::from_utf8(bytes).map_err(|_| "Sitemap invalide en UTF-8.")
 }
@@ -316,16 +309,12 @@ impl Report {
             if hop == 0 {
                 self.files += 1;
             }
-            let response =
-                match get(&url) {
-                    Ok(response) => response,
-                    Err(Error::Cancelled) => return Err(Failure::Cancelled),
-                    Err(Error::Body) => return Err(
-                        "Document de plus de 2 Mio ou encodage de transport non pris en charge."
-                            .into(),
-                    ),
-                    Err(_) => return Err("Lecture du document impossible.".into()),
-                };
+            let response = get(&url).map_err(|error| match error {
+                Error::Cancelled => Failure::Cancelled,
+                Error::Size => TOO_LARGE.into(),
+                Error::Body => BAD_TRANSPORT.into(),
+                _ => "Lecture du document impossible.".into(),
+            })?;
             match response.status {
                 301 | 302 | 303 | 307 | 308 => {
                     let raw = response
@@ -616,15 +605,18 @@ mod tests {
             assert_eq!(decode(&archive, response.clone()).unwrap(), "<urlset/>");
             assert_eq!(decode(&start(), response).unwrap(), "<urlset/>");
         }
-        let mut multi = zip(&vec![b' '; BYTES]);
-        assert_eq!(decode(&archive, reply(multi.clone())).unwrap().len(), BYTES);
+        let mut multi = zip(&vec![b' '; MAX_BYTES]);
+        assert_eq!(
+            decode(&archive, reply(multi.clone())).unwrap().len(),
+            MAX_BYTES
+        );
         multi.extend(zip(b"x"));
         for (body, needle) in [
             (multi, "décompressé"),
             (zip(&gz), "imbriquée"),
             (gz[..gz.len() - 1].to_vec(), "invalide"),
             (zip(&[0xC3, 0x28]), "UTF-8"),
-            (vec![0; BYTES + 1], "2 Mio"),
+            (vec![0; MAX_BYTES + 1], "2 Mio"),
         ] {
             assert!(decode(&archive, reply(body)).unwrap_err().contains(needle));
         }

@@ -78,6 +78,7 @@ test('article extraction counts references, non-empty paragraphs, word boundarie
     invalidJson: 1,
     limited: false,
     types: ['Article', 'WebPage', 'Person'],
+    missing: [],
   })
   assert.doesNotMatch(
     JSON.stringify(doc.pages[0].geo),

@@ -27,14 +27,16 @@ pub fn scan(path: &Path, args: Option<&Value>, job: &Job) -> Result<Value> {
                 status: 404,
                 ..Default::default()
             };
-            if !matches!(url.path(), "/robots.txt" | "/missing") {
+            if !matches!(url.path(), "/robots.txt" | "/missing" | "/photo.jpg") {
                 reply.status = 200;
                 reply
                     .headers
                     .insert("content-type".into(), "text/html".into());
                 let mut html = "<title>Page</title><p>Même article</p>".to_owned();
                 if url.path() == "/" {
-                    html.push_str(r#"<a href="/second"></a><a href="/missing"></a>"#);
+                    html.push_str(
+                        r#"<a href="/second"></a><a href="/missing"></a><img src="/photo.jpg" alt="">"#,
+                    );
                 }
                 reply.body = html.into_bytes();
             }

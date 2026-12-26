@@ -113,6 +113,8 @@ export async function readSitemap(
   read: Read,
   allowed: (url: string) => boolean,
   signal?: AbortSignal,
+  /** Terminer après le document en cours. Les suivants sont comptés sans être lus. */
+  halted = () => false,
 ): Promise<Report> {
   signal?.throwIfAborted()
   const scope = publicOrigin(origin)
@@ -175,6 +177,7 @@ export async function readSitemap(
 
   for (const [i, doc] of queue.entries()) {
     signal?.throwIfAborted()
+    if (i && halted()) stop = true
     if (stop || urls.size >= maxUrls) {
       skipped += queue.length - i
       if (!stop) errors.add('Plafond de 10 000 URL atteint.')

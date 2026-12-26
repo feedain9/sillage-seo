@@ -83,6 +83,59 @@ function linkCounts(file, id) {
   }
 }
 
+// Même site simulé pour les deux moteurs. Seule la date du crawl peut différer.
+async function same(send, args, get) {
+  const site = {}
+  const [seed, limit, { sitemap, resources }] = args
+  const expected = await crawlWithTransport(
+    seed,
+    // Une page peut aussi être appelée comme fichier. Elle garde alors la même réponse.
+    async (url, signal) => (site[url] ??= await get(url, signal)),
+    { limit, sitemap, resources },
+  )
+  const actual = await send('scan', { args, site })
+  assert.deepEqual({ ...actual, created: expected.created }, expected)
+  return expected
+}
+
+const shared = JSON.parse(
+  await readFile(new URL('../tests/fixtures/technical.json', import.meta.url), 'utf8'),
+)
+
+// Chaque document du jeu commun est une page du même site, avec ses propres en-têtes.
+async function signals(send) {
+  const { markup, cases, robots, similarity } = shared
+  const bodies = [
+    markup.join(''),
+    ...cases.map(({ html }) => html),
+    ...Object.values(similarity).map((text) => '<main>' + text + '</main>'),
+  ]
+  const headers = [
+    {},
+    { 'X-Robots-Tag': 'Googlebot: nofollow', 'X-Frame-Options': 'DENY' },
+    { 'Strict-Transport-Security': 'max-age=0', 'X-Content-Type-Options': 'nosniff' },
+    { 'Content-Security-Policy': "frame-ancestors 'self'", 'Content-Type': 'text/html; charset=utf-8' },
+  ]
+  // Ces réponses servent aussi de pages, qui n’acceptent que gzip.
+  const files = Object.values(shared.resources.files).filter(
+    ({ headers }) => headers['content-encoding'] !== 'br',
+  )
+  const home = bodies.map((_, i) => '<a href="/' + i + '">Cas</a>').join('')
+  for (const { text } of robots) {
+    const args = [seed, 200, { javascript: false, resources: true }]
+    let served = 0
+    const { pages } = await same(send, args, async (url) => {
+      if (url === seed + 'robots.txt') return { status: 200, body: text }
+      const i = Number(url.slice(seed.length) || -1)
+      if (Number.isNaN(i)) return files[served++ % files.length]
+      if (i >= bodies.length) return { status: 404 }
+      return { status: 200, headers: headers[(i + 1) % 4], body: bodies[i] ?? home }
+    })
+    assert.ok(pages.length >= bodies.length || pages[0].error === 'robots')
+  }
+  return bodies.length
+}
+
 async function sample(file, send) {
   const data = await demo()
   const previous = await demoBefore()
@@ -93,14 +146,10 @@ async function sample(file, send) {
     [data, fixture],
     [previous, previousFixture],
   ]) {
-    const site = {}
-    const args = [seed, expected.limit, { javascript: false, sitemap: expected.sitemap.url }]
-    await crawlWithTransport(seed, async (url, signal) => (site[url] = await get(url, signal)), {
-      limit: args[1],
-      sitemap: args[2].sitemap,
-    })
-    const actual = await send('scan', { args, site })
-    assert.deepEqual({ ...actual, created: expected.created }, expected)
+    const options = { javascript: false, sitemap: expected.sitemap.url, resources: true }
+    const args = [seed, expected.limit, options]
+    const result = await same(send, args, get)
+    assert.deepEqual({ ...result, created: expected.created }, expected)
   }
   const queue = await nativeFrontier(
     (data) => send('frontier', { data }),
@@ -206,6 +255,43 @@ async function resume(file, checkpoint, send) {
   )
 }
 
+// Une visite avec contrôle des fichiers, suspendue par un moteur et terminée par l’autre.
+async function resumeResources(checkpoint, send) {
+  const { robots, pages, files, expected } = shared.resources
+  const seed = 'https://exemple.test/'
+  const site = { [seed + 'robots.txt']: { status: 200, body: robots } }
+  for (const [path, body] of Object.entries(pages)) site[seed + path] = { status: 200, body }
+  for (const [path, reply] of Object.entries(files)) site[seed + path] = reply
+  const get = async (url) => {
+    if (!site[url]) throw new Error('Aucune réponse')
+    return site[url]
+  }
+  const args = [seed, 20, { javascript: false, resources: true }]
+  const reference = await same(send, args, get)
+  assert.deepEqual(
+    reference.pages.map((page) => page.resources),
+    expected,
+  )
+  const partial = await send('scan', { args, site, checkpoint: true, pause: 1 })
+  assert.deepEqual([partial.total, partial.resources], [1, true])
+  assert.deepEqual(pending(checkpoint), partial)
+  const node = await crawlWithTransport(seed, get, { checkpoint, resources: true })
+  assert.deepEqual({ ...node, created: reference.created }, reference)
+  for (const suffix of ['', '-wal', '-shm']) await rm(checkpoint + suffix, { force: true })
+  const controller = new AbortController()
+  const { signal } = controller
+  await assert.rejects(
+    crawlWithTransport(seed, get, {
+      checkpoint,
+      resources: true,
+      signal,
+      onPage: () => controller.abort(),
+    }),
+  )
+  const rust = await send('scan', { site, checkpoint: true })
+  assert.deepEqual({ ...rust, created: reference.created }, reference)
+}
+
 async function volume(file, send) {
   const node = await measure('crawlNode', () => crawlWithTransport(seed, transport, { limit }))
   const rust = await measure('crawlRustFrontier', () =>
@@ -249,8 +335,14 @@ try {
   const sampleFile = join(dir, 'demo.sqlite')
   const resumeFile = join(dir, 'resume.sqlite')
   const volumeFile = join(dir, 'volume.sqlite')
-  await withRust(sampleFile, (send) => sample(sampleFile, send))
+  const documents = await withRust(sampleFile, async (send) => {
+    await sample(sampleFile, send)
+    return signals(send)
+  })
   await withRust(resumeFile, (send) => resume(resumeFile, join(dir, 'resume.pending.sqlite'), send))
+  await withRust(join(dir, 'files.sqlite'), (send) =>
+    resumeResources(join(dir, 'files.pending.sqlite'), send),
+  )
   const totals = await withRust(volumeFile, (send) => volume(volumeFile, send))
   console.log(
     JSON.stringify(
@@ -260,6 +352,7 @@ try {
         arch: process.arch,
         transport: 'offline',
         demoPages: 24,
+        sharedDocuments: documents,
         resumedAt: 7,
         ...totals,
         millisecondsIncludingIPC: timings,

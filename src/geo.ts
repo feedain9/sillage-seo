@@ -8,6 +8,7 @@ export const geoBots = [
   'ClaudeBot',
 ] as const
 export type GeoBot = (typeof geoBots)[number]
+export const searchEngines = ['Googlebot', 'Bingbot'] as const
 export const useOf = (bot: GeoBot) =>
   bot === 'GPTBot' || bot === 'ClaudeBot' ? 'Entraînement' : 'Recherche'
 export type GeoDocument = {
@@ -19,6 +20,8 @@ export type GeoDocument = {
   invalidJson: number
   limited: boolean
   types: string[]
+  /** Propriétés exigées par Google et absentes, par exemple Product.name. Absent avant 0.5. */
+  missing?: string[]
 }
 export type GeoPage = {
   bots: Record<GeoBot, { allowed: boolean; line: number | null } | null>
@@ -61,7 +64,11 @@ export function isGeo(value: unknown): value is GeoPage {
     typeof doc.limited === 'boolean' &&
     Array.isArray(doc.types) &&
     doc.types.length <= 12 &&
-    doc.types.every((t) => typeof t === 'string' && /^[a-zA-Z][\w-]{0,63}$/.test(t))
+    doc.types.every((t) => typeof t === 'string' && /^[a-zA-Z][\w-]{0,63}$/.test(t)) &&
+    (doc.missing === undefined ||
+      (Array.isArray(doc.missing) &&
+        doc.missing.length <= 24 &&
+        doc.missing.every((m) => typeof m === 'string' && /^[a-zA-Z]+\.[a-zA-Z|]{1,64}$/.test(m))))
   )
 }
 

@@ -1,6 +1,17 @@
-import { isGeo } from './geo.ts'
+import { isGeo, searchEngines } from './geo.ts'
+import {
+  htmlLanguage,
+  httpFields,
+  maxResources,
+  maxVariants,
+  maxVariantBytes,
+  technicalFields,
+  type FieldKind,
+  validHreflang,
+  variantUrl,
+} from './technical-collect.ts'
 import { readFile, stat } from 'node:fs/promises'
-import type { Crawl } from './types.ts'
+import type { Crawl, TechnicalPage } from './types.ts'
 
 export async function jsonFile(path: string, limit: number, label: string): Promise<unknown> {
   const file = await stat(path).catch(() => null)
@@ -25,6 +36,102 @@ function urlOf(value: unknown): URL | null {
 
 function bounded(value: unknown, min: number, max: number) {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
+}
+
+const maxCount = 2_097_152
+
+function conforms(value: Record<string, unknown>, fields: Record<string, FieldKind>) {
+  return Object.entries(fields).every(
+    ([key, kind]) =>
+      kind === 'other' ||
+      (kind === 'flag' ? typeof value[key] === 'boolean' : bounded(value[key], 0, maxCount)),
+  )
+}
+
+/** Positions distinctes et croissantes dans une liste. */
+function positions(value: unknown, length: number) {
+  return Array.isArray(value) && value.every((n, i) => bounded(n, i ? value[i - 1] + 1 : 0, length - 1))
+}
+
+function engines(value: unknown) {
+  return (
+    Array.isArray(value) &&
+    new Set(value).size === value.length &&
+    value.every((name) => searchEngines.includes(name))
+  )
+}
+
+function validResource(file: unknown, origin?: string) {
+  return (
+    record(file) &&
+    urlOf(file.url)?.origin === origin &&
+    ['image', 'script', 'style'].includes(file.kind as string) &&
+    (file.status === null || bounded(file.status, 100, 999)) &&
+    ['', 'robots', 'tls', 'fetch', 'size'].includes(file.error as string) &&
+    (file.redirect === '' || !!urlOf(file.redirect)) &&
+    (file.bytes === null || bounded(file.bytes, 0, Number.MAX_SAFE_INTEGER)) &&
+    ['compressed', 'cached', 'html'].every((key) => typeof file[key] === 'boolean') &&
+    engines(file.blocked)
+  )
+}
+
+function validTechnical(value: unknown, links: number): boolean {
+  if (!record(value) || !conforms(value, technicalFields)) return false
+  const { images, missingAlt, emptyAlt, missingDimensions } = value as TechnicalPage
+  const { lang, ogUrl, nofollowLinks, hreflang } = value
+  if (
+    missingAlt + emptyAlt > images ||
+    missingDimensions > images ||
+    typeof lang !== 'string' ||
+    !htmlLanguage.test(lang) ||
+    !['', 'same', 'other'].includes(ogUrl as string) ||
+    !positions(nofollowLinks, links) ||
+    !Array.isArray(hreflang) ||
+    hreflang.length > maxVariants
+  )
+    return false
+  let bytes = 0
+  for (const variant of hreflang) {
+    if (
+      !record(variant) ||
+      typeof variant.lang !== 'string' ||
+      !validHreflang(variant.lang) ||
+      typeof variant.url !== 'string' ||
+      variantUrl(variant.url) !== variant.url
+    )
+      return false
+    bytes += variant.lang.length + variant.url.length
+  }
+  return bytes <= maxVariantBytes
+}
+
+/** Relevés facultatifs d’une page. Leur absence reste inconnue, leur altération est refusée. */
+export function validSignals(page: Record<string, unknown>, links: number): boolean {
+  const { geo, technical, http, similarity, searchBlocked, resources, site } = page
+  return (
+    (geo === undefined || isGeo(geo)) &&
+    (technical === undefined || validTechnical(technical, links)) &&
+    (http === undefined ||
+      (record(http) &&
+        conforms(http, httpFields) &&
+        (http.ms === undefined || bounded(http.ms, 0, 60_000)))) &&
+    (similarity === undefined ||
+      (typeof similarity === 'string' && /^(?:[0-9a-f]{16})?$/.test(similarity))) &&
+    (searchBlocked === undefined || engines(searchBlocked)) &&
+    (resources === undefined ||
+      (record(resources) &&
+        Array.isArray(resources.checked) &&
+        resources.checked.length <= maxResources &&
+        resources.checked.every((file) => validResource(file, urlOf(page.url)?.origin)) &&
+        positions(resources.used, maxResources) &&
+        bounded(resources.unchecked, 0, maxCount) &&
+        bounded(resources.external, 0, maxCount))) &&
+    (site === undefined ||
+      (record(site) &&
+        bounded(site.robots, 200, 999) &&
+        bounded(site.invalid, 0, maxCount) &&
+        bounded(site.sitemaps, 0, maxCount)))
+  )
 }
 
 export function isCrawl(data: unknown): data is Crawl {
@@ -65,11 +172,10 @@ export function isCrawl(data: unknown): data is Crawl {
   const seen = new Set<string>()
   for (const page of data.pages) {
     if (!record(page)) return false
-    if (page.geo !== undefined && !isGeo(page.geo)) return false
     const url = urlOf(page.url)
     if (!url || url.origin !== seed.origin || seen.has(url.href)) return false
     seen.add(url.href)
-    if (!bounded(page.depth, 0, 9999) || (page.status !== null && !bounded(page.status, 100, 599)))
+    if (!bounded(page.depth, 0, 9999) || (page.status !== null && !bounded(page.status, 100, 999)))
       return false
     if (
       typeof page.noindex !== 'boolean' ||
@@ -92,7 +198,8 @@ export function isCrawl(data: unknown): data is Crawl {
     if (
       !Array.isArray(page.links) ||
       page.links.length > 1000 ||
-      !page.links.every((x) => urlOf(x)?.origin === seed.origin)
+      !page.links.every((x) => urlOf(x)?.origin === seed.origin) ||
+      !validSignals(page, page.links.length)
     )
       return false
   }

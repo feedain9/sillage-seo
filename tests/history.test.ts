@@ -107,7 +107,7 @@ test('indexes the original crawl metadata and distinct typed links, with cascadi
   const db = new DatabaseSync(path)
   try {
     const sample = await demo()
-    assert.equal(sample.rulesVersion, '0.4')
+    assert.equal(sample.rulesVersion, '0.5')
     assert.ok(sample.created)
     assert.deepEqual(sample.reasons, [])
     const id = history.save(sample)
@@ -129,7 +129,7 @@ test('indexes the original crawl metadata and distinct typed links, with cascadi
       { ...meta.get(next) },
       {
         audit_id: next,
-        rules_version: '0.4',
+        rules_version: '0.5',
         url_limit: 1,
         truncated: 1,
         reasons: '["links","limit"]',

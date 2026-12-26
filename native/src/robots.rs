@@ -1,4 +1,6 @@
-//! Evaluate SillageBot and the GEO agents locally, retaining the line number of each decision.
+//! Evaluate SillageBot, the search engines and the GEO agents locally. GEO decisions keep
+//! the line number of the rule that applies.
+use crate::html::space;
 use serde_json::{json, Value};
 use url::{Origin, Url};
 
@@ -9,16 +11,19 @@ const GEO: [&str; 5] = [
     "GPTBot",
     "ClaudeBot",
 ];
-const DEFAULT: u8 = 1;
-const SILLAGE: u8 = 2;
+/// Moteurs dont le refus empêche l’exploration. Même liste que searchEngines dans src/geo.ts.
+pub(crate) const ENGINES: [&str; 2] = ["Googlebot", "Bingbot"];
+const GROUPS: usize = GEO.len() + ENGINES.len() + 2;
+const DEFAULT: u16 = 1;
+const SILLAGE: u16 = 2;
 
-fn geo_mask(index: usize) -> u8 {
+fn mask(index: usize) -> u16 {
     4 << index
 }
 
-// Only the seven groups we actually consult need to be retained. Use one bit
+// Only the nine groups we actually consult need to be retained. Use one bit
 // per group so a long list of User-agent lines never multiplies pattern storage.
-fn agent(value: &str) -> u8 {
+fn agent(value: &str) -> u16 {
     if value.starts_with('*') {
         return DEFAULT;
     }
@@ -30,12 +35,13 @@ fn agent(value: &str) -> u8 {
         return SILLAGE;
     }
     GEO.iter()
+        .chain(&ENGINES)
         .position(|name| token.eq_ignore_ascii_case(name))
-        .map_or(0, geo_mask)
+        .map_or(0, mask)
 }
 
 struct Rule {
-    agents: u8,
+    agents: u16,
     pattern: String,
     allow: bool,
     line: usize,
@@ -43,10 +49,52 @@ struct Rule {
 
 pub struct Rules {
     origin: Origin,
-    declared: u8,
+    declared: u16,
     directives: Vec<Rule>,
     default_delay: u64,
     sillage_delay: u64,
+}
+
+pub struct Access {
+    pub allowed: bool,
+    pub bots: Value,
+    /// Moteurs de recherche refusés pour cette URL.
+    pub blocked: Vec<&'static str>,
+}
+
+/// Lignes que les moteurs ignorent. Une directive inconnue peut appartenir à un autre robot.
+pub fn report(status: u16, body: &str) -> Value {
+    let (mut invalid, mut sitemaps, mut group) = (0, 0, false);
+    let body = body.trim_start_matches('\u{feff}');
+    for line in body.split(['\r', '\n']) {
+        let line = line.split('#').next().unwrap_or("").trim_matches(space);
+        if line.is_empty() {
+            continue;
+        }
+        let (key, value) = line.split_once(':').unwrap_or_default();
+        let value = value.trim_matches(space);
+        match key.trim_matches(space).to_ascii_lowercase().as_str() {
+            "user-agent" if !value.is_empty() => group = true,
+            "" | "user-agent" => invalid += 1,
+            "allow" | "disallow" => {
+                invalid +=
+                    usize::from(!group || !(value.is_empty() || value.starts_with(['/', '*'])));
+            }
+            "sitemap" => {
+                let absolute = value.split_once("://").is_some_and(|(scheme, rest)| {
+                    ["https", "http"]
+                        .into_iter()
+                        .any(|s| scheme.eq_ignore_ascii_case(s))
+                        && !rest.is_empty()
+                        && !rest.starts_with(['/', '?', '#'])
+                });
+                sitemaps += usize::from(absolute);
+                invalid += usize::from(!absolute);
+            }
+            _ => {}
+        }
+    }
+    json!({"robots": status, "invalid": invalid, "sitemaps": sitemaps})
 }
 
 // Decode only unreserved octets. Encoded path separators must remain distinct.
@@ -125,8 +173,9 @@ impl Rules {
             let Some((key, value)) = line.split('#').next().unwrap_or("").split_once(':') else {
                 continue;
             };
-            let value = value.trim();
-            match key.trim().to_ascii_lowercase().as_str() {
+            // Des fichiers mis bout à bout laissent un BOM au milieu. Ce n’est pas du texte.
+            let value = value.trim_matches(space);
+            match key.trim_matches(space).to_ascii_lowercase().as_str() {
                 "" => continue,
                 "user-agent" => {
                     let bit = agent(value);
@@ -188,8 +237,8 @@ impl Rules {
     }
 
     // Visit each pattern once, even if a robots group names several agents.
-    fn winners(&self, url: &Url) -> [Option<&Rule>; GEO.len() + 2] {
-        let mut best: [Option<&Rule>; GEO.len() + 2] = [None; GEO.len() + 2];
+    fn winners(&self, url: &Url) -> [Option<&Rule>; GROUPS] {
+        let mut best: [Option<&Rule>; GROUPS] = [None; GROUPS];
         if self.directives.is_empty() {
             return best;
         }
@@ -220,7 +269,7 @@ impl Rules {
         best
     }
 
-    fn group(&self, bit: u8) -> usize {
+    fn group(&self, bit: u16) -> usize {
         let mask = if self.declared & bit == 0 {
             DEFAULT
         } else {
@@ -244,25 +293,39 @@ impl Rules {
         bots
     }
 
-    pub fn evaluate(&self, url: &Url) -> (bool, Value) {
+    pub fn evaluate(&self, url: &Url) -> Access {
         if !self.same_origin(url) {
-            return (false, Self::unknown());
+            return Access {
+                allowed: false,
+                bots: Self::unknown(),
+                blocked: Vec::new(),
+            };
         }
         let best = self.winners(url);
         let mut bots = json!({});
         for (index, name) in GEO.iter().enumerate() {
-            let rule = best[self.group(geo_mask(index))];
+            let rule = best[self.group(mask(index))];
             bots[*name] = json!({
                 "allowed": rule.is_none_or(|r| r.allow),
                 "line": rule.map(|r| r.line)
             });
         }
-        (best[self.group(SILLAGE)].is_none_or(|r| r.allow), bots)
+        let blocked = ENGINES
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| best[self.group(mask(GEO.len() + i))].is_some_and(|r| !r.allow))
+            .map(|(_, name)| *name)
+            .collect();
+        Access {
+            allowed: best[self.group(SILLAGE)].is_none_or(|r| r.allow),
+            bots,
+            blocked,
+        }
     }
 
     pub fn bots(&self, url: &str) -> Value {
         match Url::parse(url) {
-            Ok(url) => self.evaluate(&url).1,
+            Ok(url) => self.evaluate(&url).bots,
             Err(_) => Self::unknown(),
         }
     }
@@ -295,6 +358,41 @@ mod tests {
         assert!(!r.allowed("https://u@exemple.test/"));
         assert!(!r.allowed("blob:https://exemple.test/object"));
         assert_eq!(rules("User-agent: *\nCrawl-delay: 80").delay_ms(), 80000);
+        let joined = rules("Sitemap: /a\n\u{feff}User-agent: *\n\u{feff}Disallow: /prive\u{feff}");
+        assert!(!joined.allowed("https://exemple.test/prive"));
+    }
+
+    #[test]
+    fn search_engines_follow_their_own_group_or_the_default_one() {
+        let r =
+            rules("User-agent: *\nDisallow: /prive\nUser-agent: Googlebot/2.1\nDisallow: /cache\n");
+        for (path, expected) in [
+            ("", vec![]),
+            ("prive", vec!["Bingbot"]),
+            ("cache", vec!["Googlebot"]),
+        ] {
+            let url = Url::parse("https://exemple.test/")
+                .unwrap()
+                .join(path)
+                .unwrap();
+            assert_eq!(r.evaluate(&url).blocked, expected, "{path}");
+        }
+        let foreign = Url::parse("https://ailleurs.test/cache").unwrap();
+        assert!(r.evaluate(&foreign).blocked.is_empty());
+    }
+
+    #[test]
+    fn reports_ignored_lines_like_the_node_engine() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/technical.json")).unwrap();
+        for case in fixture["robots"].as_array().unwrap() {
+            let text = case["text"].as_str().unwrap();
+            assert_eq!(
+                report(200, text),
+                json!({"robots": 200, "invalid": case["invalid"], "sitemaps": case["sitemaps"]}),
+                "{text}"
+            );
+        }
     }
 
     #[test]

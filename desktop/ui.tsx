@@ -224,6 +224,7 @@ function App() {
     setConfig({
       javascript: s.id && !api.native ? !!s.data.javascript : false,
       sitemap: s.id ? s.data.sitemap?.url : undefined,
+      resources: !!s.id && s.data.pages.some((page) => page.resources),
     })
     if (s.id && s.data.limit) setLimit(s.data.limit)
     setAddress(s.id ? s.data.seed : '')
@@ -313,7 +314,9 @@ function App() {
   async function start(resume = false) {
     if (busy) return
     if (!resume && paused) {
-      setNotice('Reprends ou supprime le crawl en pause avant une nouvelle visite.')
+      setNotice(
+        `${paused.outdated ? 'Supprime' : 'Reprends ou supprime'} le crawl en pause avant une nouvelle visite.`,
+      )
       return
     }
     const value = (resume ? paused?.seed : address)?.trim()
@@ -331,18 +334,15 @@ function App() {
     if (resume && paused) {
       setLimit(paused.limit)
       setAddress(paused.seed)
-      setConfig({ javascript: paused.javascript, sitemap: paused.sitemap })
+      const { javascript, sitemap, resources } = paused
+      setConfig({ javascript, sitemap, resources })
     }
     setBusy('scan')
     setProgress({ total: resume ? (paused?.total ?? 0) : 0, url: seed })
     setNotice('')
     setSelected(undefined)
     try {
-      show(
-        resume
-          ? await api.resume()
-          : await api.scan(seed, limit, { javascript: config.javascript, sitemap: xml?.href }),
-      )
+      show(resume ? await api.resume() : await api.scan(seed, limit, { ...config, sitemap: xml?.href }))
       setEntries(await api.list())
     } catch (e) {
       setNotice(errorText(e) === 'Crawl suspendu.' ? '' : errorText(e))
@@ -538,15 +538,18 @@ function App() {
           </div>
           <button
             type="button"
-            className={'configure' + (config.sitemap || config.javascript ? ' on' : '')}
+            className={
+              'configure' + (config.sitemap || config.javascript || config.resources ? ' on' : '')
+            }
             aria-label="Options du crawl"
-            title="Options du crawl · Sitemap et JavaScript"
+            title="Options du crawl · Sitemap, fichiers et JavaScript"
             disabled={!!busy}
             onClick={() => setSettings(true)}
           >
             <Settings2 size={17} />
             {config.javascript && <span>JS</span>}
             {config.sitemap && <span>XML</span>}
+            {config.resources && <span>Fichiers</span>}
           </button>
           {busy === 'scan' ? (
             <button className="primary" type="button" onClick={() => api.stop()}>
@@ -691,11 +694,15 @@ function App() {
           <div className="notice paused" role="status">
             <Pause size={15} />
             <span title={paused.seed}>
-              En pause · {paused.total} / {paused.limit} URL · {new URL(paused.seed).hostname}
+              {paused.outdated
+                ? `Le crawl en pause de ${new URL(paused.seed).hostname} vient d’une autre version de Sillage. Il ne peut pas reprendre.`
+                : `En pause · ${paused.total} / ${paused.limit} URL · ${new URL(paused.seed).hostname}`}
             </span>
-            <button disabled={!!busy} onClick={() => void start(true)}>
-              <Play size={13} /> Reprendre
-            </button>
+            {!paused.outdated && (
+              <button disabled={!!busy} onClick={() => void start(true)}>
+                <Play size={13} /> Reprendre
+              </button>
+            )}
             <button
               disabled={!!busy}
               aria-label="Supprimer la progression"
@@ -711,7 +718,7 @@ function App() {
                   .catch((e) => setNotice(errorText(e)))
               }
             >
-              <Trash2 size={14} />
+              <Trash2 size={14} /> {paused.outdated && 'Supprimer'}
             </button>
           </div>
         )}
@@ -891,7 +898,9 @@ function App() {
                       ? 'Rendu JavaScript incomplet. Essaie le HTML initial.'
                       : selected.error === 'tls'
                         ? 'Certificat HTTPS non vérifiable.'
-                        : 'Ressource inaccessible ou trop volumineuse.'}
+                        : selected.error === 'size'
+                          ? 'Page de plus de 2 Mio, la limite de lecture de Sillage.'
+                          : 'Ressource inaccessible ou trop volumineuse.'}
                 </p>
               )}
               {selected.redirect && <p>Redirection vers {selected.redirect}</p>}

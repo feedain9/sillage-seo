@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use sillage_core::{
     crawl,
-    http::{Error, Reply},
+    http::{Error, Kind, Reply},
 };
 use std::cell::Cell;
 
@@ -23,8 +23,9 @@ fn offline(path: &Path, r: &Value) -> Result<Value, String> {
         store,
         r.get("args"),
         &|| paused.get(),
-        &mut |n, _| paused.set(n == cutoff),
-        &mut |url, _| {
+        // Un fichier contrôlé signale aussi sa page, donc zéro pendant la première.
+        &mut |n, _| paused.set(cutoff > 0 && n == cutoff),
+        &mut |url, kind| {
             let mut reply = Reply {
                 status: 200,
                 ..Default::default()
@@ -64,10 +65,13 @@ fn offline(path: &Path, r: &Value) -> Result<Value, String> {
                 }
                 reply.body = body.into_bytes();
             }
-            reply
-                .headers
-                .entry("content-type".into())
-                .or_insert_with(|| "text/html".into());
+            // Comme dans Node, une page simulée sans type est du HTML. Un fichier garde un type vide.
+            if kind != Kind::File {
+                reply
+                    .headers
+                    .entry("content-type".into())
+                    .or_insert_with(|| "text/html".into());
+            }
             Ok(reply)
         },
     );

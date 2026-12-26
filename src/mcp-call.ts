@@ -1,0 +1,61 @@
+import { parseArgs } from 'node:util'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+
+// The CLI uses the actual protocol, including schema validation, without starting an LLM.
+export async function localCall(server: McpServer, [command, ...args]: string[]) {
+  const client = new Client({ name: 'sillage-cli', version: '1.0' })
+  const [a, b] = InMemoryTransport.createLinkedPair()
+  await server.connect(a)
+  try {
+    await client.connect(b)
+    if (command === 'tools' && !args.length) return (await client.listTools()).tools
+    const { values, positionals } = parseArgs({
+      args,
+      allowPositionals: true,
+      options: { crawl: { type: 'boolean' }, resources: { type: 'boolean' } },
+    })
+    const [name, raw = '{}', ...rest] = positionals
+    if (command !== 'call' || !name || rest.length || (values.resources && !values.crawl))
+      throw new Error('Usage · sillage-mcp call <outil> [JSON] [--crawl [--resources]]')
+    let params: unknown
+    try {
+      params = JSON.parse(raw)
+    } catch {
+      throw new Error('Arguments JSON invalides.')
+    }
+    if (!params || typeof params !== 'object' || Array.isArray(params))
+      throw new Error('Fournis un objet JSON.')
+    const call = async (tool: string, values: Record<string, unknown>) => {
+      const response = await client.callTool({ name: tool, arguments: values })
+      if (response.isError || !response.structuredContent) {
+        const first = Array.isArray(response.content) ? response.content[0] : null
+        throw new Error(first?.type === 'text' ? first.text : 'Échec de l’appel MCP.')
+      }
+      return response.structuredContent as Record<string, unknown>
+    }
+    // La capture disparaît avec ce processus. Attendre ici la fin de la visite.
+    const complete = async (tool: string, values: Record<string, unknown>) => {
+      let state = await call(tool, values)
+      while (state.state === 'running') {
+        const files = state.resources === undefined ? '' : ` · ${state.resources} fichiers contrôlés`
+        console.error(`${state.pages} URL lues sur ${state.limit} au plus${files}`)
+        state = await call('crawl_status', {})
+      }
+      return state
+    }
+    if (values.crawl) {
+      if (!(await client.listTools()).tools.some((t) => t.name === name && t.annotations?.readOnlyHint))
+        throw new Error('Avec --crawl, choisis un outil de consultation.')
+      const { allowedOrigin } = await call('audit_summary', {})
+      if (!allowedOrigin)
+        throw new Error('Aucun site autorisé. Choisis une origine avec sillage-mcp site.')
+      await complete('crawl_site', { resources: values.resources })
+    }
+    return await complete(name, params as Record<string, unknown>)
+  } finally {
+    await client.close()
+    await server.close()
+  }
+}

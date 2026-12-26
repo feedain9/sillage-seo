@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import {
+  cpSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { join } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import { allowedOrigin, commandName, workspace } from '../src/mcp-workspace.ts'
+import { call, cli, directory, reject, stdio } from './mcp-client.ts'
+
+const origin = 'https://example.org'
+
+function fixture(t: TestContext) {
+  const home = directory(t)
+  const git = (...args: string[]) =>
+    execFileSync('git', args, {
+      cwd: home,
+      stdio: 'pipe',
+      env: { HOME: home, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' },
+    })
+  const site = join(home, 'site')
+  const branch = join(home, 'site branche')
+  git('init', '-q', site)
+  git(
+    ...['-C', site, '-c', 'user.name=Test', '-c', 'user.email=test@example.test'],
+    ...['commit', '-qm', 'Test', '--allow-empty'],
+  )
+  git('-C', site, 'worktree', 'add', '-qb', 'branche', branch)
+  const run = (cwd: string, ...args: string[]) =>
+    JSON.parse(
+      execFileSync(process.execPath, [cli, 'mcp', ...args], {
+        cwd,
+        env: { HOME: home },
+        encoding: 'utf8',
+        stdio: 'pipe',
+      }),
+    )
+  const connect = (cwd: string, ...args: string[]) =>
+    stdio(t, ['--workspace', ...args], cwd, { HOME: home })
+  return { home, site, branch, run, connect, choices: join(home, '.config/sillage/projects') }
+}
+
+test('Choix du site partagé par les worktrees du dépôt, hors du dépôt et révocable sans reconnexion', async (t) => {
+  const { home, site, branch, run, connect, choices } = fixture(t)
+  const sub = join(branch, 'sub')
+  const other = join(home, 'autre')
+  mkdirSync(sub)
+  mkdirSync(join(other, '.git'), { recursive: true })
+  writeFileSync(join(other, 'sillage.json'), '{"origin":"https://unexpected.test"}')
+  const client = await connect(site)
+  assert.equal((await call(client, 'audit_summary')).allowedOrigin, null)
+
+  const saved = run(sub, 'site', origin, '--max-pages', '9')
+  assert.equal(saved.allowedOrigin, origin)
+  assert.equal(saved.project, 'site')
+  const config = join(choices, readdirSync(choices)[0])
+  assert.equal(readdirSync(choices).length, 1)
+  assert.equal(statSync(config).mode & 0o777, 0o600)
+  assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), { origin, maxPages: 9 })
+  assert.deepEqual(readdirSync(site), ['.git'])
+  assert.deepEqual(readdirSync(branch).sort(), ['.git', 'sub'])
+  for (const dir of [site, branch, sub])
+    assert.deepEqual(workspace(dir, home).read(), { origin, maxPages: 9 })
+  symlinkSync(site, join(home, 'alias'))
+  assert.deepEqual(workspace(join(home, 'alias'), home).read(), { origin, maxPages: 9 })
+  assert.equal(workspace(other, home).read(), undefined)
+
+  // La session ouverte avant le choix le voit aussi.
+  const elsewhere = await connect(other, '--project', site)
+  for (const c of [client, elsewhere]) {
+    const summary = await call(c, 'audit_summary')
+    assert.equal(summary.allowedOrigin, origin)
+    assert.equal(summary.source, 'demo')
+    assert.equal(summary.maxPages, 9)
+    assert.equal(summary.savedAudits, 0)
+  }
+  const unbound = await connect(other)
+  assert.equal((await call(unbound, 'audit_summary')).allowedOrigin, null)
+  assert.equal((await unbound.listTools()).tools.length, 15)
+  await reject(unbound, 'crawl_site', {}, /adresse/)
+  await reject(
+    unbound,
+    'crawl_site',
+    { url: origin + '/' },
+    /site https:\/\/example\.org --max-pages 100/,
+  )
+  await reject(client, 'crawl_site', { url: origin + '/', limit: 10 }, /--max-pages 10/)
+  await reject(client, 'crawl_site', { url: 'https://other.test/' }, /n’autorise pas encore/)
+
+  assert.equal(run(site, 'reset').allowedOrigin, null)
+  assert.equal(workspace(branch, home).read(), undefined)
+  assert.equal((await call(client, 'audit_summary')).allowedOrigin, null)
+  await reject(client, 'list_audits', {}, /Aucun site autorisé/)
+})
+
+test('Un dossier ne peut pas emprunter le site d’un autre dépôt', async (t) => {
+  const { home, site, branch } = fixture(t)
+  workspace(site, home).site(origin)
+  assert.equal(workspace(branch, home).read()?.origin, origin)
+  // Fichier .git écrit à la main vers un worktree existant, puis vers un worktree imaginaire.
+  const forged = join(home, 'forge')
+  mkdirSync(forged)
+  writeFileSync(join(forged, '.git'), readFileSync(join(branch, '.git')))
+  assert.equal(workspace(forged, home).read(), undefined)
+  writeFileSync(join(forged, '.git'), 'gitdir: ' + join(site, '.git/worktrees/absent'))
+  assert.equal(workspace(forged, home).read(), undefined)
+  writeFileSync(join(forged, '.git'), 'gitdir: ' + join(site, '.git'))
+  assert.equal(workspace(forged, home).read(), undefined)
+  // Un dossier d’administration fourni avec le projet désigne un autre dépôt.
+  const admin = join(forged, 'faux')
+  mkdirSync(admin)
+  writeFileSync(join(forged, '.git'), 'gitdir: ' + admin)
+  writeFileSync(join(admin, 'commondir'), join(site, '.git'))
+  writeFileSync(join(admin, 'gitdir'), join(forged, '.git'))
+  assert.equal(workspace(forged, home).read(), undefined)
+  // Un dépôt recréé au même emplacement repart sans autorisation.
+  renameSync(site, join(home, 'ancien'))
+  cpSync(join(home, 'ancien'), site, { recursive: true })
+  assert.equal(workspace(site, home).read(), undefined)
+})
+
+test('Le dossier personnel n’est jamais un projet', (t) => {
+  const { home } = fixture(t)
+  mkdirSync(join(home, 'Documents'))
+  assert.throws(() => workspace(home, home).site(origin), /dossier personnel/)
+  mkdirSync(join(home, '.git'))
+  assert.throws(() => workspace(join(home, 'Documents'), home).site(origin), /dossier personnel/)
+  assert.throws(() => workspace('relatif', home), /absolu/)
+})
+
+test('Un agent sans client MCP peut aussi lire la démo via le CLI', (t) => {
+  const { site, run } = fixture(t)
+  assert.equal(run(site, 'status').allowedOrigin, null)
+  assert.equal(run(site, 'tools').length, 15)
+  const results = run(site, 'call', 'audit_findings', '{"code":"http_4xx","limit":1}')
+  assert.equal(results.total, 2)
+  assert.equal(results.source, 'demo')
+  assert.throws(() => run(site, 'call', 'audit_overview', '--crawl'), /Aucun site autorisé/)
+  assert.throws(() => run(site, 'call', 'audit_findings', '[]'), /objet JSON/)
+  assert.throws(() => run(site, '--workspace', '--include-query'), /Choisis/)
+  assert.throws(() => run(site, '--workspace', '--allow-origin', origin), /Choisis/)
+  assert.throws(() => run(site, 'site', origin, '--max-pages', '1001'), /entre 1 et 1000/)
+  assert.throws(() => run(site, 'site', origin, '--max-pages', '1e3'), /Usage/)
+  assert.throws(() => run(site, 'status', 'extra'), /aucun argument/)
+})
+
+test('Origine unique, sans chemin ni secret. Aucun élargissement si le choix est illisible.', (t) => {
+  const { site, home, choices } = fixture(t)
+  for (const value of [
+    'https://name@site.test',
+    'https://example.org/.',
+    'http://127.0.0.1',
+    'http://[::1]',
+    'https://site.test?token',
+    'https://site.test/#anchor',
+    'https://site.test/path',
+    'http://intranet',
+    'file:///tmp',
+    'https://site.test\\other',
+    // L’origine finit dans une commande à coller dans un terminal.
+    'https://a$(id).test',
+    'https://a`id`.test',
+    'https://a;id;.test',
+    "https://a'b.test",
+  ])
+    assert.throws(() => allowedOrigin(value), value)
+  assert.equal(
+    allowedOrigin('https://Été.example_1.test:8443/'),
+    'https://xn--t-9fab.example_1.test:8443',
+  )
+  const project = workspace(site, home)
+  for (const pages of [0, 1.5, 1001, NaN]) assert.throws(() => project.site(origin, pages))
+  assert.equal(project.read(), undefined)
+  project.site(origin)
+  const path = join(choices, readdirSync(choices)[0])
+  for (const value of ['{"origin":"file:///tmp","maxPages":7}', '{"origin":"https://a.test"}', '{'])
+    for (const read of [
+      () => writeFileSync(path, value),
+      () => assert.throws(project.read, /illisible/),
+    ])
+      read()
+  project.reset()
+  assert.equal(project.read(), undefined)
+})
+
+test('La commande affichée est celle du lanceur installé', () => {
+  const { SILLAGE_MCP_COMMAND: previous } = process.env
+  try {
+    delete process.env.SILLAGE_MCP_COMMAND
+    assert.equal(commandName(), 'sillage-mcp')
+    for (const [value, expected] of [
+      ['/opt/bin/sillage-mcp', '/opt/bin/sillage-mcp'],
+      ["/Volumes/l'été/sillage-mcp", "'/Volumes/l'\\''été/sillage-mcp'"],
+      ['./sillage-mcp', 'sillage-mcp'],
+    ]) {
+      process.env.SILLAGE_MCP_COMMAND = value
+      assert.equal(commandName(), expected)
+    }
+  } finally {
+    if (previous === undefined) delete process.env.SILLAGE_MCP_COMMAND
+    else process.env.SILLAGE_MCP_COMMAND = previous
+  }
+})

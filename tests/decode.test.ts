@@ -50,19 +50,19 @@ test('rejette les octets UTF-8 invalides et les encodages inconnus ou combinés'
   }
 })
 
-test('réserve gzip au sitemap et conserve les limites des pages, scripts et règles robots', async () => {
+test('réserve gzip aux pages et sitemaps, et borne aussi les scripts et les règles robots', async () => {
   const unsupported = [
-    { status: 200, headers: gzip, body: gzipSync('interdit') },
-    { status: 200, headers: { 'content-encoding': 'br' }, body: Buffer.from('interdit') },
-    { status: 200, body: Buffer.alloc(limit + 1) },
-  ]
-  for (const response of unsupported) {
+    ['', { status: 200, headers: gzip, body: gzipSync('accepté') }],
+    ['fetch', { status: 200, headers: { 'content-encoding': 'br' }, body: Buffer.from('interdit') }],
+    ['size', { status: 200, body: Buffer.alloc(limit + 1) }],
+  ] as const
+  for (const [reason, response] of unsupported) {
     const robots = await crawlWithTransport(start, async () => response)
     assert.deepEqual(robots.reasons, ['robots-unavailable'])
     const page = await crawlWithTransport(start, async (url) =>
       url === start ? response : { status: 404 },
     )
-    assert.deepEqual(page.reasons, ['fetch'])
+    assert.deepEqual(page.reasons, reason ? [reason] : [])
     let received = ''
     let requested = ''
     const rendered = await crawlWithTransport(
@@ -94,5 +94,5 @@ test('préserve le jeu de caractères HTML et contrôle la taille du texte conve
       url === start ? { status: 200, headers, body } : { status: 404 },
     )
   assert.equal((await page(Buffer.from('<title>Été</title>', 'latin1'))).pages[0].title, 'Été')
-  assert.deepEqual((await page(Buffer.alloc(limit, 0xe9))).reasons, ['fetch'])
+  assert.deepEqual((await page(Buffer.alloc(limit, 0xe9))).reasons, ['size'])
 })

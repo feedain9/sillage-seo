@@ -1,28 +1,50 @@
 //! Single-origin HTTP transport. The crawler owns robots, pacing and redirects.
+use flate2::bufread::GzDecoder;
 use reqwest::{
     dns::{Addrs, Name, Resolve, Resolving},
     header::{HeaderMap, ACCEPT_ENCODING},
-    Client, ClientBuilder,
+    Client, ClientBuilder, Response,
 };
 use std::collections::BTreeMap;
 use std::error::Error as _;
-use std::io;
+use std::io::{self, Read};
 use std::net::{IpAddr, SocketAddr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::{Builder, Runtime};
 use url::{Host, Origin, Url};
 
 const DEADLINE: Duration = Duration::from_secs(12);
-const MAX_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_URL: usize = 4096;
 const INVALID: &str = "Une URL HTTP ou HTTPS sans identifiants est requise.";
 const PRIVATE: &str = "Seules les adresses publiques sont autorisées.";
+const KEPT: [&str; 7] = [
+    "content-type",
+    "location",
+    "x-robots-tag",
+    "strict-transport-security",
+    "content-security-policy",
+    "x-content-type-options",
+    "x-frame-options",
+];
+
+const KEPT_FOR_FILES: [&str; 7] = [
+    "content-type",
+    "location",
+    "content-encoding",
+    "content-length",
+    "cache-control",
+    "expires",
+    "date",
+];
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Kind {
     Html,
     Resource,
     Sitemap,
+    /// Image, feuille de style ou script. Seuls les en-têtes sont lus.
+    File,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -30,6 +52,8 @@ pub struct Reply {
     pub status: u16,
     pub headers: BTreeMap<String, String>,
     pub body: Vec<u8>,
+    /// Attente des en-têtes en millisecondes. Une simulation n’en déclare aucune.
+    pub ms: Option<u64>,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -37,7 +61,32 @@ pub enum Error {
     Fetch,
     Tls,
     Body,
+    /// Plafond de lecture atteint. Le document existe, mais sa fin reste inconnue.
+    Size,
     Cancelled,
+}
+
+/// Décompresser une couche gzip. Le plafond porte sur la sortie de tous ses membres réunis,
+/// donc une petite archive ne peut pas remplir la mémoire. Comme dans Node, des octets nuls
+/// peuvent suivre l’archive.
+pub(crate) fn inflate(mut bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut body = Vec::new();
+    loop {
+        let mut member = GzDecoder::new(bytes);
+        let left = (MAX_BYTES + 1 - body.len()) as u64;
+        member
+            .by_ref()
+            .take(left)
+            .read_to_end(&mut body)
+            .map_err(|_| Error::Body)?;
+        if body.len() > MAX_BYTES {
+            return Err(Error::Size);
+        }
+        bytes = member.into_inner();
+        if bytes.first().is_none_or(|byte| *byte == 0) {
+            return Ok(body);
+        }
+    }
 }
 
 // Match the special ranges excluded by ipaddr.js in src/crawler.ts.
@@ -144,7 +193,7 @@ fn client_builder() -> ClientBuilder {
         .retry(reqwest::retry::never())
         .pool_max_idle_per_host(0)
         .http1_only()
-        .user_agent("SillageBot/0.4")
+        .user_agent("SillageBot/0.5")
         // Read wire bytes under the same limit even if a different crate
         // enables automatic decompression via Cargo feature unification.
         .no_gzip()
@@ -174,31 +223,63 @@ fn header(headers: &HeaderMap, name: &str) -> String {
         .iter()
         .map(|value| String::from_utf8_lossy(value.as_bytes()));
     match name {
-        "x-robots-tag" | "content-encoding" => values.collect::<Vec<_>>().join(", "),
-        _ => values.next().unwrap_or_default().into_owned(),
+        "content-type" | "location" | "content-length" | "expires" => {
+            values.next().unwrap_or_default().into_owned()
+        }
+        _ => values.collect::<Vec<_>>().join(", "),
+    }
+}
+
+/// Une compression à la volée n’annonce aucune taille. Compter les octets reçus, sans les garder.
+async fn measure(mut response: Response) -> String {
+    let mut size = 0;
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => size += chunk.len(),
+            Ok(None) => return size.to_string(),
+            Err(_) => return String::new(),
+        }
+        if size >= MAX_BYTES {
+            return MAX_BYTES.to_string();
+        }
     }
 }
 
 async fn fetch(client: &Client, url: &Url, kind: Kind) -> Result<Reply, Error> {
-    let zipped_file = url.path().to_ascii_lowercase().ends_with(".gz");
-    let accept = if kind == Kind::Sitemap && !zipped_file {
-        "gzip, identity"
-    } else {
-        "identity"
+    let gzip = match kind {
+        Kind::Html | Kind::File => true,
+        Kind::Sitemap => !url.path().to_ascii_lowercase().ends_with(".gz"),
+        Kind::Resource => false,
     };
+    let accept = if gzip { "gzip, identity" } else { "identity" };
+    let start = Instant::now();
     let mut response = client
         .get(url.clone())
         .header(ACCEPT_ENCODING, accept)
         .send()
         .await
         .map_err(transport_error)?;
+    let kept: &[&str] = if kind == Kind::File {
+        &KEPT_FOR_FILES
+    } else {
+        &KEPT
+    };
     let mut reply = Reply {
         status: response.status().as_u16(),
-        headers: ["content-type", "location", "x-robots-tag"]
-            .map(|name| (name.to_owned(), header(response.headers(), name)))
-            .into(),
+        headers: kept
+            .iter()
+            .map(|name| ((*name).to_owned(), header(response.headers(), name)))
+            .collect(),
         body: Vec::new(),
+        ms: Some((start.elapsed().as_secs_f64() * 1000.0).round() as u64),
     };
+    if kind == Kind::File {
+        if response.status().is_success() && reply.headers["content-length"].is_empty() {
+            let size = measure(response).await;
+            reply.headers.insert("content-length".into(), size);
+        }
+        return Ok(reply);
+    }
     let mime = reply.headers["content-type"]
         .split(';')
         .next()
@@ -216,23 +297,23 @@ async fn fetch(client: &Client, url: &Url, kind: Kind) -> Result<Reply, Error> {
     let value = encoding.trim();
     if !(value.is_empty()
         || value.eq_ignore_ascii_case("identity")
-        || (kind == Kind::Sitemap && value.eq_ignore_ascii_case("gzip")))
+        || (kind != Kind::Resource && value.eq_ignore_ascii_case("gzip")))
     {
         return Err(Error::Body);
     }
     if !value.is_empty() {
         reply.headers.insert("content-encoding".into(), encoding);
     }
-    // No decompression here. The sitemap reader enforces its own decoded limit.
+    // No decompression here. The page and sitemap readers call inflate, with its own limit.
     if response
         .content_length()
         .is_some_and(|size| size > MAX_BYTES as u64)
     {
-        return Err(Error::Body);
+        return Err(Error::Size);
     }
     while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
         if chunk.len() > MAX_BYTES - reply.body.len() {
-            return Err(Error::Body);
+            return Err(Error::Size);
         }
         reply.body.extend_from_slice(&chunk);
     }
@@ -308,9 +389,43 @@ impl Drop for Http {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Read, Write};
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::thread;
+
+    fn zip(body: &[u8]) -> Vec<u8> {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(body).unwrap();
+        gz.finish().unwrap()
+    }
+
+    #[test]
+    fn inflates_like_node_under_one_limit() {
+        let mut members = zip(b"abc");
+        members.extend(zip(b"def"));
+        assert_eq!(inflate(&members).unwrap(), b"abcdef");
+        members.extend([0; 10]);
+        assert_eq!(inflate(&members).unwrap(), b"abcdef");
+        members.extend(b"reste");
+        assert_eq!(inflate(&members).unwrap(), b"abcdef");
+        for broken in [
+            &members[..20],
+            b"<p>Pas du gzip</p>",
+            &[zip(b"abc"), b"reste".to_vec()].concat(),
+            b"",
+        ] {
+            assert_eq!(inflate(broken).unwrap_err(), Error::Body);
+        }
+        let mut full = zip(&vec![b' '; MAX_BYTES]);
+        assert_eq!(inflate(&full).unwrap().len(), MAX_BYTES);
+        full.extend(zip(b"x"));
+        assert_eq!(inflate(&full).unwrap_err(), Error::Size);
+        assert_eq!(
+            inflate(&zip(&vec![0; MAX_BYTES * 8])).unwrap_err(),
+            Error::Size
+        );
+    }
 
     #[test]
     fn normalizes_start_and_rejects_non_public_hosts_and_credentials() {
@@ -477,16 +592,18 @@ mod tests {
     fn requests_only_selected_headers_and_combines_robots_headers() {
         let (response, request) = exchange(
             "page?q=1", Kind::Html,
-            "200 OK\r\nContent-Type: Text/HTML; charset=utf-8\r\nX-Robots-Tag: noindex\r\nX-Robots-Tag: follow\r\nSet-Cookie: session=test",
+            "200 OK\r\nContent-Type: Text/HTML; charset=utf-8\r\nX-Robots-Tag: noindex\r\nX-Robots-Tag: follow\r\nSet-Cookie: session=test\r\nStrict-Transport-Security: max-age=60",
             b"<title>Orme</title>".to_vec(),
         );
         let response = response.unwrap();
         assert!(request.starts_with("get /page?q=1 http/1.1"));
         assert!(request.contains("host: fixture.test"));
-        assert!(request.contains("user-agent: sillagebot/0.4"));
-        assert!(request.contains("accept-encoding: identity"));
+        assert!(request.contains("user-agent: sillagebot/0.5"));
+        assert!(request.contains("accept-encoding: gzip, identity"));
         assert!(!request.contains("cookie:") && !request.contains("authorization:"));
         assert_eq!(response.headers["x-robots-tag"], "noindex, follow");
+        assert_eq!(response.headers["strict-transport-security"], "max-age=60");
+        assert!(response.ms.is_some_and(|ms| ms < 5_000));
         assert!(!response.headers.contains_key("set-cookie"));
         assert_eq!(response.body, b"<title>Orme</title>");
     }
@@ -517,20 +634,60 @@ mod tests {
     }
 
     #[test]
-    fn only_sitemaps_accept_a_single_gzip_layer_on_the_wire() {
+    fn files_keep_selected_headers_and_only_count_unannounced_bytes() {
+        let header = "200 OK\r\nContent-Type: text/css\r\nCache-Control: public\r\nCache-Control: max-age=60\r\nX-Robots-Tag: noindex";
+        let announced = format!("{header}\r\nContent-Length: 900000\r\nContent-Encoding: br");
+        let (response, request) = exchange("site.css", Kind::File, &announced, vec![]);
+        assert!(request.contains("accept-encoding: gzip, identity"));
+        let response = response.unwrap();
+        assert!(response.body.is_empty());
+        assert_eq!(response.headers["content-length"], "900000");
+        assert_eq!(response.headers["content-encoding"], "br");
+        assert_eq!(response.headers["cache-control"], "public, max-age=60");
+        assert!(!response.headers.contains_key("x-robots-tag"));
+
+        let chunked = format!("{header}\r\nTransfer-Encoding: chunked");
+        let chunks = |sizes: &[usize], end: &str| {
+            let mut body = Vec::new();
+            for size in sizes {
+                body.extend(format!("{size:x}\r\n").into_bytes());
+                body.resize(body.len() + size, b' ');
+                body.extend(b"\r\n");
+            }
+            body.extend(end.as_bytes());
+            body
+        };
+        for (body, size) in [
+            (chunks(&[], "0\r\n\r\n"), "0"),
+            (chunks(&[700, 41], "0\r\n\r\n"), "741"),
+            // La suite n’est pas lue et le serveur peut encore l’envoyer.
+            (chunks(&[MAX_BYTES, 9], "0\r\n\r\n"), "2097152"),
+            // Une connexion coupée laisse la taille inconnue, sans perdre le statut.
+            (chunks(&[700], ""), ""),
+        ] {
+            let response = exchange("a.js", Kind::File, &chunked, body).0.unwrap();
+            assert_eq!((response.status, response.body.len()), (200, 0));
+            assert_eq!(response.headers["content-length"], size);
+        }
+        let missing = exchange("b.js", Kind::File, "404 Not Found", vec![b' '; 40]).0;
+        let missing = missing.unwrap();
+        assert_eq!(missing.status, 404);
+        assert_eq!(missing.headers["content-length"], "");
+    }
+
+    #[test]
+    fn pages_and_sitemaps_accept_a_single_gzip_layer_on_the_wire() {
         let header = "200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip";
         let bytes = vec![0x1f, 0x8b, 0x08, 0x00];
-        for kind in [Kind::Html, Kind::Resource] {
-            assert_eq!(
-                exchange("doc", kind, header, bytes.clone()).0.unwrap_err(),
-                Error::Body
-            );
-        }
-        for (path, accept) in [
-            ("plan.xml", "gzip, identity"),
-            ("plan.xml.GZ?v=2", "identity"),
+        let (response, request) = exchange("doc", Kind::Resource, header, bytes.clone());
+        assert_eq!(response.unwrap_err(), Error::Body);
+        assert!(request.contains("accept-encoding: identity"));
+        for (path, kind, accept) in [
+            ("doc", Kind::Html, "gzip, identity"),
+            ("plan.xml", Kind::Sitemap, "gzip, identity"),
+            ("plan.xml.GZ?v=2", Kind::Sitemap, "identity"),
         ] {
-            let (response, request) = exchange(path, Kind::Sitemap, header, bytes.clone());
+            let (response, request) = exchange(path, kind, header, bytes.clone());
             assert!(request.contains(&format!("accept-encoding: {accept}")));
             let response = response.unwrap();
             assert_eq!(response.headers["content-encoding"], "gzip");
@@ -549,7 +706,7 @@ mod tests {
         let oversized = format!("{headers}\r\nContent-Length: {}", MAX_BYTES + 1);
         assert_eq!(
             exchange("a", Kind::Html, &oversized, vec![]).0.unwrap_err(),
-            Error::Body
+            Error::Size
         );
         let chunked = format!("{headers}\r\nTransfer-Encoding: chunked");
         let mut body = format!("{MAX_BYTES:x}\r\n").into_bytes();
@@ -567,7 +724,7 @@ mod tests {
         );
         assert_eq!(
             exchange("c", Kind::Html, &chunked, extra).0.unwrap_err(),
-            Error::Body
+            Error::Size
         );
     }
 

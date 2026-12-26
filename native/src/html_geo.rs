@@ -1,5 +1,5 @@
 //! Signaux éditoriaux et JSON-LD collectés hors ligne sur le DOM déjà analysé.
-use super::{resolve, space, words, HTML_NS};
+use super::{is_html, resolve, space, words, TABLES};
 use ego_tree::NodeRef;
 use scraper::{Html, Node};
 use serde::Serialize;
@@ -18,7 +18,13 @@ struct Document {
     invalid_json: usize,
     limited: bool,
     types: Vec<String>,
+    /// Absent quand un graphe trop grand empêche de conclure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    missing: Option<Vec<String>>,
 }
+
+const MAX_MISSING: usize = 24;
+const MAX_NODES: usize = 1_000;
 
 fn list(value: &Value) -> &[Value] {
     match value {
@@ -46,19 +52,95 @@ fn type_name(value: &Value) -> Option<&str> {
     .then_some(name)
 }
 
+fn filled(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(s) => !s.trim_matches(space).is_empty(),
+        Value::Array(values) => values.iter().any(filled),
+        _ => true,
+    }
+}
+
+// Propriétés que Google exige pour un résultat enrichi. Un nœud réduit à son type et à son
+// adresse n’est qu’une référence. Un nœud cité en passant, comme le produit évalué par un avis
+// ou l’organisateur d’un événement, n’a pas à être complet. Seules les parties sont suivies.
+// Renvoie false quand le bloc contient trop de nœuds pour conclure.
+fn required(root: &Value, missing: &mut Vec<String>) -> bool {
+    // Les types d’un nœud sont rangés à sa position + 1. La racine n’a aucun parent.
+    let mut types: Vec<Vec<&str>> = vec![Vec::new()];
+    let mut queue: Vec<_> = list(root)
+        .iter()
+        .take(MAX_NODES + 1)
+        .map(|node| (node, 0))
+        .collect();
+    let mut position = 0;
+    while let Some(&(node, parent)) = queue.get(position) {
+        if position == MAX_NODES {
+            return false;
+        }
+        position += 1;
+        let names: Vec<_> = node
+            .get("@type")
+            .map_or(&[][..], list)
+            .iter()
+            .filter_map(type_name)
+            .collect();
+        let described = node
+            .as_object()
+            .is_some_and(|map| map.keys().any(|key| !key.starts_with('@') && key != "url"));
+        for name in names.iter().filter(|_| described) {
+            let Some(rule) = TABLES.schema.get(*name) else {
+                continue;
+            };
+            let within =
+                |allowed: &Vec<String>| allowed.iter().any(|s| types[parent].contains(&s.as_str()));
+            if !rule.parents.as_ref().is_none_or(within) {
+                continue;
+            }
+            for need in &rule.need {
+                let property = format!("{name}.{need}");
+                if !need.split('|').any(|key| node.get(key).is_some_and(filled))
+                    && missing.len() < MAX_MISSING
+                    && !missing.contains(&property)
+                {
+                    missing.push(property);
+                }
+            }
+        }
+        types.push(names);
+        let mut children = |value| {
+            for child in list(value) {
+                if (child.is_object() || child.is_array()) && queue.len() <= MAX_NODES {
+                    queue.push((child, position));
+                }
+            }
+        };
+        match node {
+            Value::Array(values) => values.iter().for_each(children),
+            Value::Object(map) => map
+                .iter()
+                .filter(|(key, _)| TABLES.schema_parts.contains(*key))
+                .for_each(|(_, value)| children(value)),
+            _ => {}
+        }
+    }
+    true
+}
+
 impl Document {
-    fn json_ld(&mut self, script: NodeRef<'_, Node>) {
+    /// Renvoie false quand le contrôle des propriétés exigées ne peut pas conclure.
+    fn json_ld(&mut self, script: NodeRef<'_, Node>, missing: &mut Vec<String>) -> bool {
         self.json_ld += 1;
         if self.json_ld > 16 {
             self.limited = true;
-            return;
+            return true;
         }
         let mut raw = String::new();
         for child in script.children() {
             if let Node::Text(s) = child.value() {
                 if raw.len() + s.len() > 65_536 {
                     self.limited = true;
-                    return;
+                    return true;
                 }
                 raw.push_str(s);
             }
@@ -75,7 +157,7 @@ impl Document {
                 } else {
                     self.invalid_json += 1;
                 }
-                return;
+                return true;
             }
         };
         // Breadth-first traversal preserves source order for @type. Keep one
@@ -105,6 +187,7 @@ impl Document {
                 }
             }
         }
+        required(&json, missing)
     }
 }
 
@@ -117,8 +200,12 @@ struct Context {
 }
 
 // GEO uses the final base URL, including when a page puts <base> after a citation.
-pub(super) fn collect(html: &Html, origin: &Origin, base: &Url) -> Value {
+// Le second résultat est le texte hors navigation, en-têtes, encadrés et pied de page.
+pub(super) fn collect(html: &Html, origin: &Origin, base: &Url) -> (Value, String) {
     let mut doc = Document::default();
+    let mut missing = Vec::new();
+    let mut complete = true;
+    let mut editorial = String::new();
     let mut paragraphs: Vec<String> = Vec::new();
     let mut sources = HashSet::new();
     let initial = Context {
@@ -140,9 +227,13 @@ pub(super) fn collect(html: &Html, origin: &Origin, base: &Url) -> Value {
                 if let Some(i) = ctx.paragraph {
                     paragraphs[i].push_str(s);
                 }
+                if ctx.body && ctx.editorial {
+                    editorial.push_str(s);
+                    editorial.push(' ');
+                }
                 continue;
             }
-            Node::Element(el) if el.name.ns.as_ref() == HTML_NS => el,
+            Node::Element(el) if is_html(el) => el,
             _ => continue,
         };
         let tag = el.name();
@@ -155,7 +246,7 @@ pub(super) fn collect(html: &Html, origin: &Origin, base: &Url) -> Value {
                         .eq_ignore_ascii_case("application/ld+json")
                 })
             {
-                doc.json_ld(node);
+                complete &= doc.json_ld(node, &mut missing);
             }
             continue;
         }
@@ -203,5 +294,6 @@ pub(super) fn collect(html: &Html, origin: &Origin, base: &Url) -> Value {
         doc.passages += usize::from((20..=120).contains(&n));
     }
     doc.sources = sources.len();
-    json!(doc)
+    doc.missing = (complete || !missing.is_empty()).then_some(missing);
+    (json!(doc), editorial)
 }

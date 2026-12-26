@@ -4,7 +4,7 @@
 
 [**Télécharger la version Mac et les sources**](https://github.com/feedain9/sillage-seo/releases/latest) · [Vérifications GitHub Actions](https://github.com/feedain9/sillage-seo/actions/workflows/ci.yml)
 
-**Essayer [Sillage Native 0.5.0-beta.3](https://github.com/feedain9/sillage-seo/releases/tag/v0.5.0-beta.3)** sur Mac Apple Silicon. Le crawl HTML de la fenêtre Tauri tourne en Rust, de la première requête HTTPS à l’enregistrement de l’audit. Le chat, les rapports et le serveur MCP utilisent le service Node.js fourni. Elle peut cohabiter avec Sillage classique et importer une copie de ses audits. Consulter le [guide de la bêta et les mesures sur 10 000 URL](docs/native.md). Pour les visites planifiées, le rendu des sites JavaScript, les services Google ou la sortie PDF, conserver la version classique.
+**Essayer [Sillage Native 0.5.0-beta.4](https://github.com/feedain9/sillage-seo/releases/tag/v0.5.0-beta.4)** sur Mac Apple Silicon. Elle ajoute un [audit technique de 124 contrôles](docs/audit.md) et s’installe en une commande dans [Codex, Claude Code et Paradev](docs/mcp.md), pour tous les projets. Le crawl HTML de la fenêtre Tauri tourne en Rust, de la première requête HTTPS à l’enregistrement de l’audit. Le chat, les rapports et le serveur MCP utilisent le service Node.js fourni. Elle peut cohabiter avec Sillage classique et importer une copie de ses audits. Consulter le [guide de la bêta et les mesures sur 10 000 URL](docs/native.md). Pour les visites planifiées, le rendu des sites JavaScript, les services Google ou la sortie PDF, conserver la version classique.
 
 Le DMG est une version de test signée localement, sans notarisation Apple. macOS peut bloquer son ouverture après téléchargement. La [compilation locale](#démarrer-depuis-le-dépôt) est disponible. Terminez les visites suspendues avec leur version d’origine avant la mise à jour. Les audits archivés sont conservés.
 
@@ -29,7 +29,8 @@ Ouvrir **Outils** en haut de la fenêtre. La démonstration permet de tester les
 | Objectif | Parcours |
 |---|---|
 | Interroger les données | [Chat, Codex et Claude Code](docs/chat.md) · combiner un statut, une profondeur et des défauts SEO. Demander une explication avec la session de son choix. |
-| Explorer un audit depuis un agent | [Serveur MCP](docs/mcp.md) · sept outils de consultation sur une capture. Le lancement d’un crawl demande une autorisation de domaine au démarrage du serveur. |
+| Trouver les problèmes techniques | [Audit technique](docs/audit.md) · 124 contrôles classés par gravité, avec les URL en preuve et la correction. Disponible dans Sillage Native 0.5.0-beta.4. |
+| Auditer depuis un agent | [Serveur MCP](docs/mcp.md) · Codex, Claude Code, Paradev ou un autre client audite le site du projet et vérifie les corrections. Chaque site demande une autorisation. Disponible dans Sillage Native 0.5.0-beta.4. |
 | Croiser trafic et technique | [Google](docs/google.md) · afficher les clics Search Console, les sessions GA4 et les résultats de laboratoire PageSpeed Insights en face de chaque URL. |
 | Examiner l’accès des robots IA | [Audit GEO](docs/geo.md) · voir les décisions de robots.txt, les données structurées et les références externes observées. Ces signaux ne prédisent aucune citation. |
 | Suivre un site | [Planification](docs/automatisation.md) · visite quotidienne ou hebdomadaire lorsque Sillage est ouvert, rattrapage à la réouverture et comparaison avec le dernier audit compatible. |
@@ -37,7 +38,7 @@ Ouvrir **Outils** en haut de la fenêtre. La démonstration permet de tester les
 
 ![Mesures Search Console, GA4 et PageSpeed par URL sur des données fictives](docs/google.png)
 
-Les archives SQLite restent sur le Mac. Les requêtes Google nécessitent une confirmation. Le chat envoie directement les questions au fournisseur affiché. Pour garder les échanges sur le Mac, choisir **Mode de réponse → Analyse locale** avant de poser une question. Configurer MCP donne au client choisi un accès persistant aux résultats de la capture. Lire les [limites de confidentialité](docs/architecture.md#consentement-et-limites-de-confiance) avant de connecter un compte ou un audit réel.
+Les archives SQLite restent sur le Mac. Les requêtes Google nécessitent une confirmation. Le chat envoie directement les questions au fournisseur affiché. Pour garder les échanges sur le Mac, choisir **Mode de réponse → Analyse locale** avant de poser une question. Autoriser un site dans MCP donne aux agents du projet un accès durable à ses audits. Lire les [limites de confidentialité](docs/architecture.md#consentement-et-limites-de-confiance) avant de connecter un compte ou un audit réel.
 
 ## Auditer un site
 
@@ -48,6 +49,7 @@ Saisir l’adresse HTTPS finale d’un site public que l’on est autorisé à e
 | Interrompre la visite | **Suspendre** enregistre la progression sur le Mac. **Reprendre** reste disponible après fermeture. Une seule visite peut être en pause. L’icône de corbeille permet d’en abandonner la progression après confirmation. |
 | Explorer un site dynamique | Avec **Rendu JavaScript**, Chromium exécute les scripts dans une session isolée. Les scripts et requêtes de données GET de même origine passent par le crawler. Les ressources tierces et les interactions sont exclues. Une application qui en dépend peut rester incomplète. |
 | Trouver des pages peu reliées | Saisir un chemin comme `/sitemap.xml` ou l’adresse du sitemap sur la même origine. Le crawler traite en priorité les liens, puis les URL supplémentaires du sitemap. Les index XML et les sitemaps gzip (`.xml.gz`) sont acceptés, dans la limite de 2 Mio avant et après décompression. |
+| Contrôler les images et les scripts | Avec **Images, CSS et JavaScript**, Sillage Native demande une fois chaque fichier du site, 500 au plus. Les fichiers introuvables, lourds ou mal servis rejoignent l’[audit technique](docs/audit.md#images-css-et-javascript). |
 | Contrôler une livraison | Relancer le crawl depuis la même URL, paramètres compris, avec le même mode de rendu. **Comparer** permet de choisir la référence. Le chat prend la dernière visite antérieure de cette adresse avec le même mode de rendu. |
 
 Les audits terminés sont stockés dans SQLite. Ils peuvent être rouverts ou supprimés depuis l’historique. Les captures des versions 0.1 à 0.3 restent lisibles. Un nouveau crawl est nécessaire pour obtenir les signaux GEO absents de ces captures.
@@ -94,6 +96,7 @@ Sillage mémorise le mode choisi. Si le logiciel sélectionné se déconnecte, l
 
 - Sillage visite une seule origine publique, lit `robots.txt` et espace les requêtes d’au moins 500 ms. Prévoir **au moins 1 h 23 min** pour 10 000 requêtes de page, davantage pour les scripts et un site lent. Les [mesures sur données fictives](docs/performance.md) isolent le coût local.
 - Le HTML initial est le mode par défaut. Les contrôles portent sur les statuts HTTP, les liens, les redirections, les titres, descriptions, H1, canoniques et directives génériques `noindex`. Une URL exclue garde un statut inconnu. Sillage ne mesure pas l’indexation réelle dans un moteur de recherche.
+- L’[audit technique](docs/audit.md) applique 124 contrôles aux mêmes pages, sans requête supplémentaire. Le contrôle des images, CSS et JavaScript est facultatif, car il en ajoute une par fichier.
 - Les doublons correspondent à des textes identiques après normalisation des espaces et des caractères Unicode. Les menus et pieds de page peuvent influencer ce résultat. Une URL sans lien entrant observé reste une candidate à vérifier.
 - Les principaux plafonds sont de 2 Mio par document, 64 Mio de fiches par audit et 100 000 liens internes au maximum. Une analyse partielle reste visible et limite les conclusions du contrôle.
 
@@ -114,6 +117,7 @@ Le terminal donne aussi accès au moteur sans ouvrir la fenêtre.
 npm run --silent cli -- demo "Quelles pages pointent vers des 404 ?"
 npm run --silent cli -- crawl https://www.iana.org/ 1 "bilan"
 npm run --silent cli -- insights --demo
+npm run --silent cli -- mcp call audit_overview
 npm run --silent cli -- providers
 ```
 
@@ -136,7 +140,7 @@ node src/cli.ts geo --demo > geo.json
 node src/cli.ts report --demo > rapport.html
 ```
 
-Remplacer `--demo` par le fichier JSON d’un audit pour analyser une capture enregistrée. L’export GEO contient les URL intégrales. Pour brancher le serveur de données à un agent, suivre les [commandes MCP](docs/mcp.md).
+Remplacer `--demo` par le fichier JSON d’un audit pour analyser une capture enregistrée. L’export GEO contient les URL intégrales. Pour confier ces audits à un agent, suivre le [guide MCP](docs/mcp.md).
 
 ## Automatiser un contrôle
 

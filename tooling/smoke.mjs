@@ -42,6 +42,7 @@ try {
   await click('Options du crawl')
   await win.getByLabel('Rendu JavaScript').check()
   await win.getByLabel('Sitemap XML').fill('/sitemap.xml')
+  await win.getByLabel('Images, CSS et JavaScript').check()
   await shot('options')
   await click('Annuler')
   await click('Maillage')

@@ -8,8 +8,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
-pub const VERSION: &str = "0.4";
+pub const VERSION: &str = "0.5";
 const INVALID: &str = "Point de reprise invalide ou incomplet. Vérifie le crawl en pause.";
+const OUTDATED: &str =
+    "Une autre version de Sillage a commencé ce crawl. Supprime-le puis relance la visite.";
 const WRITE: &str = "Impossible d’enregistrer le crawl en cours. Vérifie l’espace disponible.";
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
@@ -20,6 +22,9 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sitemap: Option<String>,
     pub javascript: bool,
+    /// Contrôler aussi les images, feuilles de style et scripts du même site.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resources: bool,
 }
 
 #[derive(Default)]
@@ -44,7 +49,8 @@ impl Restore {
     }
 }
 
-fn settings(db: &Connection) -> Result<(Settings, usize), String> {
+/// Le dernier champ vaut faux quand une autre version de la collecte a lu les pages.
+fn settings(db: &Connection) -> Result<(Settings, usize, bool), String> {
     let (body, total, version): (String, u32, String) = db
         .query_row(
             "SELECT settings,total,version FROM session WHERE id=1 AND length(settings)<65536",
@@ -55,8 +61,7 @@ fn settings(db: &Connection) -> Result<(Settings, usize), String> {
     let total = total as usize;
     let opts: Settings = serde_json::from_str(&body).map_err(|_| INVALID)?;
     let origin = canonical_origin(&opts.seed).ok_or(INVALID)?;
-    if version != VERSION
-        || opts.javascript
+    if opts.javascript
         || !(1..=10000).contains(&opts.limit)
         || total > opts.limit
         || opts
@@ -66,20 +71,26 @@ fn settings(db: &Connection) -> Result<(Settings, usize), String> {
     {
         return Err(INVALID.into());
     }
-    Ok((opts, total))
+    Ok((opts, total, version == VERSION))
 }
 
 pub fn pending(path: &Path) -> Result<Value, String> {
     if !path.try_exists().map_err(|_| INVALID)? {
         return Ok(Value::Null);
     }
-    let db = history::open(path, true).map_err(|_| INVALID)?;
+    // Le SQLite d’Apple refuse d’ouvrir en lecture seule une base WAL sans -wal ni -shm.
+    let db = history::open(path, false).map_err(|_| INVALID)?;
+    db.execute_batch("PRAGMA query_only=ON;")
+        .map_err(|_| INVALID)?;
     if empty(&db)? {
         return Ok(Value::Null);
     }
-    let (config, total) = settings(&db)?;
+    let (config, total, current) = settings(&db)?;
     let mut value = json!(config);
     value["total"] = json!(total);
+    if !current {
+        value["outdated"] = json!(true);
+    }
     Ok(value)
 }
 
@@ -127,7 +138,10 @@ impl Checkpoint {
                 .map_err(|_| WRITE)?;
             Restore::fresh(opts)
         } else {
-            let (prior, total) = settings(&tx)?;
+            let (prior, total, current) = settings(&tx)?;
+            if !current {
+                return Err(OUTDATED.into());
+            }
             if &prior != opts {
                 return Err(INVALID.into());
             }
@@ -174,6 +188,7 @@ impl Checkpoint {
                     || page["depth"] != depth
                     || links.len() > 1000
                     || !links.iter().all(trusted)
+                    || !crate::html::technical::valid(&page, links.len())
                 {
                     return Err(INVALID.into());
                 }
