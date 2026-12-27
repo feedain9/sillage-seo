@@ -1,7 +1,14 @@
 import { DatabaseSync } from 'node:sqlite'
 import type { Crawl } from './types.ts'
 
-export type Entry = { id: number; seed: string; created: string; total: number }
+export type Entry = {
+  id: number
+  seed: string
+  created: string
+  total: number
+  /** Origine du serveur exploré à la place du site en ligne. */
+  server?: string
+}
 
 export class History {
   private db: DatabaseSync
@@ -29,9 +36,14 @@ export class History {
     }
   }
 
+  /** 3 dès qu’un audit porte sur un serveur. Une version antérieure de Sillage s’arrête à 2. */
+  private get version() {
+    return Number(this.db.prepare('PRAGMA user_version').get()?.user_version)
+  }
+
   private migrate() {
-    const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version)
-    if (version > 2) throw new Error('Cet historique nécessite une version plus récente de Sillage.')
+    const { version } = this
+    if (version > 3) throw new Error('Cet historique nécessite une version plus récente de Sillage.')
     // Keep the 0.1 snapshots and their original identifiers byte-for-byte.
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS audits (
@@ -62,6 +74,14 @@ export class History {
     if (version < 2) this.db.exec('PRAGMA user_version = 2')
   }
 
+  // La colonne arrive avec le premier audit qui en a besoin. Les autres historiques restent
+  // lisibles par une version antérieure, qui prendrait sinon ce serveur pour le site en ligne.
+  private tag(id: number, server: string) {
+    if (this.version < 3)
+      this.db.exec('ALTER TABLE audit_metadata ADD COLUMN server TEXT; PRAGMA user_version = 3')
+    this.db.prepare('UPDATE audit_metadata SET server = ? WHERE audit_id = ?').run(server, id)
+  }
+
   private index(id: number, crawl: Crawl) {
     const meta = this.db.prepare(`
       INSERT INTO audit_metadata(audit_id,rules_version,url_limit,truncated,reasons)
@@ -74,6 +94,7 @@ export class History {
       Number(crawl.truncated),
       crawl.reasons === undefined ? null : JSON.stringify(crawl.reasons),
     )
+    if (crawl.server) this.tag(id, crawl.server.origin)
     const link = this.db.prepare(`
       INSERT INTO audit_links(audit_id,source,target,kind) VALUES(?,?,?,?)
       ON CONFLICT DO NOTHING
@@ -106,20 +127,36 @@ export class History {
     })
   }
 
-  list(): Entry[] {
-    return this.db.prepare('SELECT id,seed,created,total FROM audits ORDER BY id DESC').all() as Entry[]
+  private get server() {
+    return this.version < 3 ? 'NULL' : 'server'
   }
 
-  baseline(seed: string, javascript: boolean, before = Number.MAX_SAFE_INTEGER): number | undefined {
+  list(): Entry[] {
+    const rows = this.db.prepare(`
+      SELECT id, seed, created, total, ${this.server} AS server FROM audits
+      LEFT JOIN audit_metadata ON audit_id = audits.id ORDER BY id DESC
+    `)
+    return rows.all().map(({ server, ...entry }) => (server ? { ...entry, server } : entry) as Entry)
+  }
+
+  /** Dernier audit du site en ligne. À défaut, l’audit précédent du même serveur. */
+  baseline(
+    seed: string,
+    javascript: boolean,
+    before = Number.MAX_SAFE_INTEGER,
+    server: string | null = null,
+  ): number | undefined {
     const row = this.db
       .prepare(
         `
-      SELECT id FROM audits WHERE id < ? AND seed = ?
-      AND COALESCE(json_extract(snapshot, '$.javascript'), 0) = ?
-      ORDER BY id DESC LIMIT 1
+      SELECT id, ${this.server} AS server FROM audits
+      LEFT JOIN audit_metadata ON audit_id = audits.id
+      WHERE id < ? AND seed = ? AND COALESCE(json_extract(snapshot, '$.javascript'), 0) = ?
+      AND (server IS NULL OR server = ?)
+      ORDER BY server IS NOT NULL, id DESC LIMIT 1
     `,
       )
-      .get(before, seed, Number(javascript))
+      .get(before, seed, Number(javascript), server)
     return row ? Number(row.id) : undefined
   }
 

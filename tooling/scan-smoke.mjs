@@ -18,7 +18,13 @@ const errors = []
 async function open() {
   current = await electron.launch({
     executablePath: executable,
-    args: [dir, '--user-data-dir=' + profile, '--disable-background-networking'],
+    args: [
+      '-r',
+      resolve('tooling/discret.cjs'),
+      dir,
+      '--user-data-dir=' + profile,
+      '--disable-background-networking',
+    ],
     env: { HOME: profile, TMPDIR: profile, PATH: '/usr/bin:/bin' },
     timeout: 20000,
   })
@@ -120,6 +126,18 @@ try {
   assert.equal(await win.getByLabel('Rendu JavaScript').isChecked(), true)
   await click(win, 'Planifier')
   await click(win, 'Mettre en pause')
+  // Enregistrée, la saisie n’est plus un brouillon. Refusée, elle le reste.
+  const reopened = async () => {
+    await click(win, 'Retour au crawl')
+    await click(win, 'Outils')
+    await click(win, 'Planification')
+    return win.getByLabel('Limite d’URL').inputValue()
+  }
+  assert.notEqual(await reopened(), '3')
+  await win.getByLabel('Limite d’URL').fill('3')
+  await click(win, 'Planifier')
+  await win.getByText('Cette visite est déjà prévue.').waitFor()
+  assert.equal(await reopened(), '3')
   await current.close()
   win = await open()
   await click(win, 'Outils')

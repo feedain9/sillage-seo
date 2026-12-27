@@ -14,7 +14,10 @@ try {
   const built = process.argv[2]
   app = await electron.launch({
     executablePath: built ? resolve(built, 'Contents/MacOS/Sillage') : executable,
-    args: [...(built ? [] : [resolve('dist/app')]), '--user-data-dir=' + profile],
+    args: [
+      ...(built ? [] : ['-r', resolve('tooling/discret.cjs'), resolve('dist/app')]),
+      '--user-data-dir=' + profile,
+    ],
     env: { HOME: profile, TMPDIR: profile, PATH: '/usr/bin:/bin' },
     timeout: 20000,
   })
@@ -174,7 +177,39 @@ try {
   } finally {
     await client.close()
   }
+  // Échap vide la recherche, replie le contrôle ouvert, puis ferme l’écran.
+  await click('Audit technique')
+  const search = win.getByLabel('Rechercher un contrôle')
+  await search.fill('broken_link')
+  await win.locator('.auditControl > button').click()
+  await search.press('Escape')
+  assert.equal(await search.inputValue(), '')
+  assert.equal(await win.locator('.auditProofs').count(), 1)
+  await search.press('Escape')
+  assert.equal(await win.locator('.auditProofs').count(), 0)
+  await search.press('Escape')
+  const tools = win.getByRole('button', { name: 'Outils', exact: true })
+  assert.ok(await tools.evaluate((button) => button === document.activeElement), 'clavier rendu')
+  // Fermé depuis une case à cocher, l’écran garde ce qui a été saisi dans chaque onglet.
+  const typed = {
+    Planification: ['Adresse du sitemap (facultatif)', '/plan.xml'],
+    Rapports: ['Client', 'Client fictif'],
+    'Serveur MCP': ['Origine autorisée', 'https://exemple.test'],
+  }
+  for (const [tab, [field, value]] of Object.entries(typed)) {
+    await click('Outils')
+    await click(tab)
+    await win.getByLabel(field).fill(value)
+    await win.getByRole('button', { name: tab, exact: true }).press('Escape')
+    assert.ok(await tools.isVisible(), tab)
+  }
+  await click('Outils')
+  for (const [tab, [field, value]] of Object.entries(typed)) {
+    await click(tab)
+    assert.equal(await win.getByLabel(field).inputValue(), value)
+  }
   await click('Retour au crawl')
+  console.log('OK · un niveau fermé par appui sur Échap, clavier rendu, saisie gardée')
   await click('Analyse locale')
   assert.equal(await win.locator('.options button').filter({ hasText: 'Ollama' }).count(), 0)
   await click('Autres modèles')

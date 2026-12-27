@@ -15,6 +15,8 @@ export type SavedAudit = {
   pages: number
   limit: number | null
   truncated: boolean | null
+  /** Serveur exploré à la place du site en ligne. */
+  server?: string
   app: App
 }
 
@@ -26,6 +28,17 @@ function readOnly<T>(path: string, work: (db: DatabaseSync) => T): T {
     return work(db)
   } finally {
     db.close()
+  }
+}
+
+// Les bases 0.1 n’ont pas de métadonnées. Le serveur n’y figure qu’à partir du premier concerné.
+function metadata(db: DatabaseSync) {
+  const columns = db.prepare("SELECT name FROM pragma_table_info('audit_metadata')").all()
+  const has = (name: string) => columns.some((column) => column.name === name)
+  const read = (name: string) => (has(name) ? name : 'NULL AS ' + name)
+  return {
+    fields: ['url_limit', 'truncated', 'server'].map(read).join(', '),
+    join: columns.length ? 'LEFT JOIN audit_metadata ON audit_id = audits.id' : '',
   }
 }
 
@@ -76,21 +89,17 @@ export function savedHistory(origin: string, home = homedir()) {
     for (const { app, path } of stores) {
       try {
         const rows = readOnly(path, (db) => {
-          // Les bases 0.1 n’ont pas encore la table des métadonnées.
-          const metadata = db
-            .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='audit_metadata'")
-            .get()
+          const { fields, join } = metadata(db)
           return db
             .prepare(
-              `SELECT id, seed, created, total, ${metadata ? 'url_limit, truncated' : 'NULL AS url_limit, NULL AS truncated'}
-               FROM audits ${metadata ? 'LEFT JOIN audit_metadata ON audit_id = audits.id' : ''}
+              `SELECT id, seed, created, total, ${fields} FROM audits ${join}
                WHERE substr(seed, 1, length(?1)) = ?1 ORDER BY created DESC, id DESC LIMIT 500`,
             )
             .all(root)
         })
         for (const row of rows) {
           // Un audit importé dans Sillage Native existe dans les deux bases.
-          const key = JSON.stringify([row.seed, row.created, row.total])
+          const key = JSON.stringify([row.seed, row.created, row.total, row.server])
           if (audits.has(key)) continue
           audits.set(key, {
             id: app + '-' + row.id,
@@ -99,6 +108,7 @@ export function savedHistory(origin: string, home = homedir()) {
             pages: Number(row.total),
             limit: row.url_limit === null ? null : Number(row.url_limit),
             truncated: row.truncated === null ? null : !!row.truncated,
+            ...(row.server ? { server: String(row.server) } : {}),
             app,
           })
         }
@@ -135,25 +145,45 @@ export function savedHistory(origin: string, home = homedir()) {
     }
     const current = read(id)
     if (beforeId) return { current, before: read(beforeId) }
-    // La référence automatique suit les mêmes règles que l’application.
     const { path, n } = locate(id)
+    return { current, before: previous(path, current, n) }
+  }
+
+  // La référence automatique suit les mêmes règles que l’application. Le site en ligne passe
+  // avant tout. À défaut, un serveur se compare à son propre audit précédent.
+  function previous(path: string, current: Crawl, n = Number.MAX_SAFE_INTEGER) {
     try {
-      const before = readOnly(path, (db) => {
+      return readOnly(path, (db) => {
+        const { fields, join } = metadata(db)
         const row = db
           .prepare(
-            `SELECT id FROM audits
+            `SELECT id FROM (SELECT id, seed, created, snapshot, ${fields} FROM audits ${join})
              WHERE seed = ?1 AND (created < ?2 OR (created = ?2 AND id < ?3))
                AND COALESCE(json_extract(snapshot, '$.javascript'), 0) = ?4
-             ORDER BY created DESC, id DESC LIMIT 1`,
+               AND (server IS NULL OR server = ?5)
+             ORDER BY server IS NOT NULL, created DESC, id DESC LIMIT 1`,
           )
-          .get(current.seed, current.created ?? '', n, Number(!!current.javascript))
+          .get(
+            current.seed,
+            current.created ?? '',
+            n,
+            Number(!!current.javascript),
+            current.server?.origin ?? null,
+          )
         return row ? load(db, Number(row.id), root) : undefined
       })
-      return { current, before }
     } catch {
       // Un ancien audit illisible ne doit pas empêcher d’ouvrir celui qui est demandé.
-      return { current, before: undefined }
     }
   }
-  return { list, open }
+
+  /** Meilleure référence enregistrée pour un crawl qui vient de finir. */
+  function reference(current: Crawl) {
+    const found = stores.flatMap(({ path }) => previous(path, current) ?? [])
+    const online = (crawl: Crawl) => Number(!crawl.server)
+    return found.sort(
+      (a, b) => online(b) - online(a) || (b.created ?? '').localeCompare(a.created ?? ''),
+    )[0]
+  }
+  return { list, open, reference }
 }

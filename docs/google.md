@@ -14,6 +14,8 @@ Sur un domaine `.test`, le bandeau **Données fictives** identifie un jeu de mes
 
 Les demandes sont indépendantes. Par exemple, pour ajouter PageSpeed à un tableau de trafic déjà chargé, décocher Search Console et GA4, puis choisir les pages. Les mesures des sources non sélectionnées restent en mémoire. La relance remplace les mesures demandées, y compris si certaines deviennent indisponibles. Une interruption conserve le dernier tableau terminé.
 
+Ces mesures portent toujours sur la version en ligne. L’audit d’un [serveur local ou d’une préproduction](serveurs.md) les reçoit pour les mêmes adresses, sans rien dire de la correction en cours. Si l’adresse publique du site n’est pas connue, le panneau l’explique et n’envoie rien.
+
 ## Autoriser Search Console et GA4
 
 Activer les API utilisées dans le projet Google Cloud. Donner à l’identité utilisée le droit de consulter la [propriété Search Console](https://support.google.com/webmasters/answer/7687615) et, si nécessaire, la [propriété Google Analytics](https://developers.google.com/analytics/devguides/reporting/data/v1/quickstart). Pour un compte de service, utiliser l’adresse `client_email` de ce compte.

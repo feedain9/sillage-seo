@@ -1,6 +1,7 @@
 //! Read a sitemap and its indexes in breadth-first order, independent of the page frontier.
 use crate::http::{self, Error, Reply, MAX_BYTES};
 use crate::robots::Rules;
+use crate::server::{home, Links};
 use regex::Regex;
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{json, Value};
@@ -18,7 +19,7 @@ const BAD_ENCODING: &str = "Sitemap attendu en UTF-8.";
 const TOO_LARGE: &str = "Document de plus de 2 Mio.";
 const BAD_TRANSPORT: &str = "Encodage de transport non pris en charge.";
 
-fn location(raw: &str, rules: &Rules, base: Option<&Url>) -> Option<Url> {
+fn location(raw: &str, scope: &Scope, base: Option<&Url>) -> Option<Url> {
     if raw.is_empty()
         || raw.encode_utf16().take(4097).count() > 4096
         || raw
@@ -27,7 +28,7 @@ fn location(raw: &str, rules: &Rules, base: Option<&Url>) -> Option<Url> {
     {
         return None;
     }
-    let mut url = match base {
+    let url = match base {
         Some(current) => current.join(raw).ok()?,
         None => {
             let (scheme, _) = raw.split_once("://")?;
@@ -37,8 +38,9 @@ fn location(raw: &str, rules: &Rules, base: Option<&Url>) -> Option<Url> {
             Url::parse(raw).ok()?
         }
     };
+    let mut url = home(scope.server, url);
     url.set_fragment(None);
-    (rules.same_origin(&url) && url.as_str().len() <= 4096).then_some(url)
+    (scope.rules.same_origin(&url) && url.as_str().len() <= 4096).then_some(url)
 }
 
 fn utf8(value: &str) -> bool {
@@ -161,6 +163,14 @@ fn check_structure(mut input: &str) -> Result<(), &'static str> {
         input = &rest[1..];
     }
     Ok(())
+}
+
+/// Adresses acceptées dans un sitemap.
+#[derive(Clone, Copy)]
+pub struct Scope<'a> {
+    pub rules: &'a Rules,
+    /// Présent quand un serveur local ou une préproduction répond à la place du site.
+    pub(crate) server: Option<&'a Links>,
 }
 
 struct Parsed {
@@ -292,7 +302,7 @@ impl Report {
         &mut self,
         mut url: Url,
         path: &mut HashSet<Url>,
-        rules: &Rules,
+        scope: &Scope,
         get: &mut dyn FnMut(&Url) -> Result<Reply, Error>,
     ) -> Result<Option<Parsed>, Failure> {
         for hop in 0..=MAX_REDIRECTS {
@@ -302,7 +312,7 @@ impl Report {
             if self.visited.contains(&url) {
                 return Ok(None);
             }
-            if !rules.allowed(url.as_str()) {
+            if !scope.rules.allowed(url.as_str()) {
                 return Err("Document interdit par robots.txt.".into());
             }
             self.visited.insert(url.clone());
@@ -322,7 +332,7 @@ impl Report {
                         .get("location")
                         .map_or("", String::as_str)
                         .trim();
-                    url = location(raw, rules, Some(&url))
+                    url = location(raw, scope, Some(&url))
                         .ok_or("Redirection invalide ou hors origine.")?;
                 }
                 200 => return Ok(Some(parse(&decode(&url, response)?)?)),
@@ -338,13 +348,14 @@ impl Report {
 
 pub fn read(
     start: &Url,
-    rules: &Rules,
+    scope: &Scope,
     get: &mut dyn FnMut(&Url) -> Result<Reply, Error>,
 ) -> Result<Value, String> {
-    let Some(root) = http::start_url(start.as_str())
-        .ok()
-        .filter(|url| rules.same_origin(url))
-    else {
+    let root = match scope.server {
+        Some(_) => Some(start.clone()),
+        None => http::start_url(start.as_str()).ok(),
+    };
+    let Some(root) = root.filter(|url| scope.rules.same_origin(url)) else {
         return Ok(json!({
             "url":"", "urls":[], "files":0, "skipped":1,
             "errors":["Sitemap attendu sur la même origine HTTP(S) publique, sans identifiants."]
@@ -363,7 +374,7 @@ pub fn read(
             }
             break;
         }
-        let doc = match report.load(url, &mut path, rules, get) {
+        let doc = match report.load(url, &mut path, scope, get) {
             Ok(Some(doc)) => doc,
             Ok(None) => {
                 report.skipped += 1;
@@ -380,7 +391,7 @@ pub fn read(
         };
         report.skipped += doc.skipped;
         for raw in doc.locations {
-            let Some(target) = location(&raw, rules, None) else {
+            let Some(target) = location(&raw, scope, None) else {
                 report.skipped += 1;
                 continue;
             };
@@ -418,6 +429,13 @@ mod tests {
         Url::parse("https://exemple.test/sitemap.xml").unwrap()
     }
 
+    fn online(rules: &Rules) -> Scope<'_> {
+        Scope {
+            rules,
+            server: None,
+        }
+    }
+
     fn reply(body: impl Into<Vec<u8>>) -> Reply {
         Reply {
             status: 200,
@@ -451,7 +469,7 @@ mod tests {
 
     fn run(mut serve: impl FnMut(&str) -> Reply) -> Value {
         let rules = Rules::parse(&start(), "User-agent: *\nDisallow: /cache");
-        read(&start(), &rules, &mut |url| Ok(serve(url.path()))).unwrap()
+        read(&start(), &online(&rules), &mut |url| Ok(serve(url.path()))).unwrap()
     }
 
     fn zip(body: &[u8]) -> Vec<u8> {
@@ -534,7 +552,10 @@ mod tests {
                 input.clone()
             };
             let rules = Rules::parse(&origin, "");
-            let report = read(&input, &rules, &mut |_| panic!("unexpected HTTP request")).unwrap();
+            let report = read(&input, &online(&rules), &mut |_| {
+                panic!("unexpected HTTP request")
+            })
+            .unwrap();
             assert_eq!(report["files"], 0);
             assert_eq!(report["skipped"], 1);
         }
@@ -652,7 +673,7 @@ mod tests {
         }
         let rules = Rules::parse(&start(), "");
         assert_eq!(
-            read(&start(), &rules, &mut |_| Err(Error::Cancelled)).unwrap_err(),
+            read(&start(), &online(&rules), &mut |_| Err(Error::Cancelled)).unwrap_err(),
             "Crawl suspendu."
         );
     }

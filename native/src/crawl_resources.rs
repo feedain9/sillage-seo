@@ -1,13 +1,12 @@
 //! Images, feuilles de style et scripts du même site. Chacun est demandé une seule fois par
 //! crawl, juste après la première page qui l’appelle. Son contenu n’est jamais conservé.
 //! Même contrat que src/resource-check.ts.
-use super::{location, redirect, Transport, PAUSED};
+use super::{location, redirect, Robots, Transport, PAUSED};
 use crate::html::{
     space,
     technical::{Found, MAX_RESOURCES},
 };
 use crate::http::{Error, Kind, Reply};
-use crate::robots::Rules;
 use chrono::Utc;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -111,11 +110,11 @@ impl Resources {
     fn request(
         url: &Url,
         kind: &str,
-        rules: &Rules,
+        robots: &Robots,
         client: &mut Transport,
         visiting: &mut dyn FnMut(&str),
     ) -> Result<(Value, Option<Url>), String> {
-        let access = rules.evaluate(url);
+        let access = robots.evaluate(url);
         let mut file = json!({
             "url": url.as_str(), "kind": kind, "status": null, "error": "", "redirect": "",
             "bytes": null, "compressed": false, "cached": false, "html": false,
@@ -147,7 +146,7 @@ impl Resources {
         &mut self,
         page: &mut Value,
         found: Found,
-        rules: &Rules,
+        robots: &Robots,
         client: &mut Transport,
         visiting: &mut dyn FnMut(&str),
     ) -> Result<(), String> {
@@ -166,7 +165,7 @@ impl Resources {
                     && *refusals < MAX_REFUSALS
                     && client.stop.is_none()
             }) {
-                let (file, target) = Self::request(&url, kind, rules, client, visiting)?;
+                let (file, target) = Self::request(&url, kind, robots, client, visiting)?;
                 match file["status"].as_u64() {
                     Some(429) => *refusals = MAX_REFUSALS,
                     Some(503) => *refusals += 1,

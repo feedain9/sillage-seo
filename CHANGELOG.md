@@ -1,5 +1,18 @@
 # Historique des versions
 
+## Sillage Native 0.5.0-beta.5 · 27 décembre 2026
+
+- **Vérifier avant la mise en ligne.** Sillage explore un serveur de développement ou une préproduction, puis compare le résultat au site en ligne. Il suffit de saisir `localhost:3000` dans la fenêtre, de le demander à un agent ou d’ajouter `--server` en ligne de commande. Les pages gardent l’adresse du site. Les contrôles qui dépendent de l’hébergement passent en « inconnu ». Le [guide](docs/serveurs.md) détaille les règles et les limites.
+- **Accord séparé pour les agents.** Un agent demande un accord pour les serveurs de ce Mac, puis pour chaque préproduction, adresse du réseau privé ou vrai nom de domaine qui mène à ce Mac, comme ceux de DDEV. Un projet déjà autorisé ne donne accès à aucun serveur.
+- **Un serveur qui redémarre ne fausse pas l’audit.** Sillage l’attend 15 secondes, ou 5 avant sa première réponse. S’il ne revient pas, la visite s’arrête, indique la page en cause et peut reprendre dans la fenêtre.
+- Une adresse saisie sans `http` ni `https` est acceptée dans la fenêtre, par les agents et en ligne de commande.
+- Quand aucune page n’a pu être lue, le message donne la cause au lieu d’enregistrer un audit vide.
+- Depuis les sources, le rendu JavaScript de Sillage classique accepte les projets Vite, Next et Astro en développement. Pour tous les sites, il attend désormais la fin des chargements en cascade avant de lire la page. Une page qui interroge son serveur en continu ne bloque plus le rendu.
+- Échap ferme aussi l’écran **Outils**, après le contrôle déplié. Un écran ou les options du crawl rendent le clavier au bouton qui les a ouverts. Les formulaires d’**Outils** gardent ce qui y est saisi jusqu’à la fermeture de Sillage.
+- Correction de la saisie perdue à l’ouverture. Une adresse, une question ou des options saisies avant l’affichage du premier audit restent en place.
+- Correction d’un export qui gardait les droits du fichier remplacé. Il n’est plus lisible par les autres comptes du Mac.
+- **Mise à niveau.** Une visite suspendue dans la bêta 4 peut être reprise. Après l’enregistrement d’un premier audit de serveur, la bêta 4 ne peut plus ouvrir l’historique.
+
 ## Sillage Native 0.5.0-beta.4 · 26 décembre 2026
 
 - **Audit technique.** 124 contrôles en 17 thèmes signalent les liens cassés, redirections, canoniques, hreflang, textes proches, images, en-têtes de sécurité et données structurées. Chaque constat donne l’URL en preuve et la correction. Une donnée manquante reste « inconnue ». La [page de l’audit](docs/audit.md) compare cette couverture aux listes publiques d’Ahrefs et de Semrush.

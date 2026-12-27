@@ -117,11 +117,33 @@ export type Page = {
     external: number
   }
   /** robots.txt du site, relevé une fois avec la page de départ. */
-  site?: { robots: number; invalid: number; sitemaps: number }
+  site?: {
+    robots: number
+    invalid: number
+    sitemaps: number
+    /** Ce serveur refuse tout le site aux moteurs, comme beaucoup de préproductions. */
+    closed?: true
+  }
+  /** Canonique, og:url ou hreflang écrits avec l’adresse du serveur exploré. */
+  serverUrls?: true
+}
+
+/** Cet ordinateur, un réseau privé ou Internet. */
+export type Network = 'local' | 'private' | 'public'
+
+/** Serveur de développement ou préproduction qui répond à la place du site en ligne. */
+export type Server = {
+  origin: string
+  network: Network
+  /** L’adresse publique vient de la canonique de sa page de départ. Personne ne l’a confirmée. */
+  declared?: true
 }
 
 export type Crawl = {
+  /** Page de départ. Avec server, les pages gardent leur adresse publique dès qu’elle est connue. */
   seed: string
+  /** Absent quand la visite porte sur le site en ligne. */
+  server?: Server
   pages: Page[]
   truncated: boolean
   created?: string

@@ -1,5 +1,6 @@
 import tables from './audit-tables.json' with { type: 'json' }
 import type { PageHttp, PageResource, TechnicalPage } from './types.ts'
+import { resolveUrl, written, type Home } from './urls.ts'
 
 // Ces listes servent à valider un import et à choisir ce qu’un agent peut lire.
 // Un champ ajouté au type sans y figurer ne passe pas la compilation.
@@ -106,8 +107,9 @@ type Attribute = (name: string) => string | undefined
 export type FoundResources = { files: Map<string, PageResource['kind']>; external: number }
 
 // Reuse the HTML walk. No asset, social preview or alternate enters the crawl queue.
-export function technicalCollector(page: URL) {
+export function technicalCollector(page: URL, server?: Home) {
   const https = page.protocol === 'https:'
+  const home: Home = server ?? ((url) => url)
   const data: TechnicalPage = {
     doctype: false,
     charset: false,
@@ -153,14 +155,37 @@ export function technicalCollector(page: URL) {
   let shared: string | undefined
   let level = 0
   let bytes = 0
+  let served = false
 
-  function alternate(raw: string, href?: string) {
+  /** Ramène au site une adresse du serveur, après avoir compté celles qu’un visiteur ne peut ouvrir. */
+  function reach(url: URL, raw: string) {
+    // Sur un serveur local, un lien relatif suit simplement l’adresse de la page.
+    if (privateHost.test(url.hostname) && (url.origin !== page.origin || written(raw))) data.localUrls++
+    return home(url)
+  }
+  // En développement, un outil sert souvent ses fichiers en HTTP depuis un autre port de ce Mac.
+  const insecure = (url: URL) =>
+    https && url.protocol === 'http:' && !(server && privateHost.test(url.hostname))
+  function base(raw: string) {
+    const url = resolveUrl(raw, page.href)
+    if (!url) return page.href
+    return home(url) === url ? url.href : reach(url, raw).href
+  }
+  /** Canonique, og:url et hreflang annoncent l’adresse publique. La page donne ici celle du serveur. */
+  function announce(raw: string, base?: string) {
+    const url = written(raw) ? URL.parse(raw, base) : null
+    served ||= !!url && home(url) !== url
+  }
+
+  function alternate(raw: string, href = '') {
     const lang = raw.trim().toLowerCase()
-    const url = href && variantUrl(href.trim())
+    const found = variantUrl(href.trim())
+    const url = found && variantUrl(home(new URL(found)).href)
     if (!url || !validHreflang(lang)) {
       data.hreflangInvalid++
       return
     }
+    announce(href, page.href)
     // Both strings are now ASCII, including the serialized URL.
     bytes += lang.length + url.length
     if (data.hreflang.length >= maxVariants || bytes > maxVariantBytes) data.hreflangTruncated = true
@@ -170,11 +195,11 @@ export function technicalCollector(page: URL) {
   function parsed(raw: string | undefined, base: string) {
     return raw && raw.length <= 4096 && raw.trim() ? URL.parse(raw, base) : null
   }
-  function resource(raw: string | undefined, base: string, kind?: PageResource['kind']) {
-    const url = parsed(raw, base)
-    if (!url || !/^https?:$/.test(url.protocol)) return
-    if (https && url.protocol === 'http:') data.insecureResources++
-    if (privateHost.test(url.hostname)) data.localUrls++
+  function resource(raw = '', base: string, kind?: PageResource['kind']) {
+    const found = parsed(raw, base)
+    if (!found || !/^https?:$/.test(found.protocol)) return
+    const url = reach(found, raw)
+    if (insecure(url)) data.insecureResources++
     if (!kind || url.username || url.password) return
     url.hash = ''
     if (url.href.length > 4096) return
@@ -213,8 +238,10 @@ export function technicalCollector(page: URL) {
         data.ogType = true
         break
       case 'og:url': {
-        const url = parsed(content, base)
+        const found = parsed(content, base)
+        const url = found && home(found)
         if (url) url.hash = ''
+        if (shared === undefined) announce(content, base)
         shared ??= url?.href ?? ''
         break
       }
@@ -259,9 +286,12 @@ export function technicalCollector(page: URL) {
         level = next
         break
       }
-      case 'form':
-        if (https && parsed(attr('action'), base)?.protocol === 'http:') data.insecureForms++
+      case 'form': {
+        const action = attr('action') ?? ''
+        const found = parsed(action, base)
+        if (found && insecure(server ? reach(found, action) : found)) data.insecureForms++
         break
+      }
       case 'img': {
         data.images++
         const alt = attr('alt')
@@ -297,13 +327,13 @@ export function technicalCollector(page: URL) {
   /** Défauts de l’adresse écrite dans un lien, avant toute sélection des cibles à explorer. */
   function link(raw: string, base: string) {
     if (!raw.trim() || raw.length > 4096) return
-    const url = URL.parse(raw, base)
-    if (!url || mistyped.test(raw.trim())) {
+    const found = URL.parse(raw, base)
+    if (!found || mistyped.test(raw.trim())) {
       data.malformedLinks++
       return
     }
-    if (!/^https?:$/.test(url.protocol)) return
-    if (privateHost.test(url.hostname)) data.localUrls++
+    if (!/^https?:$/.test(found.protocol)) return
+    const url = reach(found, raw)
     if (https && url.protocol === 'http:' && url.hostname === page.hostname) data.insecureLinks++
     const fragment = url.hash.slice(1)
     url.hash = ''
@@ -332,5 +362,19 @@ export function technicalCollector(page: URL) {
     if (shared !== undefined) data.ogUrl = shared === reference ? 'same' : 'other'
   }
 
-  return { data, ids, files, external, inspect, link, anchor, finish }
+  return {
+    data,
+    ids,
+    files,
+    external,
+    base,
+    announce,
+    inspect,
+    link,
+    anchor,
+    finish,
+    get served() {
+      return served
+    },
+  }
 }

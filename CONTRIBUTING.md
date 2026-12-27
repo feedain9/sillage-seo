@@ -14,6 +14,8 @@ env -u SILLAGE_LIVE_TEST npm run test:desktop
 
 Le parcours Electron utilise des profils temporaires. Il vérifie la démonstration, le chat local, les filtres, le changement de seuil, la lecture et l’écriture de règles, les exports et la migration d’une base fictive 0.1. Les tests de connecteurs utilisent des exécutables simulés. Ils vérifient les refus de quota, une limite temporaire, une session expirée et le maintien du brouillon sans nouvelle transmission. Pour l’interface, suivre le [guide visuel](docs/interface.md). Le [parcours des sessions](tooling/session-smoke.mjs) couvre les catalogues, le choix du modèle et du niveau de réflexion, l’envoi direct par clic ou au clavier, le retour aux valeurs par défaut et la persistance des préférences. Aucun compte IA n’est nécessaire pour ces vérifications.
 
+Pour essayer un changement dans la fenêtre, avec un agent ou sur les deux moteurs, utiliser les [outils de vérification](.claude/skills/verify/SKILL.md). Ils démarrent un site fictif qui tombe en panne sur commande, sans toucher aux données du Mac.
+
 Pour tester le comportement en intégration continue, exécuter `node src/cli.ts check --demo`. **Le code 1 est attendu** avec la règle par défaut. Deux nouveaux liens pointent vers une même cible 404. La commande `compare` produit le rapport et renvoie 0 si le traitement réussit.
 
 ## Ajouter un contrôle à l’audit technique

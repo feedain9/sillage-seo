@@ -238,6 +238,44 @@ textarea {
 ::placeholder {
   color: var(--mute);
 }
+.served {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  max-width: 48%;
+  height: 22px;
+  padding: 0 3px 0 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--selected);
+}
+.served svg:first-child {
+  display: none;
+}
+.served span,
+.servedBy {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* Un long nom de serveur cède la place à celui du site. Un facteur moindre couperait encore le
+   titre, d’une fraction de pixel. */
+.heading .servedBy {
+  display: block;
+  flex: 0 99999 auto;
+  min-width: 90px;
+}
+.served button {
+  padding: 2px;
+  border-radius: 4px;
+  color: var(--mute);
+}
+.served button:enabled:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
 .limit {
   border-left: 1px solid var(--edge);
   flex: none;
@@ -791,6 +829,9 @@ textarea {
   animation: slide 0.17s ease-out;
   box-shadow: var(--shadow);
 }
+.detail dl {
+  margin-top: 20px;
+}
 .detail h3 {
   margin: 21px 0 8px;
   font-size: 13px;
@@ -1012,6 +1053,15 @@ dt {
   .launch .urlinput {
     padding: 0 8px;
     gap: 5px;
+  }
+  .served {
+    padding-left: 5px;
+  }
+  .served svg:first-child {
+    display: block;
+  }
+  .served span {
+    display: none;
   }
   .configure span {
     display: none;

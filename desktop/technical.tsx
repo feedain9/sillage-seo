@@ -12,8 +12,10 @@ import {
 import { incomplete } from '../src/compare.ts'
 import { auditRules, technicalAudit } from '../src/technical-audit.ts'
 import { categories } from '../src/technical-rules.ts'
+import { serverNotes } from '../src/technical-server.ts'
 import type { Crawl } from '../src/types.ts'
 import { CopyAction } from './copy-action.tsx'
+import { useEscapeDetail } from './use-escape.ts'
 import './technical.css'
 
 type Props = { data: Crawl; id: number; inspect: (url: string) => void }
@@ -138,6 +140,7 @@ export function TechnicalPanel({ data, id, inspect }: Props) {
   const [section, setSection] = useState('')
   const [term, setTerm] = useState('')
   const [selected, select] = useState('')
+  useEscapeDetail(!!selected, () => select(''))
   const affected = ordered.filter((row) => row.affected).length
   const hits = ordered.filter(
     (row) =>
@@ -163,6 +166,7 @@ export function TechnicalPanel({ data, id, inspect }: Props) {
           Crawl partiel. Les résultats couvrent uniquement les URL observées.
         </p>
       )}
+      {data.server && <p className="partialAudit">{serverNotes(data).join(' ')}</p>}
       <div className="auditFilters">
         <select
           aria-label="Thème du contrôle"

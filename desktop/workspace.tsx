@@ -18,6 +18,9 @@ import { ReportPanel } from './report.tsx'
 import type { Snapshot } from './bridge.ts'
 import type { Entry } from '../src/history.ts'
 import type { Job, Plan, ScheduleAction } from '../src/schedule.ts'
+import { servedBy, standalone } from '../src/technical-server.ts'
+import { forgetDraft, useDraft } from './use-draft.ts'
+import { useEscape, useEscapeHold } from './use-escape.ts'
 import './workspace.css'
 const api = window.sillage
 const modules = [
@@ -38,8 +41,10 @@ type Props = {
 }
 export function Workspace({ snapshot, entries, close, inspect, open }: Props) {
   const [active, setActive] = useState<Module>('geo')
+  useEscape(close)
   const props = { ...snapshot, inspect }
-  const site = new URL(snapshot.data.seed).hostname
+  const { seed, server } = snapshot.data
+  const site = [new URL(seed).host, servedBy(seed, server?.origin)].filter(Boolean).join(' sur ')
   return (
     <div className="workspace">
       <header>
@@ -77,7 +82,9 @@ export function Workspace({ snapshot, entries, close, inspect, open }: Props) {
           {active === 'geo' && <GeoPanel {...props} />}
           {active === 'technical' && <TechnicalPanel key={snapshot.id} {...props} />}
           {active === 'google' && <GooglePanel {...props} />}
-          {active === 'planner' && <Planner snapshot={snapshot} entries={entries} open={open} />}
+          {active === 'planner' && (
+            <Planner key={snapshot.id} snapshot={snapshot} entries={entries} open={open} />
+          )}
           {active === 'report' && <ReportPanel {...props} />}
           {active === 'mcp' && <Mcp key={snapshot.id} snapshot={snapshot} />}
         </div>
@@ -96,16 +103,26 @@ const date = (t: number) =>
   new Date(t).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })
 function Planner({ snapshot, open, entries }: Pick<Props, 'snapshot' | 'open' | 'entries'>) {
   const { data, id } = snapshot
-  const [seed, setSeed] = useState(id ? data.seed : '')
-  const [limit, setLimit] = useState(id ? (data.limit ?? 20) : 20)
-  const [cadence, setCadence] = useState<Plan['cadence']>('daily')
-  const [when, setWhen] = useState(tomorrow)
+  // Seul un site en ligne se planifie.
+  const online = id && !standalone(data)
+  const [initial] = useState(() => ({
+    seed: online ? data.seed : '',
+    limit: id ? (data.limit ?? 20) : 20,
+    cadence: 'daily' as Plan['cadence'],
+    when: tomorrow(),
+    javascript: !!id && !!data.javascript,
+    sitemap: online ? (data.sitemap?.url ?? '') : '',
+  }))
+  // Seuls les champs modifiés se gardent. À la prochaine ouverture, la date proposée sera à jour.
+  const [changes, setChanges] = useDraft<Partial<typeof initial>>(id, 'plan', {})
+  const form = { ...initial, ...changes }
+  const edit = (next: typeof changes) => setChanges({ ...changes, ...next })
   const [jobs, setJobs] = useState<Job[]>([])
   const [error, setError] = useState('')
   const [confirm, setConfirm] = useState(0)
-  const [busy, setBusy] = useState(false)
-  const [javascript, setJs] = useState(!!id && !!data.javascript)
-  const [sitemap, setSitemap] = useState(id ? (data.sitemap?.url ?? '') : '')
+  const [busy, setBusy] = useState<ScheduleAction['action']>()
+  // Une visite lancée continue sans cet écran, et son résultat s’y inscrit.
+  useEscapeHold(!!busy && busy !== 'run')
   const running = jobs.some((j) => j.state === 'running')
   useEffect(() => {
     const load = () => void api.schedule().then(setJobs)
@@ -114,14 +131,15 @@ function Planner({ snapshot, open, entries }: Pick<Props, 'snapshot' | 'open' | 
   }, [])
   async function update(input: ScheduleAction) {
     setError('')
-    setBusy(true)
+    setBusy(input.action)
     setConfirm(0)
     try {
       setJobs(await api.schedule(input))
+      if (input.action === 'add') forgetDraft(id, 'plan', changes)
     } catch (e) {
       setError(String(e).split('Error: ').pop() ?? 'Erreur locale.')
     } finally {
-      setBusy(false)
+      setBusy(undefined)
     }
   }
   return (
@@ -135,14 +153,13 @@ function Planner({ snapshot, open, entries }: Pick<Props, 'snapshot' | 'open' | 
         className="planner"
         onSubmit={(e) => {
           e.preventDefault()
+          const { seed, sitemap, when, ...plan } = form
           void update({
             action: 'add',
             plan: {
+              ...plan,
               seed: seed.trim(),
-              limit,
-              cadence,
               start: +new Date(when),
-              javascript,
               sitemap: sitemap.trim() || undefined,
             },
           })
@@ -154,11 +171,8 @@ function Planner({ snapshot, open, entries }: Pick<Props, 'snapshot' | 'open' | 
             required
             type="url"
             placeholder="https://exemple.fr/"
-            value={seed}
-            onChange={(e) => {
-              setSeed(e.target.value)
-              setSitemap('')
-            }}
+            value={form.seed}
+            onChange={(e) => edit({ seed: e.target.value, sitemap: '' })}
           />
         </label>
         <label>
@@ -168,13 +182,16 @@ function Planner({ snapshot, open, entries }: Pick<Props, 'snapshot' | 'open' | 
             type="number"
             min={1}
             max={10000}
-            value={limit || ''}
-            onChange={(e) => setLimit(+e.target.value)}
+            value={form.limit || ''}
+            onChange={(e) => edit({ limit: +e.target.value })}
           />
         </label>
         <label>
           Fréquence
-          <select value={cadence} onChange={(e) => setCadence(e.target.value as Plan['cadence'])}>
+          <select
+            value={form.cadence}
+            onChange={(e) => edit({ cadence: e.target.value as Plan['cadence'] })}
+          >
             <option value="daily">Chaque jour</option>
             <option value="weekly">Chaque semaine</option>
           </select>
@@ -184,23 +201,27 @@ function Planner({ snapshot, open, entries }: Pick<Props, 'snapshot' | 'open' | 
           <input
             type="datetime-local"
             required
-            value={when}
-            onChange={(e) => setWhen(e.target.value)}
+            value={form.when}
+            onChange={(e) => edit({ when: e.target.value })}
           />
         </label>
         <label>
           Adresse du sitemap (facultatif)
           <input
             placeholder="/sitemap.xml"
-            value={sitemap}
-            onChange={(e) => setSitemap(e.target.value)}
+            value={form.sitemap}
+            onChange={(e) => edit({ sitemap: e.target.value })}
           />
         </label>
         <label className="jsOption">
-          <input type="checkbox" checked={javascript} onChange={(e) => setJs(e.target.checked)} />
+          <input
+            type="checkbox"
+            checked={form.javascript}
+            onChange={(e) => edit({ javascript: e.target.checked })}
+          />
           Rendu JavaScript
         </label>
-        <button type="submit" className="scheduleButton" disabled={busy}>
+        <button type="submit" className="scheduleButton" disabled={!!busy}>
           Planifier
         </button>
       </form>
@@ -241,21 +262,21 @@ function Planner({ snapshot, open, entries }: Pick<Props, 'snapshot' | 'open' | 
                   </button>
                 )}
                 <button
-                  disabled={busy || running}
+                  disabled={!!busy || running}
                   className="plainAction"
                   onClick={() => update({ action: 'run', id: j.id })}
                 >
                   Exécuter maintenant
                 </button>
                 <button
-                  disabled={busy}
+                  disabled={!!busy}
                   className="plainAction"
                   onClick={() => update({ action: j.enabled ? 'pause' : 'enable', id: j.id })}
                 >
                   {j.enabled ? 'Mettre en pause' : 'Réactiver'}
                 </button>
                 <button
-                  disabled={busy}
+                  disabled={!!busy}
                   className="plainAction"
                   onClick={() =>
                     confirm === j.id ? update({ action: 'remove', id: j.id }) : setConfirm(j.id)

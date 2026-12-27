@@ -437,8 +437,24 @@ test('les anciennes captures restent lisibles et les signaux importés sont born
     { searchBlocked: 'Googlebot' },
     { site: { robots: 200, invalid: 0 } },
     { site: { robots: 99, invalid: 0, sitemaps: 0 } },
+    { site: { robots: 200, invalid: 0, sitemaps: 0, closed: false } },
+    { serverUrls: 'http://localhost:3000' },
   ])
     assert.equal(accepted(changes), false, JSON.stringify(changes))
+  const closed = { robots: 200, invalid: 0, sitemaps: 0, closed: true }
+  const served = (server: object, changes = {}) =>
+    isCrawl({ ...data, server, pages: [{ ...page, ...changes }] } as unknown as Crawl)
+  const local = { origin: 'http://localhost:3000', network: 'local' }
+  assert.ok(served(local, { site: closed, serverUrls: true }))
+  assert.ok(served({ ...local, declared: true }))
+  for (const server of [
+    { ...local, origin: 'http://localhost:3000/' },
+    { ...local, origin: 'http://nom:mdp@localhost:3000' },
+    { ...local, network: 'autre' },
+    { ...local, network: undefined },
+    { ...local, declared: 'oui' },
+  ])
+    assert.equal(served(server), false, JSON.stringify(server))
   const [resources] = fixture.resources.expected
   const [file] = resources.checked
   assert.ok(accepted({ resources }))

@@ -3,12 +3,17 @@
 pub use crate::checkpoint::pending;
 use crate::checkpoint::{Checkpoint, Restore, Settings, MAX_BYTES, VERSION};
 use crate::frontier::{Job, State};
-use crate::http::{inflate, start_url, Error, Http, Kind, Reply, MAX_BYTES as MAX_BODY};
-use crate::robots::{self, Rules};
+use crate::http::{
+    inflate, lookup, start_url, web_address, Error, Http, Kind, Network, Reply,
+    MAX_BYTES as MAX_BODY,
+};
+use crate::robots::{self, Access, Rules};
+use crate::server::{home, served, Links, Server};
 use crate::{html, html::technical::Found, sitemap};
 use chrono::{SecondsFormat, Utc};
 use encoding_rs::{Encoding, UTF_8};
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -19,32 +24,49 @@ use url::Url;
 
 #[path = "crawl_resources.rs"]
 mod resources;
+#[path = "crawl_server.rs"]
+mod start;
 use resources::Resources;
 
 const PAUSED: &str = "Crawl suspendu.";
 const INVALID: &str = "Paramètres de crawl invalides.";
-const ROBOTS: &str =
-    "robots.txt est inaccessible ou le délai exigé est trop long. Crawl interrompu.";
 type Fetch<'a> = dyn FnMut(&Url, Kind) -> Result<Reply, Error> + 'a;
 
-fn config(path: Option<&Path>, args: Option<&Value>) -> Result<(Settings, Url), String> {
+/// Pourquoi la visite n’a rien pu lire. Mêmes messages que failure() dans src/coverage.ts.
+fn failure(error: &str, server: Option<&str>) -> String {
+    match (error, server) {
+        ("robots-unavailable", Some(origin)) => format!("robots.txt de {origin} est inaccessible ou demande un délai trop long. Un accès protégé par mot de passe n’est pas pris en charge."),
+        ("robots-unavailable", None) => {
+            "robots.txt est inaccessible ou demande un délai trop long.".into()
+        }
+        ("tls", Some(origin)) => format!("Le certificat HTTPS de {origin} n’est pas vérifiable."),
+        ("tls", None) => "Le certificat HTTPS du site n’est pas vérifiable.".into(),
+        ("size", _) => "La première page dépasse 2 Mio, la limite de lecture de Sillage.".into(),
+        _ => "Impossible de lire la première page. Vérifie son adresse.".into(),
+    }
+}
+
+/// Paramètres contrôlés. Avec un serveur, les pages gardent l’adresse du site.
+fn config(
+    path: Option<&Path>,
+    args: Option<&Value>,
+) -> Result<(Settings, Url, Option<Links>), String> {
     let mut opts = if let Some(args) = args {
+        let given = |key: &str| args[2].get(key).filter(|v| !v.is_null());
         if args[2]["javascript"] != false
-            || args[2]
-                .get("sitemap")
-                .is_some_and(|s| !s.is_null() && !s.is_string())
-            || args[2]
-                .get("resources")
-                .is_some_and(|s| !s.is_null() && !s.is_boolean())
+            || given("sitemap").is_some_and(|s| !s.is_string())
+            || given("resources").is_some_and(|s| !s.is_boolean())
         {
             return Err(INVALID.into());
         }
+        let server = given("server").map(Server::deserialize).transpose();
         Settings {
             seed: args[0].as_str().ok_or(INVALID)?.into(),
             limit: args[1].as_u64().ok_or(INVALID)? as usize,
             javascript: false,
             sitemap: args[2]["sitemap"].as_str().map(String::from),
             resources: args[2]["resources"] == true,
+            server: server.map_err(|_| INVALID)?,
         }
     } else {
         let mut saved = pending(path.ok_or(INVALID)?)?;
@@ -58,16 +80,19 @@ fn config(path: Option<&Path>, args: Option<&Value>) -> Result<(Settings, Url), 
     if !(1..=10_000).contains(&opts.limit) {
         return Err("La limite doit être un entier de 1 à 10 000.".into());
     }
-    let start = start_url(&opts.seed)?;
+    let (start, links) = match &opts.server {
+        Some(server) => served(&opts.seed, server).map(|(start, links)| (start, Some(links)))?,
+        None => (start_url(&opts.seed)?, None),
+    };
     opts.seed = start.to_string();
     if let Some(raw) = &opts.sitemap {
-        let xml = start_url(raw)?;
-        if xml.origin() != start.origin() {
-            return Err("Le sitemap doit avoir la même origine que le site.".into());
-        }
+        let xml = web_address(raw)
+            .map(|url| home(links.as_ref(), url))
+            .filter(|url| url.origin() == start.origin())
+            .ok_or("Le sitemap doit avoir la même origine que le site.")?;
         opts.sitemap = Some(xml.into());
     }
-    Ok((opts, start))
+    Ok((opts, start, links))
 }
 
 struct Transport<'a> {
@@ -77,11 +102,56 @@ struct Transport<'a> {
     delay: Duration,
     live: bool,
     stop: Option<&'static str>,
+    /// Adresse à laquelle le serveur a disparu. Aucune autre requête ne partira.
+    gone: Option<Url>,
+    /// Avec un serveur, les pages gardent l’adresse du site et les requêtes prennent la sienne.
+    links: Option<&'a Links>,
 }
 
-impl Transport<'_> {
+/// Ce que robots.txt permet à cette visite.
+struct Robots {
+    rules: Rules,
+    /// Faux quand le fichier ne vaut que pour ce serveur, ou reste illisible.
+    published: bool,
+    /// Relevé conservé avec la page de départ.
+    site: Option<Value>,
+}
+
+impl Robots {
+    /// Sans règles attribuées au site en ligne, l’accès des moteurs reste inconnu.
+    fn evaluate(&self, url: &Url) -> Access {
+        let mut access = self.rules.evaluate(url);
+        if !self.published {
+            access.bots = Rules::unknown();
+            access.blocked.clear();
+        }
+        access
+    }
+}
+
+impl<'a> Transport<'a> {
+    fn new(
+        read: &'a mut Fetch<'a>,
+        cancelled: &'a dyn Fn() -> bool,
+        live: bool,
+        network: Network,
+    ) -> Self {
+        // Sur cet ordinateur, rien à ménager. Un site en ligne reçoit deux requêtes par seconde.
+        let delay = if network == Network::Local { 0 } else { 500 };
+        Self {
+            read,
+            cancelled,
+            last: None,
+            delay: Duration::from_millis(delay),
+            live,
+            stop: None,
+            gone: None,
+            links: None,
+        }
+    }
+
     fn get(&mut self, url: &Url, kind: Kind) -> Result<Reply, Error> {
-        if self.stop.is_some() {
+        if self.stop.is_some() || self.gone.is_some() {
             return Err(Error::Fetch);
         }
         if self.live {
@@ -98,7 +168,25 @@ impl Transport<'_> {
         if (self.cancelled)() {
             return Err(Error::Cancelled);
         }
-        let reply = (self.read)(url, kind)?;
+        let address = match self.links {
+            Some(links) => links.address(url).ok_or(Error::Fetch)?,
+            None => url.clone(),
+        };
+        let reply = (self.read)(&address, kind);
+        if let Err(Error::Gone) = reply {
+            self.gone = Some(address);
+        }
+        let mut reply = reply?;
+        // Pages, robots.txt, sitemaps et fichiers lisent tous leur destination dans cet en-tête.
+        // Un en-tête vide ne mène nulle part : le résoudre donnerait l’adresse de départ.
+        if let Some((links, location)) = self.links.zip(reply.headers.get_mut("location")) {
+            let target = (!location.trim().is_empty())
+                .then(|| url.join(location).ok())
+                .flatten();
+            if let Some(target) = target.and_then(|url| links.home(&url)) {
+                *location = target.into();
+            }
+        }
         // Un fichier en panne ne dit rien du site entier. Resources::check en tient compte.
         self.stop = match reply.status {
             429 if kind != Kind::File => Some("rate-limit"),
@@ -111,37 +199,90 @@ impl Transport<'_> {
         Ok(reply)
     }
 
-    /// Les règles du site et le relevé de robots.txt conservé avec la page de départ.
-    fn rules(&mut self, start: &Url) -> Result<(Rules, Value), String> {
-        let mut url = start.join("/robots.txt").map_err(|_| INVALID)?;
+    /// Règles et relevé du fichier, absents quand il ne peut pas être lu.
+    fn published(&mut self, start: &Url) -> Result<Option<(Rules, Value)>, Error> {
+        let mut url = start.join("/robots.txt").map_err(|_| Error::Fetch)?;
         for _ in 0..=5 {
-            match self.get(&url, Kind::Resource) {
-                Ok(r) if matches!(r.status, 404 | 410) => {
-                    return Ok((Rules::parse(start, ""), robots::report(r.status, "")));
-                }
-                Ok(r) if (200..300).contains(&r.status) => {
-                    let text = decode(&r.body, "").map_err(|_| ROBOTS)?;
-                    let rules = Rules::parse(start, &text);
-                    if rules.delay_ms() > 30_000 {
-                        break;
-                    }
-                    self.delay = self.delay.max(Duration::from_millis(rules.delay_ms()));
-                    return Ok((rules, robots::report(r.status, &text)));
-                }
-                Ok(r) if redirect(r.status) => {
-                    let Some(next) = location(&url, &r).filter(|v| v.origin() == start.origin()) else {
+            let reply = self.get(&url, Kind::Resource)?;
+            let text = match reply.status {
+                404 | 410 => "".into(),
+                200..=299 => decode(&reply.body, "")?,
+                status => {
+                    let next = location(&url, &reply).filter(|_| redirect(status));
+                    let Some(next) = next.filter(|next| next.origin() == start.origin()) else {
                         break;
                     };
                     url = next;
+                    continue;
                 }
-                Err(Error::Cancelled) => return Err(PAUSED.into()),
-                Err(Error::Tls) => return Err(
-                    "Certificat HTTPS non vérifiable pour robots.txt. Vérifie la chaîne de certificats du site.".into()
-                ),
-                _ => break,
+            };
+            let report = robots::report(reply.status, &text);
+            return Ok(Some((Rules::parse(start, &text), report)));
+        }
+        Ok(None)
+    }
+
+    /// Les pages restantes attendent une reprise. Elles n’ont pas échoué.
+    fn check_presence(&self, server: Option<&Server>) -> Result<(), String> {
+        match server.zip(self.gone.as_ref()) {
+            Some((server, address)) => Err(server.departure(address)),
+            None => Ok(()),
+        }
+    }
+
+    fn robots(&mut self, start: &Url, server: Option<&Server>) -> Result<Robots, String> {
+        // La personne explore son propre serveur. Son robots.txt décrit le site, sans lui en
+        // fermer l’accès.
+        let own = server.filter(|server| server.own());
+        let refused = || failure("robots-unavailable", server.map(|s| s.origin.as_str()));
+        let open = || Rules::parse(start, "");
+        let found = match (self.published(start), own) {
+            (Ok(found), _) => found,
+            (Err(Error::Cancelled), _) => return Err(PAUSED.into()),
+            (Err(error @ (Error::Fetch | Error::Tls)), Some(server)) => {
+                return Err(server.silence(error));
+            }
+            (Err(Error::Tls), None) => return Err(
+                "Certificat HTTPS non vérifiable pour robots.txt. Vérifie la chaîne de certificats du site.".into()
+            ),
+            // Un fichier trop lourd ou mal encodé vient d’un serveur qui répond.
+            (Err(_), _) => None,
+        };
+        if own.is_some() {
+            // La page de départ dira si ce serveur est disponible.
+            self.stop = None;
+        }
+        let mut robots = match found {
+            Some((rules, site)) => Robots {
+                rules,
+                published: true,
+                site: Some(site),
+            },
+            None if own.is_some() => Robots {
+                rules: open(),
+                published: false,
+                site: None,
+            },
+            None => return Err(refused()),
+        };
+        // Une préproduction refuse souvent tout le site aux moteurs. Ce n’est pas le fichier en ligne.
+        if server.is_some() && robots.rules.closed(start) {
+            robots.published = false;
+            if let Some(site) = robots.site.as_mut() {
+                site["closed"] = true.into();
+            }
+            if own.is_some() {
+                robots.rules = open();
             }
         }
-        Err(ROBOTS.into())
+        if server.is_none_or(|server| server.network != Network::Local) {
+            let delay = robots.rules.delay_ms();
+            if delay > 30_000 {
+                return Err(refused());
+            }
+            self.delay = self.delay.max(Duration::from_millis(delay));
+        }
+        Ok(robots)
     }
 }
 
@@ -230,6 +371,7 @@ fn fill(
     url: &Url,
     r: Reply,
     reasons: &mut BTreeSet<String>,
+    links: Option<&Links>,
 ) -> Result<Option<Found>, Error> {
     let raw = r
         .headers
@@ -265,60 +407,70 @@ fn fill(
         }
         return Ok(None);
     }
-    body.map(|text| html::extract_at(page, &text, reasons, url))
+    body.map(|text| html::extract_at(page, &text, reasons, url, links))
         .transpose()
         .map_err(|_| Error::Body)
 }
 
 fn visit(
     job: &Job,
-    rules: &Rules,
+    robots: &Robots,
     client: &mut Transport,
     reasons: &mut BTreeSet<String>,
-    // Relevé de robots.txt, transmis pour la page de départ seulement.
-    site: Option<&Value>,
+    first: bool,
 ) -> Result<(Value, Option<Found>), String> {
     let url = Url::parse(&job.url).map_err(|_| INVALID)?;
-    let access = rules.evaluate(&url);
+    let access = robots.evaluate(&url);
     let mut page = json!({
         "url": job.url, "depth": job.depth, "status": null,
         "title": "", "description": "", "h1": [], "canonical": "",
         "noindex": false, "contentType": "", "redirect": "", "error": "",
-        "links": [], "geo": {}, "searchBlocked": access.blocked
+        "links": [], "geo": {}
     });
     page["geo"]["bots"] = access.bots;
-    if let Some(site) = site {
+    if robots.published {
+        page["searchBlocked"] = json!(access.blocked);
+    }
+    if let Some(site) = robots.site.as_ref().filter(|_| first) {
         page["site"] = site.clone();
     }
     if !access.allowed {
         page["error"] = "robots".into();
         return Ok((page, None));
     }
+    let links = client.links;
+    let origin = links.map(|links| links.server.origin().ascii_serialization());
     let error = match client
         .get(&url, Kind::Html)
-        .and_then(|r| fill(&mut page, &url, r, reasons))
+        .and_then(|r| fill(&mut page, &url, r, reasons, links))
     {
+        // Vers HTTPS ou vers le site en ligne, cette redirection désigne ici la même page.
+        Ok(_) if first && links.is_some() && page["redirect"] == job.url => {
+            return Err(format!(
+                "{} redirige vers HTTPS ou vers le site en ligne. Indique son adresse finale.",
+                origin.unwrap_or_default()
+            ));
+        }
         Ok(found) => return Ok((page, found)),
         Err(Error::Cancelled) => return Err(PAUSED.into()),
         Err(error) => error,
     };
-    let (reason, message) = match error {
-        Error::Tls => ("tls", "Certificat HTTPS de la page non vérifiable."),
-        Error::Size => (
-            "size",
-            "La première page dépasse 2 Mio, la limite de lecture de Sillage.",
-        ),
-        _ => (
-            "fetch",
-            "Impossible de lire la première page. Vérifie son adresse.",
-        ),
+    let reason = match error {
+        Error::Tls => "tls",
+        Error::Size => "size",
+        _ => "fetch",
     };
-    if site.is_some() {
-        return Err(message.into());
+    if first {
+        return Err(failure(reason, origin.as_deref()));
     }
     page["error"] = reason.into();
     reasons.insert(reason.into());
     Ok((page, None))
+}
+
+fn connect(server: &Server) -> Result<Http, String> {
+    let (_, links) = served(&server.origin, server)?;
+    Http::new(&links.server, server.network)
 }
 
 pub fn scan(
@@ -327,12 +479,29 @@ pub fn scan(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(usize, &str),
 ) -> Result<Value, String> {
-    let (opts, start) = config(Some(path), args)?;
-    let http = Http::new(start.origin())?;
+    // Une reprise retrouve son serveur dans les réglages, sans relire la page de départ.
+    let prepared = args.map(|args| {
+        let find = |host: &str| lookup(host, cancelled);
+        start::prepare(args, &find, |server, url| {
+            let http = connect(&server)?;
+            let read = &mut |url: &Url, kind| http.get(url, kind, cancelled);
+            start::open(server, url, cancelled, read)
+        })
+    });
+    if cancelled() {
+        return Err(PAUSED.into());
+    }
+    let prepared = prepared.transpose()?;
+    let (opts, start, links) = config(Some(path), prepared.as_ref())?;
+    let http = match &opts.server {
+        Some(server) => connect(server)?,
+        None => Http::new(&start, Network::Public)?,
+    };
     run(
         JobConfig {
             opts,
             start,
+            links,
             path: Some(path),
             resume: args.is_none(),
         },
@@ -351,11 +520,22 @@ pub fn simulate(
     progress: &mut dyn FnMut(usize, &str),
     read: &mut Fetch,
 ) -> Result<Value, String> {
-    let (opts, start) = config(path, args)?;
+    let prepared = args.map(|args| {
+        // Le banc de parité donne un serveur déjà situé. La fenêtre de test donne son adresse.
+        if args[2]["server"].is_object() {
+            return Ok(args.clone());
+        }
+        start::prepare(args, &|_| Err(Error::Fetch), |server, url| {
+            start::open(server, url, cancelled, read)
+        })
+    });
+    let prepared = prepared.transpose()?;
+    let (opts, start, links) = config(path, prepared.as_ref())?;
     run(
         JobConfig {
             opts,
             start,
+            links,
             path,
             resume: args.is_none(),
         },
@@ -369,6 +549,7 @@ pub fn simulate(
 struct JobConfig<'a> {
     opts: Settings,
     start: Url,
+    links: Option<Links>,
     path: Option<&'a Path>,
     resume: bool,
 }
@@ -386,6 +567,7 @@ fn run(
     let JobConfig {
         opts,
         start,
+        links,
         path,
         resume,
     } = config;
@@ -412,21 +594,27 @@ fn run(
         spent,
         opts.sitemap.is_some() && sitemap.is_none(),
     )?;
-    let mut client = Transport {
-        read,
-        cancelled,
-        last: None,
-        delay: Duration::from_millis(500),
-        live,
-        stop: None,
+    let server = opts.server.as_ref();
+    // L’adresse vraiment demandée. Celle du site ferait croire à une visite en ligne.
+    let progress = &mut |total: usize, url: &str| {
+        let page = links.as_ref().zip(Url::parse(url).ok());
+        let asked = page.and_then(|(links, url)| links.address(&url));
+        progress(total, asked.as_ref().map_or(url, Url::as_str));
     };
+    let network = server.map_or(Network::Public, |server| server.network);
+    let mut client = Transport::new(read, cancelled, live, network);
+    client.links = links.as_ref();
     let complete = queue.next().is_none() && (opts.sitemap.is_none() || sitemap.is_some());
     if finished.is_none()
         && !complete
         && !reasons.contains("rate-limit")
         && !reasons.contains("unavailable")
     {
-        let (rules, site) = client.rules(&start)?;
+        let robots = client.robots(&start, server)?;
+        let scope = sitemap::Scope {
+            rules: &robots.rules,
+            server: links.as_ref(),
+        };
         let mut resources = opts.resources.then(|| Resources::restore(&pages));
         loop {
             if cancelled() {
@@ -440,7 +628,8 @@ fn run(
                     break;
                 };
                 let root = Url::parse(raw).map_err(|_| INVALID)?;
-                let data = sitemap::read(&root, &rules, &mut |url| client.get(url, Kind::Sitemap))?;
+                let data = sitemap::read(&root, &scope, &mut |url| client.get(url, Kind::Sitemap))?;
+                client.check_presence(server)?;
                 if !data["errors"].as_array().ok_or(INVALID)?.is_empty() {
                     reasons.insert("sitemap".into());
                 }
@@ -458,11 +647,14 @@ fn run(
                 sitemap = Some(data);
                 continue;
             };
-            let first = pages.is_empty().then_some(&site);
-            let (mut page, found) = visit(job, &rules, &mut client, &mut reasons, first)?;
+            let first = pages.is_empty();
+            let visited = visit(job, &robots, &mut client, &mut reasons, first);
+            client.check_presence(server)?;
+            let (mut page, found) = visited?;
             if let Some((resources, found)) = resources.as_mut().zip(found) {
                 let visiting = &mut |url: &str| progress(pages.len(), url);
-                resources.check(&mut page, found, &rules, &mut client, visiting)?;
+                resources.check(&mut page, found, &robots, &mut client, visiting)?;
+                client.check_presence(server)?;
             }
             if let Some(stop) = client.stop {
                 reasons.insert(stop.into());
@@ -515,6 +707,9 @@ fn run(
     if let Some(xml) = sitemap {
         data["sitemap"] = xml
     }
+    if let Some(server) = server {
+        data["server"] = json!(server)
+    }
     Ok(data)
 }
 
@@ -558,7 +753,9 @@ mod tests {
                 json!([SEED,3,{"javascript":true}]),
                 json!([SEED,3,{"javascript":false,"sitemap":"https://else.test/map.xml"}]),
                 json!([SEED,3,{"javascript":false,"resources":"oui"}]),
-                json!(["http://127.0.0.1/",10,{"javascript":false}]),
+                json!(["http://169.254.169.254/",10,{"javascript":false}]),
+                json!([SEED,10,{"javascript":false,"server":"http://10.0.0.5/fr"}]),
+                json!([SEED,10,{"javascript":false,"server":{"origin":"http://10.0.0.5","network":"local"}}]),
             ] {
                 assert!(simulate(
                     Some(path),
@@ -1108,7 +1305,7 @@ mod tests {
                     Ok(first.clone())
                 },
             );
-            assert_eq!(result.unwrap_err(), ROBOTS);
+            assert_eq!(result.unwrap_err(), failure("robots-unavailable", None));
         }
     }
 
@@ -1121,16 +1318,10 @@ mod tests {
             Ok(reply(200, "User-agent: *\nCrawl-delay: 2"))
         };
         let cancel = Cell::new(false);
-        let mut client = Transport {
-            read: &mut read,
-            cancelled: &|| cancel.get(),
-            last: None,
-            delay: Duration::from_millis(500),
-            live: true,
-            stop: None,
-        };
-        let (_, site) = client.rules(&start).unwrap();
-        assert_eq!(site["robots"], 200);
+        let stop = || cancel.get();
+        let mut client = Transport::new(&mut read, &stop, true, Network::Public);
+        let robots = client.robots(&start, None).unwrap();
+        assert_eq!(robots.site.unwrap()["robots"], 200);
         assert_eq!(client.delay, Duration::from_secs(2));
         cancel.set(true);
         assert_eq!(

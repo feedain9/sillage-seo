@@ -1,6 +1,7 @@
 import { comparisonIntent } from './comparison-chat.ts'
 import { createQuery, normalize, queryLabels, type PageFilter, type PageQuery } from './query-engine.ts'
 import type { Crawl, Page } from './types.ts'
+import { mapping } from './urls.ts'
 
 export { createQuery, type PageQuery } from './query-engine.ts'
 
@@ -249,9 +250,11 @@ export function queryAnswer(data: Crawl, question: string): QueryAnswer | undefi
         /point\w* vers|liens?|source|fiche|analys|diagnostic/.test(q))
     )
       return direct(createQuery(data, true), address[1], q)
-    const url = URL.parse(address[1], data.seed)
-    if (!url || url.origin !== new URL(data.seed).origin)
-      return direct(createQuery(data, true), address[1], q)
+    // La personne peut citer l’adresse du serveur. Les pages portent celle du site.
+    const { origin } = new URL(data.seed)
+    const given = URL.parse(address[1], data.seed)
+    const url = given && mapping(origin, data.server).home(given)
+    if (url?.origin !== origin) return direct(createQuery(data, true), address[1], q)
     query.pathPrefix = url.pathname
     parts.push('chemin ' + url.pathname)
   }

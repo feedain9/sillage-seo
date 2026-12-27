@@ -1,6 +1,6 @@
 import { BrowserWindow, session } from 'electron'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { ReadResource } from '../src/crawler.ts'
+import type { ReadResource, RenderBudget } from '../src/crawler.ts'
 
 const policy = [
   "default-src 'none'",
@@ -15,11 +15,22 @@ const policy = [
   "object-src 'none'",
 ].join('; ')
 const maxOutput = 2 * 1024 * 1024
+// Un flux ouvert pour recharger la page pendant le développement. Il ne finit jamais et ne porte
+// aucun contenu. Vite et Next passent par WebSocket, déjà refusé.
+const live = /^\/(?:browser-sync|socket\.io|sockjs-node|__webpack_hmr|_next\/webpack-hmr)(?:\/|$)/
+// Au-delà, un chemin redemandé est une interrogation régulière. Elle ne retient plus la capture.
+const maxRepeats = 3
 const forbidden = () => new Response(null, { status: 403 })
 
 // Only one render is active. Chromium receives the already-fetched document and
 // delegates optional scripts / data back to the crawler's restricted transport.
-export async function renderPage(url: string, html: string, signal: AbortSignal, read: ReadResource) {
+export async function renderPage(
+  url: string,
+  html: string,
+  signal: AbortSignal,
+  read: ReadResource,
+  budget: RenderBudget,
+) {
   signal.throwIfAborted()
   const origin = new URL(url).origin
   const isolated = session.fromPartition('sillage-render', { cache: false })
@@ -29,11 +40,13 @@ export async function renderPage(url: string, html: string, signal: AbortSignal,
   isolated.enableNetworkEmulation({ offline: true })
   const blockDownload = (event: Electron.Event) => event.preventDefault()
   isolated.on('will-download', blockDownload)
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(24000)])
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(budget.ms)])
   let active = true
   let documentSent = false
   let count = 0
   let inflight = 0
+  let activity = 0
+  const asked = new Map<string, number>()
   let blocked = false
   let total = 0
   let tail = Promise.resolve()
@@ -62,11 +75,17 @@ export async function renderPage(url: string, html: string, signal: AbortSignal,
     }
     const destination = request.headers.get('sec-fetch-dest') ?? request.destination
     if (destination && !['script', 'empty'].includes(destination)) return forbidden()
-    if (++count > 12 || total >= 8 * 1024 * 1024) {
+    if (live.test(target.pathname) || request.headers.get('accept') === 'text/event-stream')
+      return forbidden()
+    if (++count > budget.requests || total >= budget.bytes) {
       blocked = true
       return forbidden()
     }
+    const times = (asked.get(target.pathname) ?? 0) + 1
+    asked.set(target.pathname, times)
+    const step = times > maxRepeats ? 0 : 1
     inflight++
+    activity += step
     const task = tail.then(async () => {
       if (!active || deadline.aborted) return forbidden()
       const result = await read(request.url)
@@ -75,7 +94,7 @@ export async function renderPage(url: string, html: string, signal: AbortSignal,
       total += Buffer.byteLength(result.body)
       if (
         result.status !== 200 ||
-        total > 8 * 1024 * 1024 ||
+        total > budget.bytes ||
         !/^(?:text|application)\/(?:javascript|ecmascript|x-javascript|json|plain|[a-z0-9.+-]+\+json)$/.test(
           type,
         )
@@ -102,6 +121,7 @@ export async function renderPage(url: string, html: string, signal: AbortSignal,
       return forbidden()
     } finally {
       inflight--
+      activity += step
     }
   }
   isolated.webRequest.onBeforeRequest((details, respond) => {
@@ -150,10 +170,14 @@ export async function renderPage(url: string, html: string, signal: AbortSignal,
     isolated.protocol.handle('https', serve)
     isolated.protocol.handle('http', serve)
     await window.loadURL(url)
-    // Let asynchronous hydration finish, with a quiet period and a hard limit.
+    // Laisser finir l’hydratation. Un module à peine lu en demande souvent d’autres, ou change la page.
+    // Une page qui charge sans fin est prise à la première pause, passé un quart du temps prévu.
+    const patience = performance.now() + budget.ms / 4
+    let seen
     do {
+      seen = activity
       await sleep(400, undefined, { signal: deadline })
-    } while (inflight > 0)
+    } while (inflight > 0 || (activity !== seen && performance.now() < patience))
     if (!documentSent || blocked || contents.getURL() !== url) throw new Error('Rendu incomplet.')
     const result: unknown = await contents.executeJavaScriptInIsolatedWorld(1001, [
       {

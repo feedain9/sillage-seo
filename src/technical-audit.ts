@@ -21,6 +21,7 @@ import {
 } from './technical-page.ts'
 import { html, recorder } from './technical-record.ts'
 import { checkResources } from './technical-resources.ts'
+import { asPublished, doubts } from './technical-server.ts'
 import type { Crawl } from './types.ts'
 
 export { auditRules, type AuditRule } from './technical-rules.ts'
@@ -34,10 +35,11 @@ const failures: Record<string, string> = {
   size: 'Document de plus de 2 Mio, lecture interrompue',
 }
 
-export function technicalAudit(data: Crawl) {
+export function technicalAudit(crawl: Crawl) {
+  const data = asPublished(crawl)
   const graph = graphIndex(data)
   const listed = new Set(data.sitemap?.urls)
-  const record = recorder(graph, listed)
+  const record = recorder(graph, listed, doubts(crawl))
   const { check } = record
   checkRedirects(data, graph, record)
   checkSitemap(data, listed, graph, record)
@@ -94,8 +96,10 @@ export function technicalAudit(data: Crawl) {
     checkAddress(p, record)
     checkResponse(p, record)
     if (url === data.seed) checkProtection(p, record)
-    checkCanonical(p, record)
-    if (p.canonical) checkDestination('canonical', url, p.canonical, graph, record)
+    // La canonique telle que la page l’écrit.
+    const read = crawl.pages[i]
+    checkCanonical(read, record)
+    if (read.canonical) checkDestination('canonical', url, read.canonical, graph, record)
     checkStructured(url, document, record)
     checkLinks(p, graph, record, legacyTruncation, javascript)
     checkMarkup(p, javascript, record)

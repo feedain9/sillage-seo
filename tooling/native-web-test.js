@@ -6,17 +6,35 @@ window.addEventListener('unhandledrejection', (e) => {
   document.title = 'SILLAGE_TEST_ERROR ' + e.reason
 })
 localStorage.setItem('sillage.assistant', 'local')
+// Tapée dès que le champ existe, avant le premier audit, l’adresse doit rester en place.
+const address = () => document.querySelector('[aria-label="Adresse du site"]')
+new MutationObserver((_, observer) => {
+  if (!address()) return
+  observer.disconnect()
+  address().focus()
+  document.execCommand('insertText', false, 'exemple.test')
+}).observe(document, { childList: true, subtree: true })
 window.addEventListener('DOMContentLoaded', async () => {
   const api = window.sillage
   const check = (ok, name) => {
     if (!ok) throw new Error(name)
   }
+  // Dans une fenêtre cachée, macOS ne réveille les minuteurs qu’une fois par seconde. Un changement
+  // de la page relance donc la vérification sans les attendre.
   async function wait(fn, name) {
-    for (let i = 0; i < 200; i++) {
-      if (fn()) return
-      await new Promise((resolve) => setTimeout(resolve, 50))
+    const end = Date.now() + 20000
+    while (!fn()) {
+      if (Date.now() > end) throw new Error(name)
+      await new Promise((resolve) => {
+        const observer = new MutationObserver(resolve)
+        const everything = { subtree: true, childList: true, attributes: true, characterData: true }
+        observer.observe(document, everything)
+        setTimeout(() => {
+          observer.disconnect()
+          resolve()
+        }, 50)
+      })
     }
-    throw new Error(name)
   }
   try {
     await wait(
@@ -24,6 +42,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       '24 lignes absentes ' + document.querySelector('.notice')?.innerText,
     )
     check(document.querySelector('.modelTrigger')?.textContent.includes('Analyse locale'), 'mode local')
+    check(address().value === 'exemple.test', 'adresse saisie perdue')
     async function click(label) {
       const match = () =>
         [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label)
@@ -39,6 +58,13 @@ window.addEventListener('DOMContentLoaded', async () => {
       document.querySelector('.auditProofs details').textContent.includes('broken_link'),
       'consigne MCP',
     )
+    const escape = () =>
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+    escape()
+    await wait(() => !document.querySelector('.auditProofs'), 'Échap · contrôle replié')
+    check(document.querySelector('.auditControl'), 'Échap · un seul niveau par appui')
     await click('Serveur MCP')
     await click('Paradev')
     await wait(
@@ -47,6 +73,20 @@ window.addEventListener('DOMContentLoaded', async () => {
         document.querySelector('.connectorRow code').textContent.endsWith(' install'),
       'Paradev',
     )
+    escape()
+    await wait(() => document.activeElement.textContent.trim() === 'Outils', 'Échap · clavier rendu')
+    const client = () => document.querySelector('[placeholder="Nom du client"]')
+    await click('Outils')
+    await click('Rapports')
+    await wait(client, 'rapport')
+    client().focus()
+    document.execCommand('insertText', false, 'Client fictif')
+    client().blur()
+    escape()
+    await wait(() => !client(), 'Échap · rapport fermé')
+    await click('Outils')
+    await click('Rapports')
+    await wait(() => client()?.value === 'Client fictif', 'saisie du rapport perdue')
     await click('Retour au crawl')
     const demo = await api.open(0)
     check(demo.report.duplicates.length > 0 && demo.report.loops.length, 'analyse de démo')
@@ -75,13 +115,23 @@ window.addEventListener('DOMContentLoaded', async () => {
         scan.id,
       'référence stockée',
     )
-    let denied = false
-    try {
-      await api.scan('http://127.0.0.1/', 20, { javascript: false })
-    } catch {
-      denied = true
-    }
-    check(denied, 'filtrage d’adresse')
+    const served = await api.scan('http://localhost:3000', 20, { javascript: false })
+    check(
+      served.data.seed === 'https://sillage.test/' && served.data.server.declared,
+      'adresse publique d’un serveur local',
+    )
+    const origins = (await api.list()).map((entry) => entry.server ?? 'en ligne')
+    check(origins.join() === 'http://localhost:3000,en ligne,en ligne', 'serveur dans l’historique')
+    check(
+      (await api.ask(served.id, 'Quels liens vers des 404 sont nouveaux ?', 'local')).focus.baseline ===
+        next.id,
+      'site en ligne pris pour référence',
+    )
+    const denied = await api.scan('http://169.254.169.254/', 20, { javascript: false }).then(
+      () => '',
+      (err) => String(err),
+    )
+    check(denied.includes('ne peut pas être explorée'), 'filtrage d’adresse')
     let progress = 0
     const off = api.progress((n) => {
       progress = n

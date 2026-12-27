@@ -14,7 +14,7 @@ flowchart LR
   Engine --> DB
   Main <-->|Rendu facultatif| Render[Chromium isolé]
   CLI[CLI Sillage] --> Crawl
-  Crawl -->|GET| Origin[Origine publique]
+  Crawl -->|GET| Origin[Site en ligne ou serveur choisi]
   Crawl -->|Démonstration| Demo[Site en mémoire]
   Main <-->|Audits et index| DB[(SQLite local)]
   Main --> Audit[Règles et comptage]
@@ -48,12 +48,26 @@ Le choix d’Electron et de TypeScript permet de partager les règles entre la f
 
 | Décision | Effet observable |
 |---|---|
-| Explorer uniquement des URL HTTP(S) publiques sans identifiants | Les adresses littérales sont filtrées. Pour chaque connexion, le résolveur de la socket rejette une liste DNS contenant une adresse non publique. Il fournit directement les adresses validées à Node. Les redirections sont examinées avant toute nouvelle requête. Voir les [précautions OWASP contre les requêtes vers des ressources internes](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html). |
+| Explorer uniquement des URL HTTP(S) publiques sans identifiants, ou le [serveur choisi par la personne](#serveur-local-et-préproduction) | Les adresses littérales sont filtrées. Pour chaque connexion, le résolveur de la socket rejette une liste DNS contenant une adresse non publique. Il fournit directement les adresses validées à Node. Les redirections sont examinées avant toute nouvelle requête. Voir les [précautions OWASP contre les requêtes vers des ressources internes](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html). |
 | Lire `/robots.txt` avant la première page | Les codes 404 et 410 permettent de continuer. Cinq redirections de même origine au maximum sont admises. Une règle inaccessible, une réponse inattendue ou un délai demandé supérieur à 30 secondes suspend le parcours. Cette politique est plus restrictive que certaines possibilités de la [RFC 9309, section 2.3.1](https://www.rfc-editor.org/rfc/rfc9309.html#section-2.3.1). |
-| Une requête à la fois avec `SillageBot/0.5` | Départs espacés d’au moins 500 ms, davantage si les règles le demandent. Une requête expire après 12 secondes. Le parcours des pages s’arrête sur 429 ou 503. |
+| Une requête à la fois avec `SillageBot/0.5` | Départs espacés d’au moins 500 ms, davantage si les règles le demandent. Une requête expire après 12 secondes. Un serveur de ce Mac n’a aucun délai et dispose de 60 secondes. Le parcours des pages s’arrête sur 429 ou 503. |
 | Analyser le HTML initial avec `parse5` | Le moteur suit les liens internes de `a` et `area`. Il conserve les codes de réponse et les cibles de redirection. Dans ce mode, il n’exécute aucun script du site. Les liens créés uniquement [au rendu JavaScript](https://developers.google.com/search/docs/crawling-indexing/javascript/javascript-seo-basics) lui échappent. |
 
 [`src/demo.ts`](../src/demo.ts) remplace le transport réseau par un site en mémoire, y compris pour le fichier de règles. La file, l’extraction et les calculs suivent le même chemin que pour un site public. Les tests de démonstration ne valident donc ni le réseau réel ni les fournisseurs d’IA.
+
+## Serveur local et préproduction
+
+Un audit de serveur porte deux adresses. Le site nomme les pages. Le [serveur](../src/server.ts) reçoit les requêtes. Une [correspondance](../src/urls.ts) traduit l’une vers l’autre avant chaque requête, puis ramène au site les liens, canoniques et redirections écrits par le serveur. Les règles de l’audit et la comparaison ne voient donc que les adresses du site. La capture garde `server`, avec son origine et son réseau.
+
+| Protection | Fichier | Effet |
+|---|---|---|
+| Réseau verrouillé | [`address.ts`](../src/address.ts), [`server.rs`](../native/src/server.rs) | Le réseau est établi avant la première requête, puis imposé à chaque connexion. Un nom qui change de réponse DNS ne mène pas à un autre réseau. |
+| Adresses jamais contactées | [`address.ts`](../src/address.ts), [`http.rs`](../native/src/http.rs) | Les adresses de lien comme `169.254.169.254` et les noms qui mènent à la fois à Internet et à un réseau privé sont refusés. |
+| Accord séparé | [`mcp-crawl.ts`](../src/mcp-crawl.ts) | Un agent demande un accord pour les serveurs de ce Mac, puis pour chaque autre serveur. Un vrai nom de domaine a toujours le sien. Dans la fenêtre, saisir l’adresse vaut accord. |
+| Redémarrage attendu | [`transport.ts`](../src/transport.ts), [`http.rs`](../native/src/http.rs) | Un serveur local ou privé qui a déjà répondu est attendu 15 secondes, et 5 secondes avant sa première réponse. Chaque adresse a droit à trois essais. S’il ne revient pas, la visite s’arrête sans enregistrer la page en cours et le point de reprise reste valable. |
+| Doute explicite | [`technical-server.ts`](../src/technical-server.ts) | Les contrôles qui dépendent de l’hébergement rendent « inconnu », pas « résolu ». |
+
+Le [guide des serveurs](serveurs.md) décrit l’usage et les limites.
 
 ## Collecte et reprise
 
@@ -67,7 +81,7 @@ Les [sitemaps et index XML](sitemaps.md) complètent la file après les liens de
 
 Avec cette option, le thread envoie au [module de rendu](../desktop/render.ts) le HTML déjà téléchargé. Une fenêtre Chromium invisible le reçoit à son adresse d’origine via un [gestionnaire de protocole de session](https://www.electronjs.org/docs/latest/api/protocol). La partition en mémoire est distincte de celle de l’interface. Les données de stockage de cette partition sont effacées après chaque page. La fenêtre active le bac à sable, sans accès à Node ni au pont de l’application. Les ouvertures de fenêtres, téléchargements, navigations supplémentaires et demandes de permissions sont refusés.
 
-La session est placée hors ligne. Les scripts et les lectures de données GET autorisés sur la même origine sont demandés au thread de collecte, avec les mêmes contrôles DNS, règles d’exploration et délais que les documents. Le rendu de bureau impose 12 ressources, 8 Mio cumulés et 24 secondes au maximum. Il observe le DOM après le chargement, en attendant au moins 400 ms et la fin des demandes en cours. Seul le HTML sérialisé retourne à l’extracteur. Le code HTTP et les directives d’en-tête restent ceux de la réponse originale.
+La session est placée hors ligne. Les scripts et les lectures de données GET autorisés sur la même origine sont demandés au thread de collecte, avec les mêmes contrôles DNS, règles d’exploration et délais que les documents. Le moteur fixe le [budget de chaque page](performance.md#plafonds-et-couverture-partielle), plus large pour un serveur de développement. Le rendu observe le DOM après le chargement, dès que 400 ms passent sans aucune demande. Seul le HTML sérialisé retourne à l’extracteur. Le code HTTP et les directives d’en-tête restent ceux de la réponse originale.
 
 Ce mode ne reproduit pas une navigation complète. Les scripts tiers, les interactions, les demandes tardives, les feuilles de style distantes et les sessions authentifiées peuvent modifier le résultat d’un navigateur ordinaire. Une lecture de ressource requise qui échoue peut produire `render`. Une ressource bloquée avant la demande peut laisser un DOM incomplet sans erreur visible. Pour contrôler un site, vérifier quelques pages représentatives avant d’augmenter la limite.
 
@@ -109,14 +123,14 @@ Les fiches portent `technical` pour le HTML, `http` pour la réponse, `similarit
 Le [serveur](../src/mcp.ts) partage les règles et le moteur de requêtes avec la fenêtre. Il fonctionne sans elle. Le [guide MCP](mcp.md) décrit son usage.
 
 - **Un lanceur stable.** L’[installation](../src/mcp-install.ts) crée `~/.local/bin/sillage-mcp`, puis appelle la commande officielle de chaque client. Le lanceur retrouve l’application à chaque démarrage. Les mises à jour ne touchent donc pas aux configurations. Dans un terminal Paradev, un relais placé devant `claude` et `codex` impose le compte par défaut. L’installation l’ignore, vise chaque compte, puis relit le fichier avant d’annoncer un succès.
-- **Un site par projet.** Le [choix](../src/mcp-workspace.ts) est rattaché au dépôt Git, donc commun à ses worktrees. Il est enregistré dans `~/.config/sillage/projects/`, sous une clé dérivée du chemin et de l’identité du dossier. Un dépôt ne peut ni contenir ni copier cette autorisation. Le serveur relit le choix avant chaque réponse.
+- **Un site par projet, et ses serveurs.** Le [choix](../src/mcp-workspace.ts) est rattaché au dépôt Git, donc commun à ses worktrees. Il est enregistré dans `~/.config/sillage/projects/`, sous une clé dérivée du chemin et de l’identité du dossier. Un dépôt ne peut ni contenir ni copier cette autorisation. Le serveur relit le choix avant chaque réponse.
 - **Une capture par connexion.** La [session](../src/mcp-session.ts) garde un audit actif et sa référence en mémoire. Elle s’ouvre sur le dernier audit enregistré du site autorisé, lu [sans écriture ni migration](../src/mcp-history.ts), ou sur la démonstration.
 - **Des crawls suivis.** Codex interrompt par défaut un outil après 60 secondes. `crawl_site` rend donc la main après 45 secondes et `crawl_status` prend le relais. Annuler l’un ou l’autre arrête la visite et conserve les pages lues. Une demande pour un autre site attend la fin du crawl en cours.
 - **Un HTTP facultatif.** Le [transport HTTP](../src/mcp-http.ts) écoute sur `127.0.0.1`, vérifie l’hôte, l’origine et un jeton, puis isole chaque session.
 
 ## Historique et migration depuis la 0.1
 
-[`History`](../src/history.ts) ouvre `sillage.sqlite` sous `app.getPath('userData')`. L’ouverture et chaque sauvegarde passent par une transaction `BEGIN IMMEDIATE`. Une erreur provoque un retour en arrière. Un schéma plus récent que `PRAGMA user_version = 2` est refusé.
+[`History`](../src/history.ts) ouvre `sillage.sqlite` sous `app.getPath('userData')`. L’ouverture et chaque sauvegarde passent par une transaction `BEGIN IMMEDIATE`. Une erreur provoque un retour en arrière. Le schéma porte la version 2. Il passe à 3 quand un premier audit de serveur est enregistré, avec une colonne pour son adresse. Un schéma plus récent est refusé.
 
 | Table | Contenu et rôle |
 |---|---|
@@ -158,7 +172,7 @@ La commande `compare` renvoie 0 si le rapport a été produit et 3 en cas d’er
 
 [`insightAnswer()`](../src/insight-chat.ts) reconnaît les demandes concernant le graphe, les chaînes, les contenus dupliqués et le sitemap. Le chat peut ouvrir la vue concernée. Seule la synthèse chiffrée accompagne la question dans une demande d’explication externe.
 
-[`comparisonIntent()`](../src/comparison-chat.ts) combine le filtre local reconnu et les mots d’évolution, par exemple « Quels liens vers des 404 sont nouveaux ? ». Dans la fenêtre, la référence automatique est le dernier audit d’identifiant inférieur ayant exactement la même URL de départ et le même mode de rendu. Il peut être partiel. Sans référence, Sillage le signale avant tout envoi à un agent.
+[`comparisonIntent()`](../src/comparison-chat.ts) combine le filtre local reconnu et les mots d’évolution, par exemple « Quels liens vers des 404 sont nouveaux ? ». Dans la fenêtre, la référence automatique est le dernier audit en ligne plus ancien, avec exactement la même URL de départ et le même mode de rendu. Un audit de serveur sans référence en ligne se compare à la visite précédente du même serveur. Il peut être partiel. Sans référence, Sillage le signale avant tout envoi à un agent.
 
 Le chat peut cibler un état précis. [L’écran de comparaison](../desktop/comparison.tsx) permet de changer de référence, de nommer la règle, d’ajuster son seuil et de la sauvegarder. La règle désigne le contrôle et le seuil, indépendamment de la question initiale. La recherche, la page affichée et le filtre d’état modifient seulement l’affichage. Le verdict et l’export s’appliquent à l’ensemble de la comparaison.
 
@@ -170,7 +184,7 @@ Le chat peut cibler un état précis. [L’écran de comparaison](../desktop/com
 | Exporter un audit ou supprimer une entrée | Le JSON brut conserve les URL complètes, y compris les paramètres. Après confirmation, la suppression enlève l’audit et ses index de SQLite. Les exports et les sauvegardes du système restent indépendants. |
 | Exporter une comparaison | [`exportComparison()`](../src/exports.ts) masque par défaut les paramètres et fragments après calcul. Deux URL distinctes peuvent alors sembler identiques. Le domaine, les chemins et le nom de règle peuvent toujours contenir des informations sensibles. Désactiver le masquage dans la fenêtre ou passer `--include-query` conserve les URL intégrales. |
 | Poser une question locale | Le [moteur de requêtes](../src/query-engine.ts) applique les filtres et classements reconnus par le [parseur français](../src/query.ts). Les résultats GEO et Google proviennent de l’audit et des mesures chargées en mémoire. Aucun modèle n’est requis. |
-| Connecter un agent en MCP | Sans site autorisé, l’agent ne lit que la démonstration. Une autorisation ouvre les crawls et les audits enregistrés d’une seule origine, pour un seul dépôt. Les paramètres des URL sont masqués par défaut. Les titres et les chemins peuvent parvenir au fournisseur de l’agent. L’inscription persiste pour tous les projets jusqu’à `uninstall`. |
+| Connecter un agent en MCP | Sans site autorisé, l’agent ne lit que la démonstration. Une autorisation ouvre les crawls et les audits enregistrés d’une seule origine, pour un seul dépôt. Les serveurs locaux et les préproductions demandent la leur. Les paramètres des URL sont masqués par défaut. Les titres et les chemins peuvent parvenir au fournisseur de l’agent. L’inscription persiste pour tous les projets jusqu’à `uninstall`. |
 | Charger Google | [Identifiants et mesures](google.md) restent en mémoire dans le processus principal pour la session. Les indicateurs dérivés sont transmis au tableau. Chaque série externe requiert un aperçu et une confirmation. |
 | Planifier | Les [visites périodiques](automatisation.md) réutilisent le moteur de crawl avec une progression distincte. Un échec ne détruit pas la visite manuelle suspendue. |
 | Générer un bilan | Le [rapport](rapports.md) est recalculé dans le processus principal. Le PDF utilise un document local isolé avec JavaScript désactivé et les accès réseau bloqués. |
@@ -206,4 +220,4 @@ La limite est réglable de 1 à 10 000 URL. La [fiche de mesures](performance.
 
 [`tooling/build.mjs`](../tooling/build.mjs) utilise esbuild pour produire le processus principal, le thread de collecte et le preload en CommonJS, l’interface navigateur et le manifeste sous `dist/app`. [`tooling/package.mjs`](../tooling/package.mjs) prépare l’icône, les licences des dépendances, celles d’Electron et de Chromium, puis le paquet ASAR et le DMG Apple Silicon. La signature ad hoc est destinée aux essais locaux. Une diffusion Mac signée avec Developer ID et notariée demanderait une chaîne de publication distincte.
 
-Après installation des dépendances, `npm run check` vérifie le format, les types et les tests sans appel à un modèle. `npm run test:desktop` exécute [le parcours de démonstration](../tooling/smoke.mjs) et [la migration d’un profil fictif 0.1](../tooling/migration-smoke.mjs). Les deux tests suivants contrôlent [le rendu Chromium](../tooling/test-render.ts) et [la reprise suivie d’une visite de 10 000 URL](../tooling/scan-smoke.mjs) sur un transport fictif, injecté uniquement dans une copie temporaire. Laisser `SILLAGE_LIVE_TEST` désactivé pour éviter un crawl réel. Le [guide de contribution](../CONTRIBUTING.md) précise les scénarios à couvrir.
+Après installation des dépendances, `npm run check` vérifie le format, les types et les tests sans appel à un modèle. `npm run test:desktop` exécute [le parcours de démonstration](../tooling/smoke.mjs) et [la migration d’un profil fictif 0.1](../tooling/migration-smoke.mjs). Les deux tests suivants contrôlent [le rendu Chromium](../tooling/test-render.ts) et [la reprise suivie d’une visite de 10 000 URL](../tooling/scan-smoke.mjs) sur un transport fictif, injecté uniquement dans une copie temporaire. Le dernier explore un [vrai serveur HTTP de ce Mac](../tooling/server-smoke.mjs). Laisser `SILLAGE_LIVE_TEST` désactivé pour éviter un crawl réel. Le [guide de contribution](../CONTRIBUTING.md) précise les scénarios à couvrir.

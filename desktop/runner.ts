@@ -1,11 +1,18 @@
 import { Worker } from 'node:worker_threads'
 import { join } from 'node:path'
 import { rm } from 'node:fs/promises'
-import type { ReadResource } from '../src/crawler.ts'
+import type { ReadResource, RenderBudget } from '../src/crawler.ts'
 import type { ScanConfig, Snapshot } from './bridge.ts'
 import { renderPage } from './render.ts'
 
-export type Work = ScanConfig & { seed: string; limit: number; checkpoint: string; historyPath: string }
+export type Work = ScanConfig & {
+  seed: string
+  limit: number
+  checkpoint: string
+  historyPath: string
+  /** Visite planifiée. Personne ne la suit, elle reste donc sur Internet. */
+  planned?: true
+}
 type Resource = Awaited<ReturnType<ReadResource>>
 export type ToWorker =
   | { kind: 'stop' }
@@ -13,7 +20,7 @@ export type ToWorker =
   | { kind: 'rendered'; id: number; html?: string }
 type FromWorker =
   | { kind: 'progress'; total: number; url: string }
-  | { kind: 'render'; id: number; url: string; html: string }
+  | { kind: 'render'; id: number; url: string; html: string; budget: RenderBudget }
   | { kind: 'resource'; id: number; key: number; response?: Resource }
   | { kind: 'cancel'; id: number }
   | { kind: 'done'; snapshot: Snapshot }
@@ -87,6 +94,7 @@ export async function runScan(
                   msg.html,
                   AbortSignal.any([controller.signal, signal]),
                   read,
+                  msg.budget,
                 )
               } catch {
                 /* The crawler records this as an incomplete render. */

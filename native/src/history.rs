@@ -1,5 +1,7 @@
 //! Schema shared with src/history.ts. Electron imports never run a migration.
+use crate::server::Server;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
@@ -32,6 +34,9 @@ const SCHEMA: &str = "
         PRIMARY KEY (audit_id, source, target, kind)) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS links_by_target ON audit_links(audit_id, target, kind);
     PRAGMA user_version=2;";
+// La colonne arrive avec le premier audit d’un serveur. Les autres historiques restent lisibles
+// par une version antérieure, qui prendrait sinon ce serveur pour le site en ligne.
+const SERVER: &str = "ALTER TABLE audit_metadata ADD COLUMN server TEXT; PRAGMA user_version=3;";
 
 fn database_error(error: rusqlite::Error) -> String {
     use rusqlite::ErrorCode::*;
@@ -93,12 +98,15 @@ pub(crate) fn open(path: &Path, import: bool) -> Result<Connection> {
     Ok(db)
 }
 
+fn version(db: &Connection) -> Result<i64> {
+    db.query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(database_error)
+}
+
 // Refuse other SQLite documents (including the crawl queue) before creating any objects.
 fn schema(db: &Connection, import: bool) -> Result<i64> {
-    let version: i64 = db
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .map_err(database_error)?;
-    if version > 2 {
+    let version = version(db)?;
+    if version > 3 {
         return Err(VERSION.into());
     }
     let mut objects = db
@@ -121,8 +129,11 @@ fn schema(db: &Connection, import: bool) -> Result<i64> {
             ("table", "audit_metadata") if version == 2 => {
                 "audit_id:1,rules_version:0,url_limit:0,truncated:0,reasons:0"
             }
-            ("table", "audit_links") if version == 2 => "audit_id:1,source:2,target:3,kind:4",
-            ("index", "links_by_target") if version == 2 => continue,
+            ("table", "audit_metadata") if version == 3 => {
+                "audit_id:1,rules_version:0,url_limit:0,truncated:0,reasons:0,server:0"
+            }
+            ("table", "audit_links") if version > 1 => "audit_id:1,source:2,target:3,kind:4",
+            ("index", "links_by_target") if version > 1 => continue,
             _ => return Err(INVALID.into()),
         };
         let columns: String = db
@@ -150,7 +161,7 @@ fn schema(db: &Connection, import: bool) -> Result<i64> {
         }
         tables += 1;
     }
-    if !matches!((version, tables), (0 | 1, 1) | (2, 3)) {
+    if !matches!((version, tables), (0 | 1, 1) | (2 | 3, 3)) {
         return Err(INVALID.into());
     }
     Ok(version)
@@ -199,6 +210,16 @@ fn web_url(value: &str) -> Option<Url> {
     .then_some(url)
 }
 
+/// Serveur exploré à la place du site en ligne. Son absence désigne le site lui-même.
+fn valid_server(value: &Value) -> bool {
+    let origin = |server: &Server| {
+        let url = web_url(&server.origin)?;
+        (url.origin().ascii_serialization() == server.origin).then_some(())
+    };
+    Server::deserialize(value).is_ok_and(|server| origin(&server).is_some())
+        && value.get("declared").is_none_or(|v| v == true)
+}
+
 // Ensure untrusted imports can be consumed by the page table, filters and link graph.
 fn validate(data: &Value) -> Result<(&str, &[Value])> {
     let seed = data["seed"].as_str().ok_or(INVALID)?;
@@ -212,6 +233,7 @@ fn validate(data: &Value) -> Result<(&str, &[Value])> {
         || data.get("rulesVersion").is_some_and(|v| !v.is_string())
         || data.get("created").is_some_and(|v| !v.is_string())
         || data.get("javascript").is_some_and(|v| !v.is_boolean())
+        || data.get("server").is_some_and(|v| !valid_server(v))
         || data
             .get("reasons")
             .is_some_and(|v| !v.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
@@ -295,6 +317,14 @@ fn index(db: &Connection, id: i64, data: &Value) -> Result<()> {
         ],
     )
     .map_err(database_error)?;
+    if let Some(server) = data["server"]["origin"].as_str() {
+        if version(db)? < 3 {
+            db.execute_batch(SERVER).map_err(database_error)?;
+        }
+        let tag = "UPDATE audit_metadata SET server=? WHERE audit_id=?";
+        db.execute(tag, params![server, id])
+            .map_err(database_error)?;
+    }
     let insert = "INSERT INTO audit_links(audit_id,source,target,kind)
                   VALUES(?,?,?,?) ON CONFLICT DO NOTHING";
     let mut link = db.prepare(insert).map_err(database_error)?;
@@ -346,23 +376,34 @@ pub fn archive(path: &Path, data: &Value) -> Result<i64> {
     })
 }
 
+/// Audits et serveur exploré, absent avant la version 3 du schéma.
+fn audits(db: &Connection) -> Result<&'static str> {
+    Ok(if version(db)? < 3 {
+        "(SELECT *,NULL AS server FROM audits)"
+    } else {
+        "(SELECT audits.*,server FROM audits LEFT JOIN audit_metadata ON audit_id=id)"
+    })
+}
+
 fn entries(db: &Connection, import: bool) -> Result<Value> {
     // Preserve the source's ordering while importing. A late import in Native
     // gets a fresh id even when the crawl predates the existing local audits.
-    let sql = if import {
-        "SELECT id,seed,created,total FROM audits ORDER BY id DESC"
-    } else {
-        "SELECT id,seed,created,total FROM audits ORDER BY created DESC,id DESC"
-    };
-    let mut statement = db.prepare(sql).map_err(database_error)?;
+    let order = if import { "" } else { "created DESC," };
+    let source = audits(db)?;
+    let sql = format!("SELECT id,seed,created,total,server FROM {source} ORDER BY {order}id DESC");
+    let mut statement = db.prepare(&sql).map_err(database_error)?;
     let rows = statement
         .query_map([], |r| {
-            Ok(json!({
+            let mut entry = json!({
                 "id": r.get::<_,i64>(0)?,
                 "seed":r.get::<_,String>(1)?,
                 "created":r.get::<_,String>(2)?,
                 "total":r.get::<_,i64>(3)?,
-            }))
+            });
+            if let Some(server) = r.get::<_, Option<String>>(4)? {
+                entry["server"] = server.into();
+            }
+            Ok(entry)
         })
         .map_err(database_error)?;
     let mut entries = Vec::new();
@@ -422,30 +463,61 @@ pub fn read(path: &Path, id: i64) -> Result<Value> {
     local(path, |db| load(db, id, false))
 }
 
-pub fn baseline(path: &Path, seed: &str, javascript: bool, before: i64) -> Result<Option<i64>> {
+/// Audits comparables à une visite.
+pub struct Series<'a> {
+    pub seed: &'a str,
+    pub javascript: bool,
+    /// Serveur exploré à la place du site en ligne.
+    pub server: Option<&'a str>,
+}
+
+/// Dernier audit du site en ligne. À défaut, l’audit précédent du même serveur.
+pub fn baseline(path: &Path, series: &Series, before: i64) -> Result<Option<i64>> {
     local(path, |db| {
-        let sql = "SELECT id FROM audits WHERE id < ? AND seed=?
-                   AND COALESCE(json_extract(snapshot,'$.javascript'),0)=?
-                   ORDER BY id DESC LIMIT 1";
-        db.query_row(sql, params![before, seed, javascript], |r| r.get(0))
-            .optional()
-            .map_err(database_error)
+        let source = audits(db)?;
+        let sql = format!(
+            "SELECT id FROM {source} WHERE id < ? AND seed=?
+             AND COALESCE(json_extract(snapshot,'$.javascript'),0)=?
+             AND (server IS NULL OR server=?)
+             ORDER BY server IS NOT NULL,id DESC LIMIT 1"
+        );
+        let Series {
+            seed,
+            javascript,
+            server,
+        } = series;
+        db.query_row(&sql, params![before, seed, javascript, server], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(database_error)
     })
 }
 
 /// Native uses visit time for chronology and the local id only to break ties.
-pub fn previous(path: &Path, seed: &str, javascript: bool, before: i64) -> Result<Option<i64>> {
+pub fn previous(path: &Path, series: &Series, before: i64) -> Result<Option<i64>> {
     local(path, |db| {
-        let sql = "SELECT id FROM audits
-                   WHERE seed=?2 AND (created,id) < (
-                       SELECT created,id FROM audits WHERE id=?1 AND seed=?2
-                       AND COALESCE(json_extract(snapshot,'$.javascript'),0)=?3
-                   )
-                   AND COALESCE(json_extract(snapshot,'$.javascript'),0)=?3
-                   ORDER BY created DESC,id DESC LIMIT 1";
-        db.query_row(sql, params![before, seed, javascript], |r| r.get(0))
-            .optional()
-            .map_err(database_error)
+        let source = audits(db)?;
+        let sql = format!(
+            "SELECT id FROM {source}
+             WHERE seed=?2 AND (created,id) < (
+                 SELECT created,id FROM audits WHERE id=?1 AND seed=?2
+                 AND COALESCE(json_extract(snapshot,'$.javascript'),0)=?3
+             )
+             AND COALESCE(json_extract(snapshot,'$.javascript'),0)=?3
+             AND (server IS NULL OR server=?4)
+             ORDER BY server IS NOT NULL,created DESC,id DESC LIMIT 1"
+        );
+        let Series {
+            seed,
+            javascript,
+            server,
+        } = series;
+        db.query_row(&sql, params![before, seed, javascript, server], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(database_error)
     })
 }
 
@@ -500,6 +572,13 @@ mod tests {
     }
 
     const SEED: &str = "https://exemple.test/";
+    fn online(seed: &str, javascript: bool) -> Series<'_> {
+        Series {
+            seed,
+            javascript,
+            server: None,
+        }
+    }
     const DATE: &str = "2026-03-08T10:20:30.000Z";
     fn sample() -> Value {
         let target = format!("{SEED}ancien");
@@ -563,6 +642,8 @@ mod tests {
             ("similarity", json!("0123456789abcdef")),
             ("searchBlocked", json!(["Bingbot", "Googlebot"])),
             ("site", site.clone()),
+            ("site", with(&site, "closed", json!(true))),
+            ("serverUrls", json!(true)),
             ("technical", nofollow(json!([0, 1]))),
         ] {
             assert!(changed(key, value.clone()), "{key} {value}");
@@ -578,6 +659,8 @@ mod tests {
             ("searchBlocked", json!("Googlebot")),
             ("site", json!({"robots": 200, "invalid": 0})),
             ("site", with(&site, "robots", json!(99))),
+            ("site", with(&site, "closed", json!(false))),
+            ("serverUrls", json!("http://localhost:3000")),
             ("technical", nofollow(json!([1, 0]))),
             ("technical", nofollow(json!([1, 1]))),
             ("technical", nofollow(json!([2]))),
@@ -672,12 +755,21 @@ mod tests {
         let other = archive(&path, &data).unwrap();
         assert_eq!(list(&path).unwrap()[0]["id"], json!(other));
         assert_eq!(list(&path).unwrap().as_array().unwrap().len(), 3);
-        assert_eq!(baseline(&path, SEED, true, other).unwrap(), Some(js));
-        assert_eq!(baseline(&path, SEED, false, other).unwrap(), Some(html));
-        assert_eq!(baseline(&path, SEED, false, i64::MAX).unwrap(), Some(other));
-        assert_eq!(baseline(&path, SEED, true, js).unwrap(), None);
         assert_eq!(
-            baseline(&path, "https://autre.test/", false, i64::MAX).unwrap(),
+            baseline(&path, &online(SEED, true), other).unwrap(),
+            Some(js)
+        );
+        assert_eq!(
+            baseline(&path, &online(SEED, false), other).unwrap(),
+            Some(html)
+        );
+        assert_eq!(
+            baseline(&path, &online(SEED, false), i64::MAX).unwrap(),
+            Some(other)
+        );
+        assert_eq!(baseline(&path, &online(SEED, true), js).unwrap(), None);
+        assert_eq!(
+            baseline(&path, &online("https://autre.test/", false), i64::MAX).unwrap(),
             None
         );
         remove(&path, other).unwrap();
@@ -732,19 +824,100 @@ mod tests {
             .collect();
         assert_eq!(ids, [latest, other_seed, rendered, same_time, imported]);
         assert_eq!(
-            previous(&path, SEED, false, latest).unwrap(),
+            previous(&path, &online(SEED, false), latest).unwrap(),
             Some(same_time)
         );
         assert_eq!(
-            previous(&path, SEED, false, same_time).unwrap(),
+            previous(&path, &online(SEED, false), same_time).unwrap(),
             Some(imported)
         );
-        assert_eq!(previous(&path, SEED, false, imported).unwrap(), None);
-        assert_eq!(previous(&path, SEED, true, rendered).unwrap(), None);
-        assert_eq!(previous(&path, SEED, false, other_seed).unwrap(), None);
-        assert_eq!(previous(&path, SEED, false, 999).unwrap(), None);
-        assert_eq!(baseline(&path, SEED, false, latest).unwrap(), None);
+        assert_eq!(
+            previous(&path, &online(SEED, false), imported).unwrap(),
+            None
+        );
+        assert_eq!(
+            previous(&path, &online(SEED, true), rendered).unwrap(),
+            None
+        );
+        assert_eq!(
+            previous(&path, &online(SEED, false), other_seed).unwrap(),
+            None
+        );
+        assert_eq!(previous(&path, &online(SEED, false), 999).unwrap(), None);
+        assert_eq!(baseline(&path, &online(SEED, false), latest).unwrap(), None);
         assert_eq!(import_list(&path).unwrap()[0]["id"], json!(other_seed));
+    }
+
+    #[test]
+    fn a_server_is_compared_with_the_online_site_and_never_the_reverse() {
+        let tmp = Temp::new();
+        let path = tmp.0.join("audit.sqlite");
+        let version = || version(&Connection::open(&path).unwrap()).unwrap();
+        let mut day = 0;
+        let mut save = |origin: Option<&str>| {
+            day += 1;
+            let mut data = sample();
+            data["created"] = json!(format!("2026-03-{day:02}T10:20:30.000Z"));
+            if let Some(origin) = origin {
+                data["server"] = json!({"origin": origin, "network": "local"});
+            }
+            (archive(&path, &data).unwrap(), data)
+        };
+        let (near, far) = ("http://localhost:3000", "http://localhost:4000");
+        let (site, _) = save(None);
+        // Une version antérieure lit encore cet historique. Elle ignorerait qu’un audit vient d’ailleurs.
+        assert_eq!(version(), 2);
+        let (first, data) = save(Some(near));
+        assert_eq!(version(), 3);
+        let (other, _) = save(Some(far));
+        let (second, _) = save(Some(near));
+        assert_eq!(read(&path, first).unwrap()["server"], data["server"]);
+        for entries in [list(&path).unwrap(), import_list(&path).unwrap()] {
+            let rows = entries.as_array().unwrap().iter();
+            let found: Vec<_> = rows
+                .map(|row| (row["id"].as_i64().unwrap(), row.get("server")))
+                .collect();
+            let expected = [
+                (second, Some(near)),
+                (other, Some(far)),
+                (first, Some(near)),
+                (site, None),
+            ];
+            assert_eq!(json!(found), json!(expected));
+        }
+        let on = |server| Series {
+            server: Some(server),
+            ..online(SEED, false)
+        };
+        for search in [baseline, previous] {
+            assert_eq!(search(&path, &on(near), second).unwrap(), Some(site));
+        }
+        assert_eq!(
+            baseline(&path, &online(SEED, false), i64::MAX).unwrap(),
+            Some(site)
+        );
+        remove(&path, site).unwrap();
+        for search in [baseline, previous] {
+            assert_eq!(search(&path, &on(near), second).unwrap(), Some(first));
+            assert_eq!(search(&path, &on(far), other).unwrap(), None);
+            assert_eq!(search(&path, &online(SEED, false), second).unwrap(), None);
+        }
+        // L’import relit cette version sans la modifier.
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(import_read(&path, first).unwrap()["server"], data["server"]);
+        assert_eq!(bytes, fs::read(&path).unwrap());
+        for server in [
+            json!({"origin": "http://localhost:3000/", "network": "local"}),
+            json!({"origin": "http://nom:mdp@localhost:3000", "network": "local"}),
+            json!({"origin": near, "network": "autre"}),
+            json!({"origin": near}),
+            json!({"origin": near, "network": "local", "declared": false}),
+            Value::Null,
+        ] {
+            let mut altered = data.clone();
+            altered["server"] = server;
+            assert_eq!(archive(&path, &altered).unwrap_err(), INVALID);
+        }
     }
 
     #[test]
@@ -760,7 +933,7 @@ mod tests {
         assert!(fail.is_err());
         assert_eq!(list(&path).unwrap(), json!([]));
         let db = Connection::open(&path).unwrap();
-        db.execute_batch("PRAGMA user_version = 3;").unwrap();
+        db.execute_batch("PRAGMA user_version = 4;").unwrap();
         assert_eq!(archive(&path, &sample()).unwrap_err(), VERSION);
         assert_eq!(import_list(&path).unwrap_err(), VERSION);
         db.execute_batch("PRAGMA user_version = 2; CREATE TABLE foreign_data(id INTEGER);")

@@ -9,12 +9,13 @@ import { evaluate } from '../src/compare.ts'
 import { app, BrowserWindow, dialog, ipcMain, session } from 'electron'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { writeFile, readFile, stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { demo, demoBefore } from '../src/demo.ts'
 import { checks, maxRuleBytes, parseRule, type Check } from '../src/contracts.ts'
 import { compare } from '../src/compare.ts'
 import { exportComparison } from '../src/exports.ts'
+import { writePrivate } from '../src/private-file.ts'
 import { History } from '../src/history.ts'
 import { answerQuestion } from '../src/chat.ts'
 import { pending } from '../src/checkpoint.ts'
@@ -63,7 +64,7 @@ async function saveText(name: string, format: 'json' | 'csv', contents: string) 
     filters: [{ name: format.toUpperCase(), extensions: [format] }],
   })
   if (!filePath || canceled) return false
-  await writeFile(filePath, contents, { mode: 0o600 })
+  await writePrivate(filePath, contents)
   return true
 }
 
@@ -88,14 +89,15 @@ function register() {
       limit < 1 ||
       limit > 10000 ||
       typeof config?.javascript !== 'boolean' ||
-      (config.sitemap !== undefined &&
-        (typeof config.sitemap !== 'string' || config.sitemap.length > 4096)) ||
+      [config.sitemap, config.server].some(
+        (value) => value !== undefined && (typeof value !== 'string' || value.length > 4096),
+      ) ||
       (config.resources !== undefined && typeof config.resources !== 'boolean')
     )
       throw new Error('Paramètres invalides.')
-    const { javascript, sitemap, resources } = config
+    const { javascript, sitemap, resources, server } = config
     return runScan(
-      { seed, limit, javascript, sitemap, resources, checkpoint, historyPath },
+      { seed, limit, javascript, sitemap, resources, server, checkpoint, historyPath },
       signal,
       (total, url) => win?.webContents.send('progress', total, url),
     )
@@ -117,6 +119,7 @@ function register() {
             sitemap: job.sitemap,
             checkpoint: auto,
             historyPath,
+            planned: true,
           },
           signal,
           () => {},
@@ -257,7 +260,9 @@ function register() {
       exclusive(async (signal) => {
         const active = pending(checkpoint)
         if (!active) throw new Error('Aucun crawl à reprendre.')
-        return run(active.seed, active.limit, active, signal)
+        // Le worker retrouve le serveur dans la progression.
+        const { seed, limit, javascript, sitemap, resources } = active
+        return run(seed, limit, { javascript, sitemap, resources }, signal)
       }),
     scan: (seed: string, limit: number, config: ScanConfig) =>
       exclusive(async (signal) => {
@@ -273,7 +278,8 @@ function register() {
             data,
             signal,
             previous: async () => {
-              const prior = id === 0 ? -1 : history.baseline(data.seed, !!data.javascript, id)
+              const prior =
+                id === 0 ? -1 : history.baseline(data.seed, !!data.javascript, id, data.server?.origin)
               if (prior === undefined) return
               return { id: prior, data: prior === -1 ? await previous : history.read(prior) }
             },

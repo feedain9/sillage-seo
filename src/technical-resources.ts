@@ -1,6 +1,7 @@
 // Images, CSS et JavaScript du même site, quand leur contrôle a été demandé.
 import { html, redirects, weight, type Recorder } from './technical-record.ts'
 import { thresholds, type AuditCode } from './technical-rules.ts'
+import { doubts } from './technical-server.ts'
 import type { Crawl, PageResource } from './types.ts'
 
 type Verdict = [code: AuditCode, failed: boolean | undefined, evidence: string]
@@ -77,6 +78,8 @@ function judge(file: PageResource, last: PageResource | undefined): Verdict[] {
 export function judgedResources(data: Crawl) {
   const files = data.pages.flatMap((page) => page.resources?.checked ?? [])
   const byUrl = new Map(files.map((file) => [file.url, file]))
+  // Un serveur de développement ne règle ni la compression ni le cache du site en ligne.
+  const doubt = doubts(data)
   return files.map((file) => {
     const seen = new Set<PageResource>()
     let last: PageResource | undefined = file
@@ -85,7 +88,11 @@ export function judgedResources(data: Crawl) {
       last = byUrl.get(last.redirect)
     }
     // S’il reste une redirection, elle ramène à une adresse déjà suivie.
-    return { file, verdicts: judge(file, last) }
+    const verdicts = judge(file, last).map(([code, failed, evidence]): Verdict => {
+      const known = failed !== undefined && !doubt?.(code, file.url, failed)
+      return [code, known ? failed : undefined, evidence]
+    })
+    return { file, verdicts }
   })
 }
 

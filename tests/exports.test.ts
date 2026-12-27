@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
+import { chmod, mkdtemp, readFile, rm, stat, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { defaultRule, type Comparison } from '../src/contracts.ts'
 import { exportComparison } from '../src/exports.ts'
+import { writePrivate } from '../src/private-file.ts'
 
 const source = 'https://site.test/?external=secret'
 const target = 'https://site.test/fiches?token=secret#ancre'
@@ -74,4 +78,36 @@ test('un CSV sans différence conserve le verdict et les réserves de couverture
   assert.match(csv, /"unknown"/)
   assert.match(csv, /"Capture incomplète"/)
   assert.equal(csv.trimEnd().split('\r\n').length, 2)
+})
+
+// Ce fichier du système est à root et accepte toutes les écritures. Le compte root pourrait le changer.
+const root = process.getuid?.() === 0
+test('un export refuse le fichier d’un autre compte, même ouvert à tous', { skip: root }, () =>
+  assert.rejects(writePrivate('/dev/null', 'audit'), /appartient à un autre compte/),
+)
+
+test('un export qui remplace un fichier ouvert à tous redevient privé', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'sillage-export-'))
+  const path = join(folder, 'audit.csv')
+  const mode = async () => (await stat(path)).mode & 0o777
+  try {
+    await writePrivate(path, 'premier export, plus long')
+    assert.equal(await mode(), 0o600)
+    await chmod(path, 0o644)
+    await writePrivate(path, 'second')
+    assert.equal(await mode(), 0o600)
+    assert.equal(await readFile(path, 'utf8'), 'second')
+    // Un fichier à soi mais illisible, puis un lien dont la cible a disparu.
+    await chmod(path, 0o200)
+    await writePrivate(path, 'troisième')
+    assert.equal(await mode(), 0o600)
+    assert.equal(await readFile(path, 'utf8'), 'troisième')
+    await rm(path)
+    await symlink(path, path + '.lien')
+    await writePrivate(path + '.lien', 'quatrième')
+    assert.equal(await readFile(path, 'utf8'), 'quatrième')
+    assert.equal(await mode(), 0o600)
+  } finally {
+    await rm(folder, { recursive: true, force: true })
+  }
 })

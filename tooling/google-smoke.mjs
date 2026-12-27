@@ -27,7 +27,7 @@ try {
   app = await electron.launch({
     executablePath: built ? resolve(built, 'Contents/MacOS/Sillage') : executable,
     args: [
-      ...(built ? [] : [resolve('dist/app')]),
+      ...(built ? [] : ['-r', resolve('tooling/discret.cjs'), resolve('dist/app')]),
       '--user-data-dir=' + profile,
       '--disable-background-networking',
     ],
@@ -150,6 +150,7 @@ try {
               },
             ],
           })
+        await globalThis.held
         if (hostname === 'pagespeedonline.googleapis.com')
           return Response.json({ lighthouseResult: { categories: { performance: { score: 0.91 } } } })
         throw new Error('Destination inattendue.')
@@ -167,12 +168,22 @@ try {
   await win.getByLabel('Numéro de propriété GA4').fill('123456789')
   await win.getByRole('checkbox', { name: 'Mesurer /', exact: true }).check()
   await win.getByLabel('Profil PageSpeed').selectOption('both')
+  await win.getByLabel('Profil PageSpeed').press('Escape')
+  await click('Outils')
+  await click('Google')
+  assert.equal(await win.getByLabel('Numéro de propriété GA4').inputValue(), '123456789')
   await click('Vérifier et envoyer…')
   await panel.getByText('Envoi annulé.').waitFor()
   assert.equal(await app.evaluate(() => globalThis.googleFetches), 0)
   const preview = await panel.locator('.ggPreview p').innerText()
   assert.ok(preview.includes(seed) && preview.includes('123456789'))
+  // Une mesure en cours n’est pas annulée par Échap.
+  await app.evaluate(() => {
+    globalThis.held = new Promise((release) => (globalThis.release = release))
+  })
   await click('Vérifier et envoyer…')
+  await win.getByRole('button', { name: 'Arrêter la série' }).press('Escape')
+  await app.evaluate(() => globalThis.release())
   await panel.getByText('Mesures reçues.').waitFor()
   assert.equal(await app.evaluate(() => globalThis.googleFetches), 4)
   const confirmations = await app.evaluate(() => globalThis.confirmations)

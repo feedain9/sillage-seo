@@ -1,11 +1,11 @@
 //! Signaux éditoriaux et JSON-LD collectés hors ligne sur le DOM déjà analysé.
-use super::{is_html, resolve, space, words, TABLES};
+use super::{is_html, resolve, space, words, Place, TABLES};
 use ego_tree::NodeRef;
 use scraper::{Html, Node};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use url::{Origin, Url};
+use url::Origin;
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -201,7 +201,7 @@ struct Context {
 
 // GEO uses the final base URL, including when a page puts <base> after a citation.
 // Le second résultat est le texte hors navigation, en-têtes, encadrés et pied de page.
-pub(super) fn collect(html: &Html, origin: &Origin, base: &Url) -> (Value, String) {
+pub(super) fn collect(html: &Html, origin: &Origin, at: Place) -> (Value, String) {
     let mut doc = Document::default();
     let mut missing = Vec::new();
     let mut complete = true;
@@ -277,7 +277,7 @@ pub(super) fn collect(html: &Html, origin: &Origin, base: &Url) -> (Value, Strin
                     "blockquote" | "q" => el.attr("cite"),
                     _ => None,
                 };
-                if let Some(url) = reference.and_then(|s| resolve(base, s)) {
+                if let Some(url) = reference.and_then(|s| resolve(at, s)) {
                     if url.origin() != *origin {
                         sources.insert(url);
                     }

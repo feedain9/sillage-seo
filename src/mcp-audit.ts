@@ -272,6 +272,7 @@ export function auditView(
     return {
       ...meta,
       before: before.created ?? null,
+      ...(before.server ? { beforeServer: before.server.origin } : {}),
       partial: diff.partial,
       counts,
       unit: 'rule_url',

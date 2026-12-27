@@ -1,5 +1,6 @@
 import type { graphIndex } from './insights.ts'
 import { auditRules, type AuditCode } from './technical-rules.ts'
+import type { doubts } from './technical-server.ts'
 import type { Page } from './types.ts'
 
 export type Finding = { code: string; url: string; target?: string; evidence: string }
@@ -23,7 +24,7 @@ export function weight(bytes: number) {
 // un problème. Sinon, une seule cible non vérifiée empêche de conclure.
 // Un octet par couple règle/URL suffit, y compris pour comparer deux captures.
 const states = ['outside', 'clear', 'unknown', 'affected'] as const
-export function recorder(graph: Graph, sitemap: Set<string>) {
+export function recorder(graph: Graph, sitemap: Set<string>, doubt?: ReturnType<typeof doubts>) {
   const urls = new Set([...graph.pages.keys(), ...sitemap])
   const index = new Map(Array.from(urls, (url, i) => [url, i]))
   const coverage = new Map(Object.keys(auditRules).map((code) => [code, new Uint8Array(index.size)]))
@@ -36,6 +37,7 @@ export function recorder(graph: Graph, sitemap: Set<string>) {
     evidence: string,
     target?: string,
   ) {
+    if (failed !== undefined && doubt?.(code, url, failed, target)) failed = undefined
     const row = coverage.get(code)!
     const i = index.get(url)!
     row[i] = Math.max(row[i], failed ? 3 : failed === undefined ? 2 : 1)

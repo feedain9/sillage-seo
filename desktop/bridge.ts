@@ -10,7 +10,13 @@ import type { providers, Provider, modelCatalog } from '../src/providers.ts'
 import type { Check, Rule, Comparison } from '../src/contracts.ts'
 
 export type ChatFailure = { kind: ProviderErrorKind; message: string }
-export type ScanConfig = { javascript: boolean; sitemap?: string; resources?: boolean }
+export type ScanConfig = {
+  javascript: boolean
+  sitemap?: string
+  resources?: boolean
+  /** Adresse saisie du serveur local ou de la préproduction à explorer à la place du site. */
+  server?: string
+}
 export type { Mode } from '../src/session.ts'
 export type Snapshot = {
   id: number

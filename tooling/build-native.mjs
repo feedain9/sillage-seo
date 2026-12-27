@@ -8,7 +8,9 @@ import { demo, demoBefore } from '../src/demo.ts'
 
 if (process.platform !== 'darwin' || process.arch !== 'arm64')
   throw new Error('Mac Apple Silicon requis.')
-const test = process.argv.includes('--smoke')
+// --test construit la fenêtre d’essai. --smoke y joue ensuite le parcours complet.
+const smoke = process.argv.includes('--smoke')
+const test = smoke || process.argv.includes('--test')
 const root = resolve(import.meta.dirname, '..')
 process.chdir(root)
 const base = resolve('native/desktop')
@@ -72,7 +74,7 @@ run('cargo', [
   '4',
   ...(test ? ['--features', 'test-webview'] : []),
 ])
-if (test) {
+if (smoke) {
   const temp = await mkdtemp(join(tmpdir(), 'sillage-native-test-'))
   try {
     // The Rust test executable injects its own offline transport. Use the actual Node service.

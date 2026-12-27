@@ -9,6 +9,7 @@ import {
   type GeoBot,
   type GeoRow,
 } from '../src/geo.ts'
+import { accessNotes } from '../src/technical-server.ts'
 import type { Crawl } from '../src/types.ts'
 import './geo.css'
 
@@ -139,6 +140,7 @@ export function GeoPanel(props: Props) {
 }
 function Audit({ data, inspect }: Props) {
   const { summary: s, robots, rows } = useMemo(() => geoAudit(data), [data])
+  const limits = accessNotes(data)
   const [agent, setAgent] = useState<GeoBot>('OAI-SearchBot')
   const [filter, setFilter] = useState<Filter>('all')
   const [term, setTerm] = useState('')
@@ -183,6 +185,7 @@ function Audit({ data, inspect }: Props) {
           Crawl partiel. Les résultats couvrent uniquement les URL observées.
         </p>
       )}
+      {limits.length > 0 && <p className="geoMissing">{limits.join(' ')}</p>}
       <div className="geoStats">
         {cards.map(([key, label, n, total]) => (
           <button

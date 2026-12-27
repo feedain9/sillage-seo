@@ -1,3 +1,4 @@
+import { canonicalElsewhere } from './technical-server.ts'
 import type { Crawl, Page } from './types.ts'
 
 export const geoBots = [
@@ -80,11 +81,15 @@ export const indexLabels = {
   unknown: 'Inconnu',
 }
 
-function indexSignal(page: Page, observed: boolean): keyof typeof indexLabels {
+function indexSignal(
+  page: Page,
+  observed: boolean,
+  elsewhere: ReturnType<typeof canonicalElsewhere>,
+): keyof typeof indexLabels {
   if (!observed || page.error || !page.status) return 'unknown'
   if (page.status !== 200 || !/html/i.test(page.contentType)) return 'other'
   if (page.noindex) return 'noindex'
-  if (page.canonical && page.canonical !== page.url) return 'canonical'
+  if (elsewhere(page)) return 'canonical'
   return 'candidate'
 }
 
@@ -98,9 +103,10 @@ export type GeoRow = {
 
 export function geoAudit(data: Crawl) {
   const legacy = /^0\.[0-3](?:\.|$)/.test(data.rulesVersion ?? '')
+  const elsewhere = canonicalElsewhere(data)
   const rows: GeoRow[] = data.pages.map((page) => {
     const geo = !legacy && isGeo(page.geo) ? page.geo : null
-    const index = indexSignal(page, !!geo)
+    const index = indexSignal(page, !!geo, elsewhere)
     const document = index === 'other' || index === 'unknown' ? null : (geo?.document ?? null)
     return { url: page.url, status: page.status, index, bots: geo?.bots ?? null, document }
   })

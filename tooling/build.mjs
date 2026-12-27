@@ -1,7 +1,9 @@
 import { build } from 'esbuild'
 import { copyFile, mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import manifest from '../package.json' with { type: 'json' }
-const outdir = 'dist/app'
+// Un essai construit ailleurs que dans dist, pour ne pas gêner les autres.
+const outdir = join(process.argv[2] ?? 'dist', 'app')
 await mkdir(outdir, { recursive: true })
 const shared = { bundle: true, legalComments: 'eof', outdir, logLevel: 'info' }
 await Promise.all([
@@ -10,7 +12,7 @@ await Promise.all([
     legalComments: 'eof',
     logLevel: 'info',
     entryPoints: ['tooling/mcp-entry.ts'],
-    outfile: 'dist/sillage-mcp.cjs',
+    outfile: join(outdir, '../sillage-mcp.cjs'),
     format: 'cjs',
     target: 'node24',
     platform: 'node',

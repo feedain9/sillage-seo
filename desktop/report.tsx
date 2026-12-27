@@ -8,6 +8,8 @@ import {
   type ReportOptions,
 } from '../src/report.ts'
 import type { Crawl } from '../src/types.ts'
+import { useDraft } from './use-draft.ts'
+import { useEscapeHold } from './use-escape.ts'
 import './report.css'
 
 type Props = { data: Crawl; id: number; inspect: (url: string) => void }
@@ -16,9 +18,10 @@ export function ReportPanel(props: Props) {
   return <Editor key={props.id} {...props} />
 }
 function Editor({ data, id, inspect }: Props) {
-  const [options, setOptions] = useState<ReportOptions>(defaultReportOptions)
+  const [options, setOptions] = useDraft<ReportOptions>(id, 'report', defaultReportOptions)
   const [status, setStatus] = useState('')
   const [saving, setSaving] = useState(false)
+  useEscapeHold(saving)
   const { model, error } = useMemo(() => {
     try {
       return { model: reportModel(data, options) }
@@ -171,6 +174,7 @@ function Editor({ data, id, inspect }: Props) {
               </p>
               <p>{model.coverage}</p>
               <p>{model.scope}</p>
+              {model.server && <p>{model.server}</p>}
               {model.summary && (
                 <>
                   <h3>Synthèse</h3>

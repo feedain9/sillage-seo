@@ -1,7 +1,7 @@
 import { build } from 'esbuild'
 import { spawnSync } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import executable from 'electron'
 
@@ -18,7 +18,13 @@ try {
   })
   const result = spawnSync(
     executable,
-    [script, '--user-data-dir=' + profile, '--disable-background-networking'],
+    [
+      '-r',
+      resolve('tooling/discret.cjs'),
+      script,
+      '--user-data-dir=' + profile,
+      '--disable-background-networking',
+    ],
     {
       stdio: 'inherit',
       timeout: 45000,

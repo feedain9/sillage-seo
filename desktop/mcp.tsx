@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { quote } from '../src/shell.ts'
 import type { Snapshot } from './bridge.ts'
 import { CopyAction } from './copy-action.tsx'
+import { useDraft } from './use-draft.ts'
 
 const api = window.sillage
 type Paths = Awaited<ReturnType<typeof api.mcpPaths>>
@@ -64,9 +65,9 @@ function Snippet({ title, text, json = false }: { title: string; text: string; j
   )
 }
 
-function ProjectSite({ paths }: { paths: Paths }) {
-  const [address, setAddress] = useState('')
-  const [limit, setLimit] = useState(100)
+function ProjectSite({ paths, id }: { paths: Paths; id: number }) {
+  const [address, setAddress] = useDraft(id, 'mcp.address', '')
+  const [limit, setLimit] = useDraft(id, 'mcp.limit', 100)
   const url = URL.parse(address.trim())
   const valid =
     url && /^https?:\/\/[^/?#@\s\\]+\/?$/i.test(address.trim()) && url.href === url.origin + '/'
@@ -111,6 +112,11 @@ function ProjectSite({ paths }: { paths: Paths }) {
         Sans autorisation, il ne voit que la démonstration. Dans le même dossier, <code>status</code>{' '}
         affiche le choix et <code>reset</code> le retire. L’effet est immédiat.
       </p>
+      <p>
+        Un serveur local ou une préproduction demande un accord séparé, au premier crawl. Pour
+        l’accorder d’avance à tous les serveurs de ce Mac, remplace <code>site</code> et la suite de la
+        commande par <code>server localhost</code>.
+      </p>
       <p className="privacyNote">
         L’agent peut transmettre les résultats à son fournisseur. L’accès reste actif après la fermeture
         de Sillage.
@@ -120,8 +126,8 @@ function ProjectSite({ paths }: { paths: Paths }) {
 }
 
 function OtherClient({ paths, id }: { paths: Paths; id: number }) {
-  const [source, setSource] = useState<Source>('workspace')
-  const [client, setClient] = useState<Client>('JSON · stdio')
+  const [source, setSource] = useDraft<Source>(id, 'mcp.source', 'workspace')
+  const [client, setClient] = useDraft<Client>(id, 'mcp.client', 'JSON · stdio')
   const config = clients[client]
   const cli = 'add' in config
   return (
@@ -202,7 +208,7 @@ export function Mcp({ snapshot }: { snapshot: Snapshot }) {
             Audite le site de ce projet avec Sillage. Classe les problèmes, cite les preuves et propose
             les correctifs sans modifier les fichiers.
           </blockquote>
-          <ProjectSite paths={paths} />
+          <ProjectSite paths={paths} id={snapshot.id} />
           <OtherClient paths={paths} id={snapshot.id} />
         </>
       )}

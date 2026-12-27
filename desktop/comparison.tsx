@@ -30,7 +30,9 @@ import {
 } from '../src/contracts.ts'
 import { evaluate } from '../src/compare.ts'
 import type { Entry } from '../src/history.ts'
+import { servedBy } from '../src/technical-server.ts'
 import type { Snapshot } from './bridge.ts'
+import { useEscape, useEscapeDetail } from './use-escape.ts'
 import type { Focus } from '../src/comparison-chat.ts'
 import './comparison.css'
 
@@ -59,6 +61,9 @@ const path = (v: string) => {
   return u.pathname + u.search
 }
 const stamp = (e: Entry) => '#' + e.id + ' · ' + date(e.created) + ' · ' + e.total + ' URL'
+// Le serveur vient avant la date. À la fin, le menu fermé le couperait.
+const named = (e: Entry) =>
+  [new URL(e.seed).host, servedBy(e.seed, e.server)].filter(Boolean).join(' sur ')
 const status = (n: number | null) => (n === null ? '—' : String(n))
 const makeRule = (check: Check): Rule =>
   check === 'links404'
@@ -88,7 +93,11 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
   const older = entries.filter(
     (e, index) => e.seed === seed && (api.native ? position >= 0 && index > position : e.id < b),
   )
-  const before = isDemo ? -1 : (a ?? older[0]?.id)
+  const { server } = entries[position] ?? {}
+  // Le site en ligne sert de référence à toutes ses versions, puis la visite précédente du serveur.
+  // Un audit d’un autre serveur n’est jamais choisi d’office.
+  const reference = older.find((e) => !e.server) ?? older.find((e) => e.server === server)
+  const before = isDemo ? -1 : (a ?? reference?.id)
   // Never render an earlier response with the columns or verdict of a new selection.
   const report =
     loaded && loaded.a === before && loaded.b === b && loaded.data.check === rule.check
@@ -109,16 +118,8 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
     setCompleted('')
     setAlert('')
   }
-  useEffect(() => {
-    function key(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
-        if (open !== undefined) setOpen(undefined)
-        else close()
-      }
-    }
-    document.addEventListener('keydown', key)
-    return () => document.removeEventListener('keydown', key)
-  }, [close, open])
+  useEscape(close)
+  useEscapeDetail(open !== undefined, () => setOpen(undefined))
   useEffect(() => {
     let cancelled = false
     reset()
@@ -212,6 +213,11 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
           <div>
             <h1>{new URL(seed).host}</h1>
             {isDemo && <span className="demo">Démo</span>}
+            {server && (
+              <span className="demo servedBy" title={server}>
+                {new URL(server).host}
+              </span>
+            )}
           </div>
           {path(seed) !== '/' && (
             <span className="scope" title={seed}>
@@ -231,14 +237,20 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
               >
                 {isDemo ? (
                   <option value="-1">{date(report?.before ?? null)} · 24 URL</option>
-                ) : older.length ? (
-                  older.map((e) => (
-                    <option key={e.id} value={e.id}>
-                      {stamp(e)}
-                    </option>
-                  ))
                 ) : (
-                  <option value="">Aucun audit antérieur</option>
+                  <>
+                    {before === undefined && (
+                      <option value="">
+                        {older.length ? 'Choisir un audit' : 'Aucun audit antérieur'}
+                      </option>
+                    )}
+                    {older.map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.server && new URL(e.server).host + ' · '}
+                        {stamp(e)}
+                      </option>
+                    ))}
+                  </>
                 )}
               </select>
               <ChevronDown size={14} />
@@ -262,7 +274,7 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
                 </option>
                 {entries.map((e) => (
                   <option key={e.id} value={e.id}>
-                    {new URL(e.seed).hostname} · {stamp(e)}
+                    {named(e)} · {stamp(e)}
                   </option>
                 ))}
               </select>
@@ -282,10 +294,16 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
         {before === undefined ? (
           <div className="needsPair">
             <GitCompareArrows size={33} />
-            <h2>Un deuxième crawl est nécessaire</h2>
+            <h2>
+              {older.length ? 'Choisis l’audit de référence' : 'Un deuxième crawl est nécessaire'}
+            </h2>
             <p>
-              Relance le crawl depuis la même adresse de départ. Choisis ensuite l’audit le plus récent
-              dans le menu « Après ».
+              {older.length
+                ? 'Les audits précédents viennent d’un autre serveur. Pour comparer quand même, choisis-en un dans le menu « Avant ».'
+                : (server
+                    ? 'Explore d’abord le site en ligne, puis relance le crawl de ce serveur. '
+                    : 'Relance le crawl depuis la même adresse de départ. ') +
+                  'Choisis ensuite l’audit le plus récent dans le menu « Après ».'}
             </p>
             <code>{seed}</code>
             <div>

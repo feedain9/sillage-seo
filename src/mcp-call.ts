@@ -14,11 +14,18 @@ export async function localCall(server: McpServer, [command, ...args]: string[])
     const { values, positionals } = parseArgs({
       args,
       allowPositionals: true,
-      options: { crawl: { type: 'boolean' }, resources: { type: 'boolean' } },
+      options: {
+        crawl: { type: 'boolean' },
+        resources: { type: 'boolean' },
+        server: { type: 'string' },
+      },
     })
     const [name, raw = '{}', ...rest] = positionals
-    if (command !== 'call' || !name || rest.length || (values.resources && !values.crawl))
-      throw new Error('Usage · sillage-mcp call <outil> [JSON] [--crawl [--resources]]')
+    const { server: served, resources } = values
+    if (command !== 'call' || !name || rest.length || ((resources || served) && !values.crawl))
+      throw new Error(
+        'Usage · sillage-mcp call <outil> [JSON] [--crawl [--server http://localhost:3000] [--resources]]',
+      )
     let params: unknown
     try {
       params = JSON.parse(raw)
@@ -49,9 +56,9 @@ export async function localCall(server: McpServer, [command, ...args]: string[])
       if (!(await client.listTools()).tools.some((t) => t.name === name && t.annotations?.readOnlyHint))
         throw new Error('Avec --crawl, choisis un outil de consultation.')
       const { allowedOrigin } = await call('audit_summary', {})
-      if (!allowedOrigin)
+      if (!allowedOrigin && !served)
         throw new Error('Aucun site autorisé. Choisis une origine avec sillage-mcp site.')
-      await complete('crawl_site', { resources: values.resources })
+      await complete('crawl_site', { server: served, resources })
     }
     return await complete(name, params as Record<string, unknown>)
   } finally {

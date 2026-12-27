@@ -4,7 +4,7 @@
 
 [**Télécharger la version Mac et les sources**](https://github.com/feedain9/sillage-seo/releases/latest) · [Vérifications GitHub Actions](https://github.com/feedain9/sillage-seo/actions/workflows/ci.yml)
 
-**Essayer [Sillage Native 0.5.0-beta.4](https://github.com/feedain9/sillage-seo/releases/tag/v0.5.0-beta.4)** sur Mac Apple Silicon. Elle ajoute un [audit technique de 124 contrôles](docs/audit.md) et s’installe en une commande dans [Codex, Claude Code et Paradev](docs/mcp.md), pour tous les projets. Le crawl HTML de la fenêtre Tauri tourne en Rust, de la première requête HTTPS à l’enregistrement de l’audit. Le chat, les rapports et le serveur MCP utilisent le service Node.js fourni. Elle peut cohabiter avec Sillage classique et importer une copie de ses audits. Consulter le [guide de la bêta et les mesures sur 10 000 URL](docs/native.md). Pour les visites planifiées, le rendu des sites JavaScript, les services Google ou la sortie PDF, conserver la version classique.
+**Essayer [Sillage Native 0.5.0-beta.5](https://github.com/feedain9/sillage-seo/releases/tag/v0.5.0-beta.5)** sur Mac Apple Silicon. Elle ajoute un [audit technique de 124 contrôles](docs/audit.md), explore aussi un [serveur local ou une préproduction](docs/serveurs.md) et s’installe en une commande dans [Codex, Claude Code et Paradev](docs/mcp.md), pour tous les projets. Le crawl HTML de la fenêtre Tauri tourne en Rust, de la première requête HTTPS à l’enregistrement de l’audit. Le chat, les rapports et le serveur MCP utilisent le service Node.js fourni. Elle peut cohabiter avec Sillage classique et importer une copie de ses audits. Consulter le [guide de la bêta et les mesures sur 10 000 URL](docs/native.md). Pour les visites planifiées, le rendu des sites JavaScript, les services Google ou la sortie PDF, conserver la version classique.
 
 Le DMG est une version de test signée localement, sans notarisation Apple. macOS peut bloquer son ouverture après téléchargement. La [compilation locale](#démarrer-depuis-le-dépôt) est disponible. Terminez les visites suspendues avec leur version d’origine avant la mise à jour. Les audits archivés sont conservés.
 
@@ -29,8 +29,9 @@ Ouvrir **Outils** en haut de la fenêtre. La démonstration permet de tester les
 | Objectif | Parcours |
 |---|---|
 | Interroger les données | [Chat, Codex et Claude Code](docs/chat.md) · combiner un statut, une profondeur et des défauts SEO. Demander une explication avec la session de son choix. |
-| Trouver les problèmes techniques | [Audit technique](docs/audit.md) · 124 contrôles classés par gravité, avec les URL en preuve et la correction. Disponible dans Sillage Native 0.5.0-beta.4. |
-| Auditer depuis un agent | [Serveur MCP](docs/mcp.md) · Codex, Claude Code, Paradev ou un autre client audite le site du projet et vérifie les corrections. Chaque site demande une autorisation. Disponible dans Sillage Native 0.5.0-beta.4. |
+| Trouver les problèmes techniques | [Audit technique](docs/audit.md) · 124 contrôles classés par gravité, avec les URL en preuve et la correction. Disponible dans Sillage Native 0.5.0-beta.5. |
+| Vérifier avant la mise en ligne | [Serveur local ou préproduction](docs/serveurs.md) · saisir `localhost:3000`, puis comparer au site en ligne. Disponible dans Sillage Native 0.5.0-beta.5. |
+| Auditer depuis un agent | [Serveur MCP](docs/mcp.md) · Codex, Claude Code, Paradev ou un autre client audite le site du projet et vérifie les corrections. Chaque site demande une autorisation. Disponible dans Sillage Native 0.5.0-beta.5. |
 | Croiser trafic et technique | [Google](docs/google.md) · afficher les clics Search Console, les sessions GA4 et les résultats de laboratoire PageSpeed Insights en face de chaque URL. |
 | Examiner l’accès des robots IA | [Audit GEO](docs/geo.md) · voir les décisions de robots.txt, les données structurées et les références externes observées. Ces signaux ne prédisent aucune citation. |
 | Suivre un site | [Planification](docs/automatisation.md) · visite quotidienne ou hebdomadaire lorsque Sillage est ouvert, rattrapage à la réouverture et comparaison avec le dernier audit compatible. |
@@ -42,7 +43,7 @@ Les archives SQLite restent sur le Mac. Les requêtes Google nécessitent une co
 
 ## Auditer un site
 
-Saisir l’adresse HTTPS finale d’un site public que l’on est autorisé à explorer. Choisir un maximum de 1 à 10 000 URL. Le bouton **Options du crawl**, à côté du sélecteur de limite, permet de renseigner un [sitemap XML](docs/sitemaps.md) et d’activer le rendu JavaScript. Cliquer sur **Lancer le crawl**.
+Saisir l’adresse HTTPS finale d’un site public que l’on est autorisé à explorer, ou celle d’un [serveur de développement](docs/serveurs.md) comme `localhost:3000`. Choisir un maximum de 1 à 10 000 URL. Le bouton **Options du crawl**, à côté du sélecteur de limite, permet de renseigner un [sitemap XML](docs/sitemaps.md) et d’activer le rendu JavaScript. Cliquer sur **Lancer le crawl**.
 
 | Besoin | Fonctionnement |
 |---|---|
@@ -94,7 +95,7 @@ Sillage mémorise le mode choisi. Si le logiciel sélectionné se déconnecte, l
 
 ## Périmètre du crawl
 
-- Sillage visite une seule origine publique, lit `robots.txt` et espace les requêtes d’au moins 500 ms. Prévoir **au moins 1 h 23 min** pour 10 000 requêtes de page, davantage pour les scripts et un site lent. Les [mesures sur données fictives](docs/performance.md) isolent le coût local.
+- Sillage visite une seule origine, lit `robots.txt` et espace les requêtes d’au moins 500 ms, sauf vers un serveur du Mac. Prévoir **au moins 1 h 23 min** pour 10 000 requêtes de page, davantage pour les scripts et un site lent. Les [mesures sur données fictives](docs/performance.md) isolent le coût local.
 - Le HTML initial est le mode par défaut. Les contrôles portent sur les statuts HTTP, les liens, les redirections, les titres, descriptions, H1, canoniques et directives génériques `noindex`. Une URL exclue garde un statut inconnu. Sillage ne mesure pas l’indexation réelle dans un moteur de recherche.
 - L’[audit technique](docs/audit.md) applique 124 contrôles aux mêmes pages, sans requête supplémentaire. Le contrôle des images, CSS et JavaScript est facultatif, car il en ajoute une par fichier.
 - Les doublons correspondent à des textes identiques après normalisation des espaces et des caractères Unicode. Les menus et pieds de page peuvent influencer ce résultat. Une URL sans lien entrant observé reste une candidate à vérifier.
@@ -151,7 +152,7 @@ node src/cli.ts compare --demo --csv > comparaison.csv
 node src/cli.ts check --demo examples/aucune-nouvelle-404.json > verdict.json
 ```
 
-Pour un site réel, créer les deux fichiers avec **Exporter** dans chaque audit, ou rediriger la sortie de `node src/cli.ts crawl URL 100` avant et après le déploiement. Omettre la question pour conserver la capture complète. Placer les deux fichiers dans l’ordre chronologique.
+Pour un site réel, créer les deux fichiers avec **Exporter** dans chaque audit, ou rediriger la sortie de `node src/cli.ts crawl URL 100` avant et après le déploiement. Pour vérifier avant de déployer, ajouter `--server http://localhost:3000` à la seconde commande. Omettre la question pour conserver la capture complète. Placer les deux fichiers dans l’ordre chronologique.
 
 ```sh
 node src/cli.ts compare avant.json apres.json > rapport.json

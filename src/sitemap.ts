@@ -1,7 +1,7 @@
-import { isIP } from 'node:net'
-import ipaddr from 'ipaddr.js'
 import { SaxesParser } from 'saxes'
+import { startUrl } from './address.ts'
 import { BodyError, decodeXml } from './decode.ts'
+import type { Home } from './urls.ts'
 
 type Read = (
   url: string,
@@ -17,23 +17,18 @@ const redirects = new Set([301, 302, 303, 307, 308])
 
 // Le transport du crawler contrôle aussi les réponses DNS lors de la connexion.
 function publicOrigin(raw: string): string | null {
-  const url = URL.parse(raw)
-  if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null
-  const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
-  if (isIP(host)) {
-    const ip = ipaddr.parse(host)
-    if (ip.range() !== 'unicast' || (ip.kind() === 'ipv6' && ip.toByteArray()[0] >> 5 !== 1))
-      return null
-  } else if (!host.includes('.') || /\.(localhost|local|internal|lan|home\.arpa)$/i.test(host)) {
+  try {
+    return startUrl(raw).origin
+  } catch {
     return null
   }
-  return url.origin
 }
 
-function location(raw: string, origin: string, base?: string): string | null {
+function location(raw: string, origin: string, home?: Home, base?: string): string | null {
   if (!raw || raw.length > 4096 || /[\s\\\u0000-\u001f]/u.test(raw)) return null
   if (!base && !/^https?:\/\//i.test(raw)) return null
-  const url = URL.parse(raw, base)
+  const found = URL.parse(raw, base)
+  const url = found && home ? home(found) : found
   if (
     !url ||
     url.origin !== origin ||
@@ -115,10 +110,12 @@ export async function readSitemap(
   signal?: AbortSignal,
   /** Terminer après le document en cours. Les suivants sont comptés sans être lus. */
   halted = () => false,
+  /** Présent quand un serveur local ou une préproduction répond à la place du site. */
+  home?: Home,
 ): Promise<Report> {
   signal?.throwIfAborted()
-  const scope = publicOrigin(origin)
-  const root = scope && location(url.trim(), scope)
+  const scope = home ? origin : publicOrigin(origin)
+  const root = scope && location(url.trim(), scope, home)
   if (!scope || !root)
     return {
       url: '',
@@ -162,6 +159,7 @@ export async function readSitemap(
         const next = location(
           (headers.location ?? headers.Location ?? '').trim(),
           expectedOrigin,
+          home,
           current,
         )
         if (!next) throw new InvalidSitemap('Redirection invalide ou hors origine.')
@@ -201,7 +199,7 @@ export async function readSitemap(
     }
     skipped += parsed.skipped
     for (const raw of parsed.locations) {
-      const href = location(raw, scope)
+      const href = location(raw, scope, home)
       if (!href) {
         skipped++
         continue

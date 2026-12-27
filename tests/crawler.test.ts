@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { isIP } from 'node:net'
 import test from 'node:test'
 import { technicalAudit } from '../src/technical-audit.ts'
-import { crawlWithTransport, onlyPublicAddresses, type Transport } from '../src/crawler.ts'
+import { reachable } from '../src/address.ts'
+import { crawlWithTransport, type Transport } from '../src/crawler.ts'
 
 const origin = 'https://exemple.test'
 const start = origin + '/'
@@ -227,8 +228,8 @@ test('rejects invalid limits, credentials and non-public destinations before tra
 test('DNS validation rejects an entire response mixing public and private records', () => {
   const asRecord = (address: string) => ({ address, family: isIP(address) })
   const valid = ['1.1.1.1', '2606:4700:4700::1111'].map(asRecord)
-  assert.equal(onlyPublicAddresses(valid), true)
-  assert.equal(onlyPublicAddresses([]), false)
+  assert.deepEqual(reachable(valid, 'public'), valid)
+  assert.deepEqual(reachable([], 'public'), [])
   for (const ip of [
     '127.0.0.1',
     '172.16.0.2',
@@ -237,7 +238,7 @@ test('DNS validation rejects an entire response mixing public and private record
     '2001:db8::1',
     '64:ff9b::1',
   ]) {
-    assert.equal(onlyPublicAddresses([...valid, asRecord(ip)]), false)
+    assert.deepEqual(reachable([...valid, asRecord(ip)], 'public'), [], ip)
   }
 })
 
@@ -377,13 +378,13 @@ test('serializes simultaneous script requests and signals a render failure at th
     },
     {
       render: async (_url, _html, _signal, read) => {
-        await Promise.all(Array.from({ length: 16 }, (_, i) => read(start + i + '.js')))
+        await Promise.all(Array.from({ length: 12 }, (_, i) => read(start + i + '.js')))
         await read(start + 'overflow.js')
         return '<p>unreachable</p>'
       },
     },
   )
-  assert.equal(calls.length, 16)
+  assert.equal(calls.length, 12)
   assert.equal(peak, 1)
   assert.deepEqual(result.reasons, ['render'])
   assert.equal(result.pages[0].error, 'render')

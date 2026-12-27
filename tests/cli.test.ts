@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -126,6 +128,91 @@ test('les commandes de démonstration et la comparaison fonctionnent sans résea
   assert.ok(report.rows.length)
   assert.equal(report.rule.check, 'links404')
   assert.ok(report.before && report.after)
+})
+
+test('crawl --server lit le serveur local et nomme les pages d’après le site', async (t) => {
+  const server = createServer((req, res) => {
+    if (req.url !== '/') return res.writeHead(404).end()
+    res.setHeader('Content-Type', 'text/html')
+    res.end('<!doctype html><title>Accueil</title><a href="/absente">Suite</a>')
+  })
+  await new Promise<void>((resolve) => server.listen(0, resolve))
+  t.after(() => server.close())
+  const origin = `http://localhost:${(server.address() as AddressInfo).port}`
+  const crawl = async (...args: string[]) => {
+    const child = spawn(process.execPath, [
+      join(import.meta.dirname, '../src/cli.ts'),
+      ...['crawl', ...args],
+    ])
+    const output = { stdout: '', stderr: '' }
+    child.stdout.setEncoding('utf8').on('data', (chunk) => (output.stdout += chunk))
+    child.stderr.setEncoding('utf8').on('data', (chunk) => (output.stderr += chunk))
+    const [code] = await once(child, 'close')
+    return { code, ...output }
+  }
+  const [served, alone, refused] = await Promise.all([
+    crawl('https://exemple.test', '5', '--server', origin.slice('http://'.length)),
+    crawl(origin.slice('http://'.length), '5', 'Pages 404'),
+    crawl('https://exemple.test', '5', '--server', origin + '/fr'),
+  ])
+  const data = JSON.parse(served.stdout) as Crawl
+  assert.deepEqual(data.server, { origin, network: 'local' })
+  assert.deepEqual(
+    data.pages.map((page) => [page.url, page.status]),
+    [
+      ['https://exemple.test/', 200],
+      ['https://exemple.test/absente', 404],
+    ],
+  )
+  // La capture va dans stdout. Ses limites restent lisibles à côté.
+  assert.match(served.stderr, /Pages lues sur le serveur local localhost:\d+\./)
+  assert.match(alone.stdout, new RegExp(origin + '/absente'))
+  assert.deepEqual([refused.code, refused.stdout], [1, ''])
+  assert.match(refused.stderr, /sans chemin/)
+})
+
+test('une visite suspendue reprend au même endroit, même si la page de départ a changé', async (t) => {
+  let canonical = '<link rel="canonical" href="https://exemple.test/">'
+  let child: ReturnType<typeof spawn> | undefined
+  const requests: string[] = []
+  const server = createServer((req, res) => {
+    requests.push(req.url!)
+    if (req.url === '/robots.txt') return res.writeHead(404).end()
+    // La première visite s’arrête sur cette page.
+    if (req.url === '/b' && canonical) return child!.kill('SIGINT')
+    res.setHeader('Content-Type', 'text/html')
+    res.end(`<title>Page</title>${canonical}<a href="/a">A</a><a href="/b">B</a>`)
+  })
+  await new Promise<void>((resolve) => server.listen(0, resolve))
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  const origin = `http://localhost:${(server.address() as AddressInfo).port}`
+  const checkpoint = files(t)('') + '.sqlite'
+  const crawl = async (...args: string[]) => {
+    const cli = join(import.meta.dirname, '../src/cli.ts')
+    child = spawn(process.execPath, [cli, 'crawl', ...args, '--checkpoint', checkpoint])
+    let stdout = ''
+    let stderr = ''
+    child.stdout!.setEncoding('utf8').on('data', (chunk) => (stdout += chunk))
+    child.stderr!.setEncoding('utf8').on('data', (chunk) => (stderr += chunk))
+    const [code] = await once(child, 'close')
+    return { code, stdout, stderr }
+  }
+  assert.match((await crawl(origin, '5')).stderr, /Crawl suspendu/)
+  canonical = ''
+  // Le site lui-même est une autre demande que le serveur qui répond à sa place.
+  assert.match((await crawl('https://exemple.test', '5')).stderr, /doivent correspondre/)
+  requests.length = 0
+  const { code, stdout } = await crawl(origin, '5')
+  assert.equal(code, 0)
+  const data = JSON.parse(stdout) as Crawl
+  assert.deepEqual(
+    data.pages.map((page) => page.url),
+    ['/', '/a', '/b'].map((path) => 'https://exemple.test' + path),
+  )
+  assert.deepEqual(requests, ['/robots.txt', '/b'])
 })
 
 test('insights analyse les données de la démo et les captures 0.3 volumineuses', (t) => {

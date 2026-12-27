@@ -86,6 +86,11 @@ fn run(path: &Path, frontier: &mut Frontier, r: &mut Value) -> Result<Value, Str
     let id = r["id"].as_i64().unwrap_or_default();
     match r["op"].as_str() {
         Some("scan") => offline(path, r),
+        // Seule commande qui ouvre des sockets. Voir .claude/skills/verify/moteurs.mjs.
+        Some("visit") => {
+            let checkpoint = path.with_extension("visit.sqlite");
+            crawl::scan(&checkpoint, r.get("args"), &|| false, &mut |_, _| {})
+        }
         Some("insights") => insights::insights(&r["data"]),
         Some("frontier") => frontier.handle(r["data"].take()),
         Some("archive") => Ok(json!(history::archive(path, &r["data"])?)),
@@ -94,12 +99,15 @@ fn run(path: &Path, frontier: &mut Frontier, r: &mut Value) -> Result<Value, Str
         Some("importList") => history::import_list(path),
         Some("importRead") => history::import_read(path, id),
         Some("remove") => history::remove(path, id).map(|_| Value::Null),
-        Some("baseline") => Ok(json!(history::baseline(
-            path,
-            r["seed"].as_str().unwrap_or_default(),
-            r["javascript"].as_bool().unwrap_or(false),
-            r["before"].as_i64().unwrap_or(i64::MAX)
-        )?)),
+        Some("baseline") => {
+            let series = history::Series {
+                seed: r["seed"].as_str().unwrap_or_default(),
+                javascript: r["javascript"].as_bool().unwrap_or(false),
+                server: r["server"].as_str(),
+            };
+            let before = r["before"].as_i64().unwrap_or(i64::MAX);
+            Ok(json!(history::baseline(path, &series, before)?))
+        }
         _ => Err("Commande inconnue.".into()),
     }
 }

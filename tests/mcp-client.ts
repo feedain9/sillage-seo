@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
@@ -9,6 +9,14 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { locate } from '../src/address.ts'
+import type { CrawlOptions } from '../src/crawler.ts'
+import { demo } from '../src/demo.ts'
+import { History } from '../src/history.ts'
+import { workspace } from '../src/mcp-workspace.ts'
+import { createMcpServer } from '../src/mcp.ts'
+import { open } from '../src/server.ts'
+import type { Crawl } from '../src/types.ts'
 
 type Data = Record<string, unknown>
 export const cli = join(import.meta.dirname, '../src/cli.ts')
@@ -17,6 +25,45 @@ export function directory(t: TestContext) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'sillage mcp ')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
+}
+
+export type Run = (url: string, options: CrawlOptions) => Promise<Crawl>
+
+/** Sans réponse DNS prévue, un nom reste inconnu. Aucun test n’interroge un vrai serveur DNS. */
+export const names =
+  (answers: Record<string, string> = {}, asked: string[] = []): typeof locate =>
+  (url) =>
+    locate(url, async (host) => {
+      asked.push(host)
+      if (!answers[host]) throw new Error('ENOTFOUND')
+      return [{ address: answers[host], family: 4 }]
+    })
+
+/** Projet et dossier personnel vides. homedir() suit HOME. */
+export function project(t: TestContext) {
+  const home = directory(t)
+  const previous = process.env.HOME
+  process.env.HOME = home
+  t.after(() => (process.env.HOME = previous))
+  const site = join(home, 'site')
+  mkdirSync(join(site, '.git'), { recursive: true })
+  const start = (run: Run = async () => demo(), pause = 20, network = {}) =>
+    createMcpServer(
+      ['--workspace', '--project', site],
+      (url, options = {}) => run(url, options),
+      pause,
+      { locate: names(), open, ...network },
+    )
+  function save(app: string, ...crawls: Crawl[]) {
+    const dir = join(home, 'Library/Application Support', app)
+    mkdirSync(dir, { recursive: true })
+    const path = join(dir, 'sillage.sqlite')
+    const history = new History(path)
+    const ids = crawls.map((crawl) => history.save(crawl))
+    history.close()
+    return { path, ids }
+  }
+  return { ...workspace(site), home, directory: site, start, save }
 }
 
 export async function stdio(t: TestContext, args: string[], cwd?: string, env = {}) {

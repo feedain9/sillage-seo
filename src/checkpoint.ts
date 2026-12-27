@@ -1,7 +1,7 @@
 import { closeSync, existsSync, lstatSync, openSync } from 'node:fs'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { validSignals } from './snapshot.ts'
-import type { Crawl, Page } from './types.ts'
+import type { Crawl, Page, Server } from './types.ts'
 
 type Settings = {
   seed: string
@@ -9,6 +9,7 @@ type Settings = {
   sitemap?: string
   javascript: boolean
   resources?: true
+  server?: Server
 }
 /** outdated : pages lues par une autre version de la collecte. Le crawl ne peut plus reprendre. */
 export type Pending = Settings & { total: number; outdated?: true }
@@ -25,13 +26,14 @@ export function pending(path: string): Pending | null {
   try {
     const row = db.prepare('SELECT settings,total,version FROM session WHERE id=1').get()
     if (!row) return null
-    const { seed, limit, javascript, sitemap, resources } = JSON.parse(String(row.settings))
+    const { seed, limit, javascript, sitemap, resources, server } = JSON.parse(String(row.settings))
     return {
       seed,
       limit,
       javascript,
       ...(sitemap ? { sitemap } : {}),
       ...(resources ? { resources: true } : {}),
+      ...(server ? { server } : {}),
       total: Number(row.total),
       ...(row.version === rulesVersion ? {} : { outdated: true }),
     }

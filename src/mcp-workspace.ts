@@ -12,12 +12,19 @@ import {
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { startUrl } from './crawler.ts'
+import { locate, networks, startUrl } from './address.ts'
+import { serverOrigin } from './server.ts'
 import { shell } from './shell.ts'
 import { maxResources } from './technical-collect.ts'
+import type { Server } from './types.ts'
+import { typedUrl, unowned } from './urls.ts'
 
 export const maxProjectPages = 1000
+const maxServers = 20
 export const defaultProjectPages = 100
+
+// Un nom d’hôte peut contenir $() ou des guillemets. L’origine finit dans une commande à coller.
+const plainHost = /^(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])$/
 
 export function allowedOrigin(value: string) {
   if (!/^https?:\/\/[^/?#@\s\\]+\/?$/i.test(value))
@@ -25,13 +32,45 @@ export function allowedOrigin(value: string) {
       'Autorise une origine HTTP(S) unique sans chemin, identifiants, paramètres ni fragment.',
     )
   const url = startUrl(value)
-  // Un nom d’hôte peut contenir $() ou des guillemets. L’origine finit dans une commande à coller.
-  if (url.href !== url.origin + '/' || !/^(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])$/.test(url.hostname))
+  if (url.href !== url.origin + '/' || !plainHost.test(url.hostname))
     throw new Error('Origine non valide.')
   return url.origin
 }
 
+/** Origine d’un serveur demandé par un agent ou en ligne de commande. */
+export function servedOrigin(value: string) {
+  const origin = serverOrigin(value)
+  if (!plainHost.test(new URL(origin).hostname)) throw new Error('Origine non valide.')
+  return origin
+}
+
+/** Site en ligne choisi pour le projet. */
 export type Grant = { origin: string; maxPages: number }
+/**
+ * Serveur ouvert aux agents du projet. Sans origine, tous ceux de ce Mac, parce que chaque
+ * worktree a son port. Sinon, une origine exacte et le réseau où la personne l’a acceptée.
+ */
+export type Served = { network: 'local' } | (Server & { maxPages: number })
+type Access = { site?: Grant; servers: Served[] }
+
+const pageLimit = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= maxProjectPages
+const fields = (value: unknown): Record<string, unknown> => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error()
+  return value as Record<string, unknown>
+}
+function siteOf({ origin, maxPages }: Record<string, unknown>): Grant {
+  if (typeof origin !== 'string' || !pageLimit(maxPages)) throw new Error()
+  return { origin: allowedOrigin(origin), maxPages }
+}
+function serverOf(value: unknown): Served {
+  const { network: found, origin, maxPages } = fields(value)
+  if (found === 'local' && origin === undefined) return { network: found }
+  const network = networks.find((name) => name === found)
+  if (!network || !pageLimit(maxPages)) throw new Error()
+  if (typeof origin !== 'string' || servedOrigin(origin) !== origin) throw new Error()
+  return { origin, network, maxPages }
+}
 
 function smallFile(path: string) {
   const file = lstatSync(path)
@@ -82,44 +121,68 @@ export function workspace(directory = process.cwd(), home = homedir()) {
   const eligible = root !== dirname(root) && root !== realpathSync(home)
   const name = basename(basename(project) === '.git' ? dirname(project) : project).replace(/\.git$/, '')
 
-  function read(): Grant | undefined {
-    if (!eligible) return undefined
+  function access(): Access {
+    if (!eligible) return { servers: [] }
     try {
-      const data: unknown = JSON.parse(smallFile(path))
-      if (
-        !data ||
-        typeof data !== 'object' ||
-        !('origin' in data) ||
-        typeof data.origin !== 'string' ||
-        !('maxPages' in data) ||
-        typeof data.maxPages !== 'number' ||
-        !Number.isInteger(data.maxPages) ||
-        data.maxPages < 1 ||
-        data.maxPages > maxProjectPages
-      )
-        throw new Error()
-      return { origin: allowedOrigin(data.origin), maxPages: data.maxPages }
+      const { servers = [], ...data } = fields(JSON.parse(smallFile(path)))
+      if (!Array.isArray(servers) || servers.length > maxServers) throw new Error()
+      // Un choix sans site n’existe que pour des serveurs. Autrement, le fichier est abîmé.
+      const site = 'origin' in data || !servers.length ? siteOf(data) : undefined
+      return { site, servers: servers.map(serverOf) }
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { servers: [] }
       throw new Error('Choix du site illisible. Exécute sillage-mcp reset dans le projet.')
     }
   }
-  function site(value: string, maxPages = defaultProjectPages): Grant {
-    const grant = { origin: allowedOrigin(value), maxPages }
-    if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > maxProjectPages)
-      throw new Error(`La limite doit être comprise entre 1 et ${maxProjectPages} URL.`)
+  function write({ site, servers }: Access) {
     if (!eligible) throw new Error('Choisis un dossier de projet distinct du dossier personnel.')
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     const temporary = join(dir, randomUUID() + '.tmp')
+    const data = JSON.stringify({ ...site, ...(servers.length ? { servers } : {}) })
     try {
-      writeFileSync(temporary, JSON.stringify(grant) + '\n', { flag: 'wx', mode: 0o600 })
+      writeFileSync(temporary, data + '\n', { flag: 'wx', mode: 0o600 })
       renameSync(temporary, path)
     } finally {
       rmSync(temporary, { force: true })
     }
+  }
+  const limited = (maxPages: number) => {
+    if (!pageLimit(maxPages))
+      throw new Error(`La limite doit être comprise entre 1 et ${maxProjectPages} URL.`)
+    return maxPages
+  }
+  function site(value: string, maxPages = defaultProjectPages): Grant {
+    const grant = { origin: allowedOrigin(value), maxPages: limited(maxPages) }
+    // Un choix devenu illisible est remplacé. Il n’accorde déjà plus rien.
+    let servers: Served[] = []
+    try {
+      servers = access().servers
+    } catch {}
+    write({ site: grant, servers })
     return grant
   }
-  return { name, home, read, site, reset: () => rmSync(path, { force: true }) }
+  /** Ajoute un serveur sans toucher au site en ligne. */
+  function serve({ origin, network }: Server, maxPages = defaultProjectPages): Served {
+    // localhost vaut pour tous les ports. Un nom de domaine qui mène à ce Mac ne vaut que pour lui.
+    const added: Served =
+      network === 'local' && unowned(new URL(origin))
+        ? { network }
+        : { origin, network, maxPages: limited(maxPages) }
+    const { site, servers } = access()
+    const place = (s: Served) => ('origin' in s ? s.origin : undefined)
+    const others = servers.filter((s) => place(s) !== place(added))
+    if (others.length >= maxServers)
+      throw new Error('Trop de serveurs autorisés. Exécute sillage-mcp reset puis recommence.')
+    write({ site, servers: [...others, added] })
+    return added
+  }
+  /** Accord qui couvre ce serveur, le plus précis d’abord. */
+  function allows({ origin, network }: Server) {
+    const here = access().servers.filter((s) => s.network === network)
+    return here.find((s) => 'origin' in s && s.origin === origin) ?? here.find((s) => !('origin' in s))
+  }
+  const reset = () => rmSync(path, { force: true })
+  return { name, home, access, read: () => access().site, site, serve, allows, reset }
 }
 export type Project = ReturnType<typeof workspace>
 
@@ -129,25 +192,54 @@ export function commandName() {
   return command && isAbsolute(command) ? shell(command) : 'sillage-mcp'
 }
 
-export function projectCommand([command, ...args]: string[]) {
+export async function projectCommand([command, ...args]: string[]) {
   const project = workspace()
-  if (command === 'site') {
-    const limit = args[2]
+  if (command === 'site' || command === 'server') {
+    const [address = '', option, limit] = args
     if (
       args.length !== 1 &&
-      !(args.length === 3 && args[1] === '--max-pages' && /^[1-9]\d{0,4}$/.test(limit))
+      !(args.length === 3 && option === '--max-pages' && /^[1-9]\d{0,4}$/.test(limit))
     )
-      throw new Error('Usage · sillage-mcp site https://example.org [--max-pages 100]')
-    project.site(args[0], limit === undefined ? undefined : Number(limit))
+      throw new Error(
+        `Usage · sillage-mcp ${command} ${command === 'site' ? 'https://example.org' : 'localhost'} [--max-pages 100]`,
+      )
+    const maxPages = limit === undefined ? undefined : Number(limit)
+    const value = typedUrl(address)
+    // localhost, sans rien d’autre, désigne tous les serveurs de ce Mac.
+    if (command === 'server') project.serve(await locate(servedOrigin(value)), maxPages)
+    else {
+      const url = URL.parse(value)
+      // Les noms en .test passent pour publics. Ils désignent souvent un serveur de ce Mac.
+      const near = url && unowned(url) ? await locate(value).catch(() => undefined) : undefined
+      if (near && near.network !== 'public')
+        throw new Error(
+          `${near.origin} n’est pas un site en ligne. Pour l’autoriser, exécute ${commandName()} server ${shell(near.origin)}`,
+        )
+      project.site(value, maxPages)
+    }
   } else if (args.length) throw new Error('Cette commande ne prend aucun argument.')
   else if (command === 'reset') project.reset()
-  const grant = project.read()
+  const { site, servers } = project.access()
+  const local = servers.some((s) => !('origin' in s))
+  const others = servers.flatMap((s) => ('origin' in s ? [s] : []))
+  const files = `plus ${maxResources} images, CSS et JavaScript si leur contrôle est demandé`
+  const open = [
+    ...(site
+      ? [
+          `${site.origin}, ${site.maxPages} URL au plus par crawl, ${files}, et lire ses audits enregistrés dans Sillage`,
+        ]
+      : []),
+    ...(local ? [`tous les serveurs web de ce Mac, ${maxProjectPages} URL au plus par crawl`] : []),
+    ...others.map((s) => `${s.origin}, ${s.maxPages} URL au plus par crawl`),
+  ]
   return {
     project: project.name,
-    allowedOrigin: grant?.origin ?? null,
-    maxPages: grant?.maxPages ?? null,
-    message: grant
-      ? `Les agents lancés dans ce projet et ses worktrees peuvent explorer ${grant.origin}, ${grant.maxPages} URL au plus par crawl, plus ${maxResources} images, CSS et JavaScript si leur contrôle est demandé, et lire ses audits enregistrés dans Sillage. Aucune reconnexion n’est nécessaire. Retrait avec ${commandName()} reset.`
-      : `Aucun site autorisé pour ce projet. Les agents ne voient que la démonstration. Autorisation avec ${commandName()} site https://example.org.`,
+    allowedOrigin: site?.origin ?? null,
+    maxPages: site?.maxPages ?? null,
+    localServers: local,
+    servers: others,
+    message: open.length
+      ? `Les agents lancés dans ce projet et ses worktrees peuvent explorer ${open.join(' · ')}. Aucune reconnexion n’est nécessaire. Retrait avec ${commandName()} reset.`
+      : `Aucun site autorisé pour ce projet. Les agents ne voient que la démonstration. Autorisation avec ${commandName()} site https://example.org, ou ${commandName()} server localhost pour les serveurs de ce Mac.`,
   }
 }

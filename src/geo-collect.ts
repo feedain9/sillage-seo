@@ -2,18 +2,21 @@ import type { DefaultTreeAdapterTypes as Dom } from 'parse5'
 import type robotsParser from 'robots-parser'
 import tables from './audit-tables.json' with { type: 'json' }
 import { geoBots, searchEngines, type GeoDocument, type GeoPage } from './geo.ts'
+import type { Home } from './urls.ts'
 
-export function botRules(rules: ReturnType<typeof robotsParser>, url: string): GeoPage['bots'] {
+type Rules = ReturnType<typeof robotsParser>
+/** Sans règles, la décision de chaque robot reste inconnue. */
+export function botRules(rules: Rules | undefined, url: string): GeoPage['bots'] {
   const bots = {} as GeoPage['bots']
   for (const agent of geoBots) {
-    const allowed = rules.isAllowed(url, agent)
-    const line = rules.getMatchingLineNumber(url, agent)
+    const allowed = rules?.isAllowed(url, agent)
+    const line = rules?.getMatchingLineNumber(url, agent) ?? 0
     bots[agent] = allowed == null ? null : { allowed, line: line > 0 ? line : null }
   }
   return bots
 }
 
-export function blockedEngines(rules: ReturnType<typeof robotsParser>, url: string) {
+export function blockedEngines(rules: Rules, url: string) {
   return searchEngines.filter((agent) => rules.isAllowed(url, agent) === false)
 }
 
@@ -110,7 +113,7 @@ function jsonLd(el: Dom.Element, doc: Document) {
 }
 
 // Reuse the parsed HTML. Persist counts only, never the paragraphs, references or JSON itself.
-export function collectGeo(root: Dom.Document, origin: string, base: string) {
+export function collectGeo(root: Dom.Document, origin: string, base: string, home?: Home) {
   const doc: Document = {
     h2: 0,
     paragraphs: 0,
@@ -168,7 +171,8 @@ export function collectGeo(root: Dom.Document, origin: string, base: string) {
             ? attr('cite')
             : undefined
       if (ref && ref.length <= 4096 && sources.size < 256) {
-        const url = URL.parse(ref, base)
+        const found = URL.parse(ref, base)
+        const url = found && home ? home(found) : found
         if (
           url &&
           /^https?:$/.test(url.protocol) &&

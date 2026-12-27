@@ -1,6 +1,6 @@
 import { dialog, type BrowserWindow } from 'electron'
 import { constants } from 'node:fs'
-import { open, writeFile } from 'node:fs/promises'
+import { open } from 'node:fs/promises'
 import { collectGoogle, importCredential, importKey, type GoogleAccess } from '../src/google-api.ts'
 import {
   demoGoogleReport,
@@ -15,6 +15,7 @@ import {
   validateGoogleRequest,
 } from '../src/google.ts'
 import type { GoogleBridge, GoogleReport, GoogleState } from '../src/google-types.ts'
+import { writePrivate } from '../src/private-file.ts'
 import type { Crawl } from '../src/types.ts'
 
 type Session = { id: number; access: GoogleAccess; report: GoogleReport; pending?: AbortController }
@@ -150,7 +151,7 @@ async function handle(
       })
       signal.throwIfAborted()
       if (canceled || !filePath) return state('Export annulé.')
-      await writeFile(filePath, exportGoogle(session.report, format), { mode: 0o600 })
+      await writePrivate(filePath, exportGoogle(session.report, format))
       return state('Mesures Google exportées en ' + format.toUpperCase() + '.')
     }
     if (command.action !== 'run') throw new GoogleError('Commande Google invalide.')

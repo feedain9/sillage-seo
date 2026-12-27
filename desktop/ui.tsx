@@ -18,6 +18,7 @@ import {
   ArrowDownToLine,
   PanelRight,
   Globe2,
+  Server,
   Trash2,
   RotateCw,
   X,
@@ -55,7 +56,9 @@ import type { Pending } from '../src/checkpoint.ts'
 import { mapLabels, type MapTab } from '../src/insight-chat.ts'
 import { ComparisonScreen } from './comparison.tsx'
 import { checkByFilter, type Focus, type ChatReply } from '../src/comparison-chat.ts'
-import { partialReasons } from '../src/coverage.ts'
+import { failure as problemOf, partialReasons } from '../src/coverage.ts'
+import { accessNotes, servedBy } from '../src/technical-server.ts'
+import { mapping, typedUrl } from '../src/urls.ts'
 import { audit, labels, keys, type Filter } from '../src/audit.ts'
 import type { Entry } from '../src/history.ts'
 import type { Page } from '../src/types.ts'
@@ -177,6 +180,10 @@ function App() {
   const [map, setMap] = useState<{ tab: MapTab; url?: string }>()
   const [paused, setPaused] = useState<Pending | null>(null)
   const [config, setConfig] = useState<ScanConfig>({ javascript: false })
+  // Site de l’audit qui a fourni le serveur. Avec une autre adresse, ce serveur ne sert plus.
+  const [servedSite, setServedSite] = useState<string>()
+  const server =
+    !servedSite || URL.parse(typedUrl(address))?.origin === servedSite ? config.server : undefined
   const [settings, setSettings] = useState(false)
   const [cursor, setCursor] = useState(0)
   const size = 100
@@ -191,6 +198,12 @@ function App() {
   const [messages, setMessages] = useState<Message[]>([])
   const [options, setOptions] = useState(false)
   const [comparison, setComparison] = useState<Focus>()
+  // Un écran remplace toute la fenêtre. À sa fermeture, le clavier revient au bouton qui l’ouvre.
+  const screen = tools ? 'tools' : map ? 'map' : comparison && 'comparison'
+  const left = useRef(screen)
+  useEffect(() => {
+    if (screen) left.current = screen
+  }, [screen])
   const input = useRef<HTMLInputElement>(null)
   const chat = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -219,15 +232,26 @@ function App() {
     setFilter(f)
     list.current?.scrollTo(0, 0)
   }
-  function show(s: Snapshot) {
+  // Le premier audit s’affiche un peu après la fenêtre. Il ne remplace rien de ce qui a été saisi ou
+  // demandé entre-temps.
+  const edited = useRef(false)
+  const latest = useRef(0)
+  function show(s: Snapshot, first = false) {
+    const { seed, server } = s.data
+    const served = servedBy(seed, server?.origin)
+    latest.current++
     setSnapshot(s)
+    if (first && edited.current) return
     setConfig({
       javascript: s.id && !api.native ? !!s.data.javascript : false,
       sitemap: s.id ? s.data.sitemap?.url : undefined,
       resources: !!s.id && s.data.pages.some((page) => page.resources),
+      server: served && server?.origin,
     })
+    setServedSite(served && new URL(seed).origin)
     if (s.id && s.data.limit) setLimit(s.data.limit)
     setAddress(s.id ? s.data.seed : '')
+    if (first) return
     view('all')
     setMessages([])
     setFailure(undefined)
@@ -235,11 +259,13 @@ function App() {
     setQuestion('')
     setNotice('')
   }
-  async function load(id: number) {
+  async function load(id: number, first = false) {
+    const turn = ++latest.current
     try {
-      show(await api.open(id))
+      const next = await api.open(id)
+      if (turn === latest.current) show(next, first)
     } catch (e) {
-      setNotice(errorText(e))
+      if (turn === latest.current) setNotice(errorText(e))
     }
   }
   async function importHistory() {
@@ -274,7 +300,8 @@ function App() {
       .list()
       .then((items) => {
         setEntries(items)
-        void load(items[0]?.id ?? 0)
+        // Un audit demandé entre-temps passe avant.
+        if (!latest.current) void load(items[0]?.id ?? 0, true)
       })
       .catch((e) => setNotice(errorText(e)))
     const onKey = (e: KeyboardEvent) => {
@@ -322,27 +349,39 @@ function App() {
     const value = (resume ? paused?.seed : address)?.trim()
     if (!value) {
       input.current?.focus()
-      setNotice('Saisis l’adresse publique du site à explorer.')
+      setNotice('Saisis l’adresse du site ou du serveur à explorer.')
       return
     }
-    const seed = /^[\w+.-]+:/.test(value) ? value : 'https://' + value
+    const seed = typedUrl(value)
     const xml = config.sitemap ? URL.parse(config.sitemap, seed) : undefined
-    if (!resume && config.sitemap && (!xml || xml.origin !== URL.parse(seed)?.origin)) {
+    const origins = [seed, server].map((url) => url && URL.parse(url)?.origin)
+    if (!resume && config.sitemap && (!xml || !origins.includes(xml.origin))) {
       setNotice('Le sitemap doit avoir la même origine que le site. Vérifie les options du crawl.')
       return
     }
     if (resume && paused) {
       setLimit(paused.limit)
       setAddress(paused.seed)
-      const { javascript, sitemap, resources } = paused
-      setConfig({ javascript, sitemap, resources })
+      const { javascript, sitemap, resources, server } = paused
+      const served = servedBy(paused.seed, server?.origin)
+      setConfig({ javascript, sitemap, resources, server: served && server?.origin })
+      setServedSite(served && new URL(paused.seed).origin)
     }
+    edited.current = true
     setBusy('scan')
-    setProgress({ total: resume ? (paused?.total ?? 0) : 0, url: seed })
+    setProgress(
+      resume && paused
+        ? { total: paused.total, url: paused.server?.origin ?? seed }
+        : { total: 0, url: server ?? seed },
+    )
     setNotice('')
     setSelected(undefined)
     try {
-      show(resume ? await api.resume() : await api.scan(seed, limit, { ...config, sitemap: xml?.href }))
+      const next = resume
+        ? await api.resume()
+        : await api.scan(seed, limit, { ...config, server, sitemap: xml?.href })
+      show(next)
+      setNotice(problemOf(next.data) ?? '')
       setEntries(await api.list())
     } catch (e) {
       setNotice(errorText(e) === 'Crawl suspendu.' ? '' : errorText(e))
@@ -437,7 +476,9 @@ function App() {
       key: 'broken',
     },
   ] as const
-  const domain = data ? new URL(data.seed).hostname : ''
+  const domain = data ? new URL(data.seed).host : ''
+  const served = data && servedBy(data.seed, data.server?.origin)
+  const limits = data ? accessNotes(data) : []
   const items = match.slice(cursor, cursor + size)
   if (tools && snapshot)
     return (
@@ -482,10 +523,13 @@ function App() {
     <div className={'app ' + (panel ? '' : 'wide')}>
       {settings && (
         <ScanOptions
-          config={config}
+          config={{ ...config, server }}
           save={(next) => {
+            edited.current = true
             setSettings(false)
             setConfig(next)
+            // Validé ici, le serveur vaut pour toute adresse saisie.
+            if (next.server !== server) setServedSite(undefined)
             setNotice('')
           }}
           close={() => setSettings(false)}
@@ -498,6 +542,7 @@ function App() {
         </div>
         <form
           className="launch"
+          onChange={() => (edited.current = true)}
           onSubmit={(e) => {
             e.preventDefault()
             void start()
@@ -516,8 +561,28 @@ function App() {
                   setConfig({ ...config, sitemap: undefined })
                 setAddress(e.target.value)
               }}
-              placeholder="https://votre-site.fr"
+              placeholder="votre-site.fr ou localhost:3000"
             />
+            {server && (
+              <span
+                className="served"
+                role="group"
+                aria-label={'Serveur ' + server}
+                title={'Les pages sont demandées à ' + server}
+              >
+                <Server size={13} />
+                <span>sur {URL.parse(server)?.host ?? server}</span>
+                <button
+                  type="button"
+                  aria-label="Retirer le serveur"
+                  title="Retirer le serveur et explorer le site en ligne"
+                  disabled={!!busy}
+                  onClick={() => setConfig({ ...config, server: undefined })}
+                >
+                  <X size={13} />
+                </button>
+              </span>
+            )}
             <label className="limit">
               <select
                 aria-label="Limite du crawl"
@@ -542,7 +607,7 @@ function App() {
               'configure' + (config.sitemap || config.javascript || config.resources ? ' on' : '')
             }
             aria-label="Options du crawl"
-            title="Options du crawl · Sitemap, fichiers et JavaScript"
+            title="Options du crawl · Serveur, sitemap, fichiers et JavaScript"
             disabled={!!busy}
             onClick={() => setSettings(true)}
           >
@@ -565,6 +630,7 @@ function App() {
         </form>
         <button
           className="compareLink"
+          autoFocus={left.current === 'map'}
           disabled={!!busy || !data}
           onClick={() => setMap({ tab: 'graph' })}
         >
@@ -572,12 +638,18 @@ function App() {
         </button>
         <button
           className="compareLink"
+          autoFocus={left.current === 'comparison'}
           disabled={!!busy || !snapshot}
           onClick={() => setComparison({ check: 'links404' })}
         >
           <GitCompareArrows size={16} /> Comparer
         </button>
-        <button className="compareLink" disabled={!!busy || !snapshot} onClick={() => setTools(true)}>
+        <button
+          className="compareLink"
+          autoFocus={left.current === 'tools'}
+          disabled={!!busy || !snapshot}
+          onClick={() => setTools(true)}
+        >
           <PanelsTopLeft size={16} /> Outils
         </button>
         <button
@@ -646,8 +718,12 @@ function App() {
           )}
           {entries.map((item) => (
             <div key={item.id} className={'saved ' + (snapshot?.id === item.id ? 'chosen' : '')}>
-              <button disabled={!!busy} onClick={() => load(item.id)} title={item.seed}>
-                <strong>{new URL(item.seed).hostname}</strong>
+              <button
+                disabled={!!busy}
+                onClick={() => load(item.id)}
+                title={item.seed + (item.server ? ' · servi par ' + item.server : '')}
+              >
+                <strong>{new URL(item.seed).host}</strong>
                 <small>
                   {new Date(item.created).toLocaleString('fr-FR', {
                     month: 'short',
@@ -657,6 +733,9 @@ function App() {
                   })}{' '}
                   · {item.total} URL
                 </small>
+                {servedBy(item.seed, item.server) && (
+                  <small>sur {servedBy(item.seed, item.server)}</small>
+                )}
               </button>
               <button
                 title="Supprimer l’audit"
@@ -695,8 +774,8 @@ function App() {
             <Pause size={15} />
             <span title={paused.seed}>
               {paused.outdated
-                ? `Le crawl en pause de ${new URL(paused.seed).hostname} vient d’une autre version de Sillage. Il ne peut pas reprendre.`
-                : `En pause · ${paused.total} / ${paused.limit} URL · ${new URL(paused.seed).hostname}`}
+                ? `Le crawl en pause de ${new URL(paused.seed).host} vient d’une autre version de Sillage. Il ne peut pas reprendre.`
+                : `En pause · ${paused.total} / ${paused.limit} URL · ${[new URL(paused.seed).host, servedBy(paused.seed, paused.server?.origin)].filter(Boolean).join(' sur ')}`}
             </span>
             {!paused.outdated && (
               <button disabled={!!busy} onClick={() => void start(true)}>
@@ -735,6 +814,11 @@ function App() {
           <div>
             <h1>{domain}</h1>
             {snapshot?.id === 0 && <span className="demo">Démo</span>}
+            {data?.server && (
+              <span className="demo">
+                {data.server.network === 'local' ? 'Serveur local' : 'Préproduction'}
+              </span>
+            )}
           </div>
           <button
             className="export"
@@ -747,6 +831,7 @@ function App() {
         </div>
         <div className="subtitle">
           {snapshot?.id === 0 ? 'Site fictif · Données de démonstration' : data?.seed}
+          {served ? ' · Servi par ' + data?.server?.origin : ''}
           {data?.javascript ? ' · Rendu JavaScript' : ''}
           {data?.sitemap ? ' · Sitemap XML' : ''}
         </div>
@@ -754,6 +839,12 @@ function App() {
           <div className="partialReasons">
             <AlertCircle size={13} />
             <span>Analyse partielle{partialReasons(data) ? ' · ' + partialReasons(data) : ''}</span>
+          </div>
+        )}
+        {limits.length > 0 && (
+          <div className="partialReasons">
+            <AlertCircle size={13} />
+            <span>{limits.join(' ')}</span>
           </div>
         )}
         <section className="metrics">
@@ -890,6 +981,11 @@ function App() {
               </div>
               <h2>{pretty(selected.url)}</h2>
               <p>{selected.url}</p>
+              {served && data && (
+                <p>
+                  Servie par {mapping(new URL(data.seed).origin, data.server).address(selected.url)}
+                </p>
+              )}
               {selected.error && (
                 <p>
                   {selected.error === 'robots'

@@ -285,7 +285,8 @@ impl Rules {
         })
     }
 
-    fn unknown() -> Value {
+    /// Décision inconnue pour chaque robot.
+    pub fn unknown() -> Value {
         let mut bots = json!({});
         for name in GEO {
             bots[name] = Value::Null;
@@ -321,6 +322,14 @@ impl Rules {
             bots,
             blocked,
         }
+    }
+
+    /// Tout le site est refusé à Sillage ou à Google, comme sur beaucoup de préproductions.
+    pub fn closed(&self, start: &Url) -> bool {
+        start.join("/").is_ok_and(|root| {
+            let access = self.evaluate(&root);
+            !access.allowed || access.blocked.contains(&"Googlebot")
+        })
     }
 
     pub fn bots(&self, url: &str) -> Value {

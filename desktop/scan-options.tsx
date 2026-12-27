@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
-import { Check, CodeXml, FileCode2, Images, X } from 'lucide-react'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { Check, CodeXml, FileCode2, Images, Server, X } from 'lucide-react'
 import { maxResources } from '../src/technical-collect.ts'
+import { typedUrl } from '../src/urls.ts'
 import type { ScanConfig } from './bridge.ts'
 
 export function ScanOptions({
@@ -15,8 +16,10 @@ export function ScanOptions({
   const [javascript, setJavascript] = useState(config.javascript)
   const [sitemap, setSitemap] = useState(config.sitemap ?? '')
   const [resources, setResources] = useState(!!config.resources)
+  const [server, setServer] = useState(config.server ?? '')
   const dialog = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
+  // Fermée tant qu’elle est encore dans la page, la boîte rend le clavier au bouton qui l’a ouverte.
+  useLayoutEffect(() => {
     const node = dialog.current!
     node.showModal()
     return () => node.close()
@@ -26,7 +29,12 @@ export function ScanOptions({
       <form
         onSubmit={(event) => {
           event.preventDefault()
-          save({ javascript, sitemap: sitemap.trim() || undefined, resources })
+          save({
+            javascript,
+            sitemap: sitemap.trim() || undefined,
+            resources,
+            server: typedUrl(server) || undefined,
+          })
         }}
       >
         <div>
@@ -35,6 +43,23 @@ export function ScanOptions({
             <X size={18} />
           </button>
         </div>
+        <label htmlFor="served">
+          <Server size={17} />
+          Serveur à explorer <small>Facultatif</small>
+        </label>
+        <input
+          id="served"
+          type="text"
+          spellCheck={false}
+          placeholder="http://localhost:3000"
+          maxLength={4096}
+          value={server}
+          onChange={(e) => setServer(e.target.value)}
+        />
+        <p>
+          Serveur local ou préproduction, lu à la place du site en ligne. Les pages gardent l’adresse du
+          site. Tu peux donc comparer les deux versions.
+        </p>
         <label htmlFor="xml">
           <FileCode2 size={17} />
           Sitemap XML <small>Facultatif</small>

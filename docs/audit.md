@@ -19,6 +19,8 @@ node src/cli.ts mcp call audit_findings '{"code":"broken_link"}'
 | Gravité | **Erreur** pour ce qui est cassé, **avertissement** pour ce qui gêne la lecture du site par un moteur, **information** pour ce qui dépend du contexte. |
 | `health` | Part des pages lues sans aucune erreur. Les avertissements et les informations n’y comptent pas, [comme chez Ahrefs](https://ahrefs.com/academy/how-to-use-ahrefs/site-audit/sa-overview). |
 
+Sur un serveur local ou une préproduction, les contrôles qui dépendent de l’hébergement restent [« inconnus »](serveurs.md#ce-quun-serveur-ne-permet-pas-daffirmer).
+
 Une preuve cite l’URL, la cible éventuelle et la mesure. Elle ne recopie jamais le texte du site. Un constat ne prouve ni désindexation, ni perte de trafic.
 
 ## Contrôles par thème

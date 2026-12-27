@@ -1,42 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import test, { type TestContext } from 'node:test'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import test from 'node:test'
 import { crawlWithTransport, type CrawlOptions } from '../src/crawler.ts'
 import { demo, demoBefore, demoSeed } from '../src/demo.ts'
-import { History } from '../src/history.ts'
 import { localCall } from '../src/mcp-call.ts'
 import { listenHttp } from '../src/mcp-http.ts'
-import { workspace } from '../src/mcp-workspace.ts'
-import { createMcpServer } from '../src/mcp.ts'
-import type { Crawl } from '../src/types.ts'
-import { call, directory, memory, reject, remote } from './mcp-client.ts'
+import { call, memory, project, reject, remote, type Run } from './mcp-client.ts'
 
 const origin = demoSeed.slice(0, -1)
-type Run = (url: string, options: CrawlOptions) => Promise<Crawl>
-
-// Chaque test reçoit un dossier personnel vide. homedir() suit HOME.
-function project(t: TestContext) {
-  const home = directory(t)
-  const previous = process.env.HOME
-  process.env.HOME = home
-  t.after(() => (process.env.HOME = previous))
-  const site = join(home, 'site')
-  mkdirSync(join(site, '.git'), { recursive: true })
-  const start = (run: Run = async () => demo(), pause = 20) =>
-    createMcpServer(['--workspace', '--project', site], (url, options = {}) => run(url, options), pause)
-  function save(app: string, ...crawls: Crawl[]) {
-    const dir = join(home, 'Library/Application Support', app)
-    mkdirSync(dir, { recursive: true })
-    const path = join(dir, 'sillage.sqlite')
-    const history = new History(path)
-    const ids = crawls.map((crawl) => history.save(crawl))
-    history.close()
-    return { path, ids }
-  }
-  return { ...workspace(site), start, save }
-}
-
 // Le crawl simulé avance à la demande du test et respecte les deux signaux.
 function controlled() {
   const { promise, resolve } = Promise.withResolvers<void>()
@@ -87,7 +58,12 @@ test('Sans site choisi, crawl_site demande l’accord de la personne et l’enre
   await call(client, 'crawl_site', { limit: 20 })
   assert.equal(messages.length, 3)
   await reject(client, 'crawl_site', { limit: 1001 })
-  for (const url of ['http://127.0.0.1/', 'http://localhost/', demoSeed + '?q=1', 'file:///etc/hosts'])
+  for (const url of [
+    'http://169.254.169.254/',
+    'http://[fe80::1]/',
+    demoSeed + '?q=1',
+    'file:///etc/hosts',
+  ])
     await reject(client, 'crawl_site', { url })
   assert.equal(messages.length, 3)
 })
@@ -221,7 +197,7 @@ test('Une visite sans page lue explique la cause sans remplacer l’audit ni cit
     ['robots-unavailable', /robots\.txt est inaccessible/],
     ['tls', /certificat/],
     ['size', /dépasse 2 Mio/],
-    ['fetch', /première page est inaccessible/],
+    ['fetch', /Impossible de lire la première page/],
     ['throw', /^(?!.*secret).*interrompu ou site inaccessible/],
   ] as const) {
     error = code
@@ -365,6 +341,44 @@ test('Seuls les audits enregistrés du site autorisé sont listés, ouverts et c
   await reject(client, 'crawl_status', {}, /Aucun crawl/)
 })
 
+test('Les audits d’un serveur sont signalés et prennent le site en ligne pour référence', async (t) => {
+  const p = project(t)
+  const online = await demoBefore()
+  const later = '2026-12-24T10:00:00.000Z'
+  const latest = '2026-12-25T10:00:00.000Z'
+  const server = { origin: 'http://localhost:3000', network: 'local' } as const
+  const preview = { origin: 'http://localhost:4000', network: 'local' } as const
+  p.save('org.sillage.native', online)
+  p.save(
+    'Sillage',
+    { ...(await demo()), server },
+    { ...(await demo()), created: later, server: preview },
+    { ...(await demo()), created: latest, server },
+  )
+  p.site(origin)
+  const client = await memory(t, await p.start())
+  const summary = await call(client, 'audit_summary')
+  // Chaque application a son historique. Celui-ci ne contient que des serveurs.
+  assert.deepEqual(
+    [summary.audit, summary.server, summary.before, summary.beforeServer],
+    ['classic-3', server.origin, (await demo()).created, server.origin],
+  )
+  const list = await call(client, 'list_audits')
+  assert.deepEqual(
+    (list.rows as { id: string; server?: string }[]).map((row) => [row.id, row.server]),
+    [
+      ['classic-3', server.origin],
+      ['classic-2', preview.origin],
+      ['classic-1', server.origin],
+      ['native-1', undefined],
+    ],
+  )
+  assert.equal((await call(client, 'open_audit', { id: 'classic-2' })).before, null)
+  // Un nouveau crawl du site en ligne ignore les serveurs, dans les deux historiques.
+  const crawled = await call(client, 'crawl_site')
+  assert.deepEqual([crawled.server, crawled.before], [undefined, online.created])
+})
+
 test('Retirer le site abandonne le crawl en cours et son résultat', async (t) => {
   const p = project(t)
   p.site(origin)
@@ -485,6 +499,9 @@ test('En ligne de commande, --crawl attend la fin de la visite avant de répondr
   assert.equal((crawled as { state: string }).state, 'done')
   assert.deepEqual(asked, [false, true, false])
   await assert.rejects(cli('call', 'crawl_site', '--crawl'), /outil de consultation/)
-  await assert.rejects(cli('call', 'audit_overview', '--resources'), /--crawl \[--resources\]/)
+  await assert.rejects(
+    cli('call', 'audit_overview', '--resources'),
+    /--crawl \[--server \S+\] \[--resources\]/,
+  )
   assert.equal(asked.length, 3)
 })

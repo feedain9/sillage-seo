@@ -5,7 +5,10 @@ import { jsonFile, loadCrawl } from './snapshot.ts'
 import { maxResources } from './technical-collect.ts'
 import { parseArgs } from 'node:util'
 import { demo, demoBefore } from './demo.ts'
+import { pending } from './checkpoint.ts'
 import { crawl } from './crawler.ts'
+import { continues, target } from './server.ts'
+import { serverNotes } from './technical-server.ts'
 import { insights } from './insights.ts'
 import { insightAnswer } from './insight-chat.ts'
 import { answer, audit } from './audit.ts'
@@ -14,6 +17,7 @@ import { compare, evaluate } from './compare.ts'
 import { checks, defaultRule, maxRuleBytes, parseRule } from './contracts.ts'
 import { exportComparison } from './exports.ts'
 import type { Crawl } from './types.ts'
+import { typedUrl } from './urls.ts'
 
 // A closed pipe must not look like a failed SEO assertion to a CI runner.
 process.stdout.once('error', () => {
@@ -23,13 +27,13 @@ process.stdout.once('error', () => {
 
 const help = `Sillage · node src/cli.ts <commande>
   demo [question]
-  crawl <URL> [limite] [question] [--sitemap URL] [--resources] [--checkpoint progression.sqlite]
+  crawl <URL> [limite] [question] [--server URL] [--sitemap URL] [--resources] [--checkpoint progression.sqlite]
   insights <audit.json> | --demo
   geo <audit.json> | --demo
   report <audit.json> | --demo [options.json]
   mcp install [codex] [claude] [paradev] [--dry-run] | uninstall
-  mcp site <origine> [--max-pages 100] | status | reset
-  mcp tools | call <outil> [JSON] [--crawl [--resources]]
+  mcp site <origine> [--max-pages 100] | server localhost | status | reset
+  mcp tools | call <outil> [JSON] [--crawl [--server URL] [--resources]]
   mcp --workspace [--project DOSSIER] | http [--port 37373]
   mcp [--snapshot audit.json | --history sillage.sqlite --id N] [--allow-origin URL]
   providers
@@ -39,8 +43,11 @@ const help = `Sillage · node src/cli.ts <commande>
 Remplace les deux audits par --demo pour essayer sans réseau.
 Exemple hors ligne    node src/cli.ts compare --demo --csv
 Exemple de capture    node src/cli.ts crawl https://example.org 20 > avant.json
+Avant mise en ligne   node src/cli.ts crawl https://example.org 20 --server http://localhost:3000 > apres.json
 
 La limite est de 1 à 10 000 URL. Le CLI utilise le HTML initial.
+--server désigne le serveur local ou la préproduction qui répond à la place du site.
+Un serveur local s’explore aussi seul, avec crawl http://localhost:3000.
 --resources contrôle aussi les images, CSS et JavaScript du site, ${maxResources} au plus.
 Rejoue la commande avec le même --checkpoint pour reprendre une visite.
 Une fois le crawl terminé, utilise un nouveau fichier pour la prochaine visite.
@@ -109,6 +116,7 @@ async function main() {
     args,
     allowPositionals: true,
     options: {
+      server: { type: 'string' },
       sitemap: { type: 'string' },
       checkpoint: { type: 'string' },
       resources: { type: 'boolean' },
@@ -118,17 +126,23 @@ async function main() {
   let data: Crawl
   if (cmd === 'demo') data = await demo()
   else {
-    const seed = positionals.shift() ?? ''
+    const address = positionals.shift() ?? ''
     const limit = Number(positionals.shift() ?? 20)
-    const sitemap = values.sitemap ? URL.parse(values.sitemap, seed)?.href : undefined
-    if (values.sitemap !== undefined && !sitemap) throw new Error('URL du sitemap invalide.')
     if (values.checkpoint !== undefined && !values.checkpoint.trim())
       throw new Error('Chemin de reprise manquant.')
     const controller = new AbortController()
     const stop = () => controller.abort()
     process.once('SIGINT', stop)
     try {
+      const start = typedUrl(address)
+      const place = values.server === undefined ? undefined : typedUrl(values.server)
+      const saved = values.checkpoint ? pending(values.checkpoint) : null
+      const { seed, server } =
+        saved && continues(saved, start, place) ? saved : await target(start, place, controller.signal)
+      const sitemap = values.sitemap ? URL.parse(values.sitemap, seed)?.href : undefined
+      if (values.sitemap !== undefined && !sitemap) throw new Error('URL du sitemap invalide.')
       data = await crawl(seed, {
+        server,
         limit,
         sitemap,
         checkpoint: values.checkpoint,
@@ -146,6 +160,8 @@ async function main() {
     } finally {
       process.removeListener('SIGINT', stop)
     }
+    const notes = serverNotes(data)
+    if (notes.length) console.error(notes.join('\n'))
   }
   if (!positionals.length) return console.log(JSON.stringify(data, null, 2))
   const question = positionals.join(' ')

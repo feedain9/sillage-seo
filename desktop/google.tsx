@@ -23,7 +23,10 @@ import type {
   GoogleSource,
   GoogleState,
 } from '../src/google-types.ts'
+import { standalone } from '../src/technical-server.ts'
 import type { Crawl } from '../src/types.ts'
+import { useDraft } from './use-draft.ts'
+import { useEscapeHold } from './use-escape.ts'
 import './google.css'
 
 type Props = { data: Crawl; id: number; inspect: (url: string) => void }
@@ -89,17 +92,18 @@ function GoogleContent({ data, id, inspect }: Props) {
   const running = useRef(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState<GoogleCommand['action']>()
-  const [period, setPeriod] = useState(googlePeriod)
+  const [period, setPeriod] = useDraft(id, 'google.period', googlePeriod)
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState<SortKey>('clicks')
   const [desc, setDesc] = useState(true)
   const [page, setPage] = useState(0)
-  const [pages, setPages] = useState<number[]>([])
-  const [device, setDevice] = useState<GoogleRequest['device']>('mobile')
-  const [gsc, setGsc] = useState(new URL(data.seed).origin + '/')
-  const [ga4, setGa4] = useState('')
-  const [includeSearch, setIncludeSearch] = useState(false)
-  const [includeGa, setIncludeGa] = useState(false)
+  const [pages, setPages] = useDraft<number[]>(id, 'google.pages', [])
+  const [device, setDevice] = useDraft<GoogleRequest['device']>(id, 'google.device', 'mobile')
+  const [gsc, setGsc] = useDraft(id, 'google.gsc', new URL(data.seed).origin + '/')
+  const [ga4, setGa4] = useDraft(id, 'google.ga4', '')
+  const [includeSearch, setIncludeSearch] = useDraft(id, 'google.search', false)
+  const [includeGa, setIncludeGa] = useDraft(id, 'google.analytics', false)
+  const [filled, setFilled] = useDraft(id, 'google.filled', false)
   const [showLab, setShowLab] = useState(false)
   const [filters, setFilters] = useState(false)
   const demo = isDemo(data)
@@ -127,6 +131,9 @@ function GoogleContent({ data, id, inspect }: Props) {
       .then((next) => {
         if (!current) return
         setState(next)
+        // Le rapport remplit le formulaire une seule fois. Ensuite, la saisie passe avant.
+        if (filled) return
+        setFilled(true)
         const { gsc, ga4 } = next.report
         if (gsc) setGsc(gsc.property)
         if (ga4 && !next.report.demo) setGa4(ga4.property)
@@ -141,6 +148,7 @@ function GoogleContent({ data, id, inspect }: Props) {
       if (running.current) void bridge.google(id, { action: 'cancel' }).catch(() => {})
     }
   }, [id, bridge])
+  useEscapeHold(!!busy)
   async function send(command: GoogleCommand) {
     setError('')
     if (command.action === 'cancel') {
@@ -607,5 +615,19 @@ function GoogleLine({
 }
 
 export function GooglePanel(props: Props) {
-  return <GoogleContent key={props.id} {...props} />
+  const { data, id } = props
+  if (standalone(data))
+    return (
+      <div className="googlePanel">
+        <div className="ggTop">
+          <h1>Mesures Google</h1>
+        </div>
+        <p className="ggHint">
+          Google mesure seulement les sites en ligne. Cet audit porte sur {data.server?.origin}, sans
+          adresse publique connue. Saisis celle du site, choisis ce serveur dans les options du crawl,
+          puis relance.
+        </p>
+      </div>
+    )
+  return <GoogleContent key={id} {...props} />
 }

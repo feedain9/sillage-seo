@@ -1,7 +1,8 @@
 import { createPrivateKey, sign, type KeyObject } from 'node:crypto'
-import { isIP } from 'node:net'
-import { GoogleError, isDemo, parseGoogleCommand, validateGoogleRequest } from './google.ts'
+import { GoogleError, parseGoogleCommand, validateGoogleRequest } from './google.ts'
+import { standalone } from './technical-server.ts'
 import type { Crawl } from './types.ts'
+import { unowned } from './urls.ts'
 import type { GoogleDevice, GoogleLab, GoogleReport, GoogleRequest, GoogleRow } from './google-types.ts'
 
 type Service = { kind: 'service'; email: string; key: KeyObject }
@@ -305,14 +306,8 @@ export async function collectGoogle(
   signal: AbortSignal,
   send: typeof fetch = fetch,
 ): Promise<GoogleReport> {
-  const host = new URL(data.seed).hostname.replace(/\.$/, '')
-  if (
-    isDemo(data) ||
-    previous.demo ||
-    !host.includes('.') ||
-    isIP(host) ||
-    /\.(local|internal|lan|localhost|home\.arpa)$/.test(host)
-  )
+  // Un serveur exploré sous sa propre adresse peut porter un nom interne. Il ne part pas chez Google.
+  if (previous.demo || standalone(data) || unowned(new URL(data.seed)))
     throw new GoogleError('Seuls les audits de sites publics sont pris en charge.')
   parseGoogleCommand({ action: 'run', request })
   validateGoogleRequest(data, request)

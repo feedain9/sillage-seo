@@ -4,12 +4,13 @@ mod service;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
 use serde_json::{json, Value};
 use service::{call, Job, Tasks};
-use sillage_core::{crawl, history, insights};
+use sillage_core::{crawl, history, insights, private_file};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(feature = "test-webview")]
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{webview::NewWindowResponse, Manager, WebviewUrl, WebviewWindowBuilder};
 
 type Result<T> = std::result::Result<T, String>;
@@ -50,14 +51,8 @@ fn save(text: &str, name: &str, extension: &str) -> Result<Value> {
     if path.is_symlink() || path.extension().and_then(|v| v.to_str()) != Some(extension) {
         return Err("Choisis un fichier du format proposé.".into());
     }
-    OpenOptions::new()
-        .mode(0o600)
-        .write(true)
-        .truncate(true)
-        .create(true)
-        .open(path)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .map_err(|_| "Écriture du fichier impossible.")?;
+    private_file::write(&path, text.as_bytes())
+        .map_err(|_| "Écriture impossible. Choisis un autre nom ou un autre dossier.")?;
     Ok(Value::Bool(true))
 }
 
@@ -78,11 +73,11 @@ impl Paths {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .ok_or_else(|| "Démonstration indisponible.".into())
     }
-    fn previous(&self, id: i64, seed: &str, js: bool) -> Result<Value> {
+    fn previous(&self, id: i64, series: &history::Series) -> Result<Value> {
         let prior = if id == 0 {
             Some(-1)
         } else {
-            history::previous(&self.db, seed, js, id)?
+            history::previous(&self.db, series, id)?
         };
         if let Some(n) = prior {
             let mut result = json!({"id":n});
@@ -257,6 +252,11 @@ impl Paths {
                     save(report.as_str().ok_or(INVALID)?, "sillage-comparaison", ext)
                 }
             }
+            #[cfg(feature = "test-webview")]
+            "reply" => {
+                println!("{args}");
+                Ok(Value::Null)
+            }
             _ => Err("Commande inconnue.".into()),
         }
     }
@@ -302,6 +302,8 @@ fn main() {
             );
             #[cfg(feature = "test-webview")]
             let (store, resources, legacy) = {
+                // La personne travaille peut-être sur ce Mac. Elle ne voit pas la fenêtre d’essai.
+                app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
                 let temp = std::env::current_dir()?;
                 (temp.join("db"), temp.clone(), temp.join("legacy.sqlite"))
             };
@@ -339,7 +341,10 @@ fn main() {
             let builder = builder
                 .incognito(true)
                 .focused(false)
-                .initialization_script(include_str!("../../../tooling/native-web-test.js"))
+                .visible(false)
+                // Sans cela, macOS peut suspendre une page que personne ne voit.
+                .background_throttling(BackgroundThrottlingPolicy::Disabled)
+                .initialization_script(fixture::script())
                 .on_document_title_changed(|win, title| {
                     if title.starts_with("SILLAGE_TEST_") {
                         println!("{title}");
@@ -349,7 +354,9 @@ fn main() {
                         win.app_handle().exit(0);
                     }
                 });
-            builder.build()?;
+            let _window = builder.build()?;
+            #[cfg(feature = "test-webview")]
+            fixture::listen(_window);
             Ok(())
         })
         .on_window_event(|window, event| {

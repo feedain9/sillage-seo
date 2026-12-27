@@ -1,3 +1,4 @@
+import { sealed } from './technical-server.ts'
 import type { Crawl, Page } from './types.ts'
 
 export type Chain = {
@@ -128,6 +129,7 @@ function coverage(data: Crawl, graph: ReturnType<typeof graphIndex>, html: Page[
   if (!data.sitemap) return null
   const { urls, files, skipped, errors } = data.sitemap
   const listed = new Set(urls)
+  const excluded = sealed(data)
   const unverified: string[] = []
   const issues: string[] = []
   const orphans: string[] = []
@@ -137,7 +139,7 @@ function coverage(data: Crawl, graph: ReturnType<typeof graphIndex>, html: Page[
       unverified.push(url)
       continue
     }
-    if (page.status >= 300 || page.noindex) issues.push(url)
+    if (page.status >= 300 || (page.noindex && !excluded)) issues.push(url)
     if (
       url !== data.seed &&
       documentPage(page) &&

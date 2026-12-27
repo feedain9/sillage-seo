@@ -1,6 +1,7 @@
 //! Signaux collectés pendant la lecture du DOM, sans téléchargement des ressources ou des variantes.
 //! Les mêmes règles de lecture existent dans src/technical-collect.ts.
-use super::{space, within_url_limit, TABLES};
+use super::{space, target, within_url_limit, Place, TABLES};
+use crate::server::{home, written};
 use regex::Regex;
 use scraper::node::Element;
 use serde::Serialize;
@@ -83,6 +84,9 @@ pub(super) struct Collector {
     level: u8,
     #[serde(skip)]
     variant_bytes: usize,
+    /// Canonique, og:url ou hreflang écrits avec l’adresse du serveur exploré.
+    #[serde(skip)]
+    pub(super) served: bool,
 }
 
 fn html_language(lang: &str) -> bool {
@@ -202,16 +206,57 @@ fn decoded(fragment: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+// En développement, un outil sert souvent ses fichiers en HTTP depuis un autre port de ce Mac.
+fn insecure(at: Place, url: &Url) -> bool {
+    at.page.scheme() == "https"
+        && url.scheme() == "http"
+        && !(at.server.is_some() && private_host(url))
+}
+
 impl Collector {
-    fn alternate(&mut self, lang: &str, href: Option<&str>) {
+    /// Ramène au site une adresse du serveur, après avoir compté celles qu’un visiteur ne peut ouvrir.
+    fn reach(&mut self, at: Place, url: Url, raw: &str) -> Url {
+        // Sur un serveur local, un lien relatif suit simplement l’adresse de la page.
+        let named = url.origin() != at.page.origin() || written(raw);
+        self.local_urls += usize::from(named && private_host(&url));
+        home(at.server, url)
+    }
+
+    pub(super) fn base(&mut self, raw: &str, at: Place) -> Url {
+        let page = Place {
+            base: at.page,
+            server: None,
+            ..at
+        };
+        let Some(url) = target(page, Some(raw)) else {
+            return at.page.clone();
+        };
+        if at.server.is_some_and(|links| links.home(&url).is_some()) {
+            return self.reach(at, url, raw);
+        }
+        url
+    }
+
+    /// Canonique, og:url et hreflang annoncent l’adresse publique. La page donne ici celle du serveur.
+    pub(super) fn announce(&mut self, raw: &str, at: Place) {
+        let Some(links) = at.server.filter(|_| written(raw)) else {
+            return;
+        };
+        let url = at.base.join(raw).ok();
+        self.served |= url.is_some_and(|url| links.home(&url).is_some());
+    }
+
+    fn alternate(&mut self, lang: &str, href: &str, at: Place) {
         let lang = lang.trim_matches(space).to_ascii_lowercase();
-        let Some(url) = href
-            .and_then(|s| variant_url(s.trim_matches(space)))
+        let Some(url) = variant_url(href.trim_matches(space))
+            .and_then(|s| Url::parse(&s).ok())
+            .and_then(|url| variant_url(home(at.server, url).as_str()))
             .filter(|_| hreflang(&lang))
         else {
             self.hreflang_invalid += 1;
             return;
         };
+        self.announce(href, at);
         self.variant_bytes += lang.len() + url.len();
         if self.hreflang.len() >= MAX_VARIANTS || self.variant_bytes > MAX_VARIANT_BYTES {
             self.hreflang_truncated = true;
@@ -221,12 +266,12 @@ impl Collector {
     }
 
     /// kind est donné pour les fichiers dont la réponse peut être contrôlée.
-    fn resource(&mut self, base: &Url, raw: Option<&str>, page: &Url, kind: Option<&'static str>) {
-        let Some(mut url) = parsed(base, raw).filter(web) else {
+    fn resource(&mut self, raw: Option<&str>, at: Place, kind: Option<&'static str>) {
+        let Some(url) = parsed(at.base, raw).filter(web) else {
             return;
         };
-        self.insecure_resources += usize::from(page.scheme() == "https" && url.scheme() == "http");
-        self.local_urls += usize::from(private_host(&url));
+        let mut url = self.reach(at, url, raw.unwrap_or_default());
+        self.insecure_resources += usize::from(insecure(at, &url));
         let Some(kind) = kind.filter(|_| url.username().is_empty() && url.password().is_none())
         else {
             return;
@@ -235,7 +280,7 @@ impl Collector {
         if !within_url_limit(url.as_str()) || !self.seen.insert(url.as_str().to_owned()) {
             return;
         }
-        if url.origin() == page.origin() {
+        if url.origin() == at.page.origin() {
             self.files.push((url, kind));
         } else {
             self.external += 1;
@@ -266,7 +311,7 @@ impl Collector {
                 .is_some_and(|scale| scale < 2.0);
     }
 
-    fn meta(&mut self, el: &Element, base: &Url, in_body: bool) {
+    fn meta(&mut self, el: &Element, at: Place, in_body: bool) {
         static CHARSET: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(?i-u:charset)\s*=").unwrap());
         let attr = |name| el.attr(name).unwrap_or_default().trim_matches(space);
@@ -299,18 +344,20 @@ impl Collector {
             "og:image" | "og:image:url" => self.og_image = true,
             "og:type" => self.og_type = true,
             "og:url" if self.shared.is_none() => {
-                let url = parsed(base, Some(content)).map(|mut url| {
+                let url = parsed(at.base, Some(content)).map(|url| {
+                    let mut url = home(at.server, url);
                     url.set_fragment(None);
                     String::from(url)
                 });
                 self.shared = Some(url.unwrap_or_default());
+                self.announce(content, at);
             }
             "twitter:card" => self.twitter_card = true,
             _ => {}
         }
     }
 
-    pub(super) fn inspect(&mut self, el: &Element, base: &Url, page: &Url, in_body: bool) {
+    pub(super) fn inspect(&mut self, el: &Element, at: Place, in_body: bool) {
         let attr = |name| el.attr(name).unwrap_or_default().trim_matches(space);
         match el.name() {
             "html" => {
@@ -323,7 +370,7 @@ impl Collector {
                 self.title_count += 1;
                 self.misplaced += usize::from(in_body);
             }
-            "meta" => self.meta(el, base, in_body),
+            "meta" => self.meta(el, at, in_body),
             "link" => {
                 let rel = attr("rel");
                 let has = |k| rel.split(space).any(|s| s.eq_ignore_ascii_case(k));
@@ -331,12 +378,12 @@ impl Collector {
                 self.canonical_count += usize::from(has("canonical"));
                 self.misplaced += usize::from(in_body && (has("canonical") || lang.is_some()));
                 if let Some(lang) = lang {
-                    self.alternate(lang, el.attr("href"));
+                    self.alternate(lang, el.attr("href").unwrap_or_default(), at);
                 }
                 if has("stylesheet") {
-                    self.resource(base, el.attr("href"), page, Some("style"));
+                    self.resource(el.attr("href"), at, Some("style"));
                 } else if ["icon", "preload", "modulepreload"].into_iter().any(has) {
-                    self.resource(base, el.attr("href"), page, None);
+                    self.resource(el.attr("href"), at, None);
                 }
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
@@ -345,11 +392,13 @@ impl Collector {
                 self.level = next;
             }
             "form" => {
-                self.insecure_forms += usize::from(
-                    page.scheme() == "https"
-                        && parsed(base, el.attr("action"))
-                            .is_some_and(|url| url.scheme() == "http"),
-                );
+                let action = el.attr("action");
+                if let Some(mut url) = parsed(at.base, action) {
+                    if at.server.is_some() {
+                        url = self.reach(at, url, action.unwrap_or_default());
+                    }
+                    self.insecure_forms += usize::from(insecure(at, &url));
+                }
             }
             "img" => {
                 self.images += 1;
@@ -360,34 +409,34 @@ impl Collector {
                 }
                 self.missing_dimensions +=
                     usize::from(!dimension(el.attr("width")) || !dimension(el.attr("height")));
-                self.resource(base, el.attr("src"), page, Some("image"));
+                self.resource(el.attr("src"), at, Some("image"));
             }
             "video" => {
-                self.resource(base, el.attr("poster"), page, Some("image"));
-                self.resource(base, el.attr("src"), page, None);
+                self.resource(el.attr("poster"), at, Some("image"));
+                self.resource(el.attr("src"), at, None);
             }
             "input"
                 if el
                     .attr("type")
                     .is_some_and(|s| s.eq_ignore_ascii_case("image")) =>
             {
-                self.resource(base, el.attr("src"), page, Some("image"));
+                self.resource(el.attr("src"), at, Some("image"));
             }
-            "object" => self.resource(base, el.attr("data"), page, None),
-            "script" => self.resource(base, el.attr("src"), page, Some("script")),
+            "object" => self.resource(el.attr("data"), at, None),
+            "script" => self.resource(el.attr("src"), at, Some("script")),
             "audio" | "source" | "track" | "iframe" | "embed" => {
-                self.resource(base, el.attr("src"), page, None);
+                self.resource(el.attr("src"), at, None);
             }
             _ => {}
         }
     }
 
     /// Défauts de l’adresse écrite dans un lien, avant toute sélection des cibles à explorer.
-    pub(super) fn link(&mut self, raw: &str, base: &Url, page: &Url) {
+    pub(super) fn link(&mut self, raw: &str, at: Place) {
         if raw.trim_matches(space).is_empty() || !within_url_limit(raw) {
             return;
         }
-        let mut url = match base.join(raw) {
+        let url = match at.base.join(raw) {
             Ok(url) if !mistyped(raw) => url,
             _ => {
                 self.malformed_links += 1;
@@ -397,7 +446,8 @@ impl Collector {
         if !web(&url) {
             return;
         }
-        self.local_urls += usize::from(private_host(&url));
+        let mut url = self.reach(at, url, raw);
+        let page = at.page;
         self.insecure_links += usize::from(
             page.scheme() == "https" && url.scheme() == "http" && url.host_str() == page.host_str(),
         );
@@ -609,6 +659,9 @@ pub(crate) fn valid(page: &Value, links: usize) -> bool {
         && given("searchBlocked", &engines)
         && given("resources", &|v| valid_resources(v, page))
         && given("site", &|v| {
-            counts(v, &["invalid", "sitemaps"]) && matches!(v["robots"].as_u64(), Some(200..=999))
+            counts(v, &["invalid", "sitemaps"])
+                && matches!(v["robots"].as_u64(), Some(200..=999))
+                && v.get("closed").is_none_or(|v| v == true)
         })
+        && given("serverUrls", &|v| v == true)
 }

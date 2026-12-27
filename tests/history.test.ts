@@ -206,3 +206,52 @@ test('automatic comparisons use the closest earlier visit of the same URL with t
     db.close()
   }
 })
+
+test('un serveur se compare au site en ligne, et le site jamais à un serveur', async (t) => {
+  const path = temporaryDatabase(t)
+  const version = () => {
+    const db = new DatabaseSync(path, { readOnly: true })
+    try {
+      return db.prepare('PRAGMA user_version').get()?.user_version
+    } finally {
+      db.close()
+    }
+  }
+  const data = await demo()
+  const on = (origin: string): Crawl => ({ ...data, server: { origin, network: 'local' } })
+  const db = new History(path)
+  try {
+    const online = db.save(data)
+    // Une version antérieure lit encore cet historique. Elle ignorerait qu’un audit vient d’ailleurs.
+    assert.equal(version(), 2)
+    const first = db.save(on('http://localhost:3000'))
+    assert.equal(version(), 3)
+    const other = db.save(on('http://localhost:4000'))
+    const second = db.save(on('http://localhost:3000'))
+    assert.deepEqual(
+      db.list().map(({ id, server }) => [id, server]),
+      [
+        [second, 'http://localhost:3000'],
+        [other, 'http://localhost:4000'],
+        [first, 'http://localhost:3000'],
+        [online, undefined],
+      ],
+    )
+    assert.deepEqual(db.read(second).server, { origin: 'http://localhost:3000', network: 'local' })
+    assert.equal(db.baseline(data.seed, false), online)
+    assert.equal(db.baseline(data.seed, false, second, 'http://localhost:3000'), online)
+    db.remove(online)
+    assert.equal(db.baseline(data.seed, false), undefined)
+    assert.equal(db.baseline(data.seed, false, second, 'http://localhost:3000'), first)
+    assert.equal(db.baseline(data.seed, false, other, 'http://localhost:4000'), undefined)
+  } finally {
+    db.close()
+  }
+  const again = new History(path)
+  assert.equal(again.list().length, 3)
+  again.close()
+  const next = new DatabaseSync(path)
+  next.exec('PRAGMA user_version = 4')
+  next.close()
+  assert.throws(() => new History(path), /version plus récente/)
+})

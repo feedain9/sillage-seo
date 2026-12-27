@@ -1,9 +1,11 @@
+import { failure } from './coverage.ts'
 import type { crawl } from './crawler.ts'
 import { auditView } from './mcp-audit.ts'
 import { savedHistory } from './mcp-history.ts'
 import type { Grant, Project } from './mcp-workspace.ts'
 import { createQuery } from './query-engine.ts'
-import type { Crawl } from './types.ts'
+import { open as openServer, ServerError, type Start } from './server.ts'
+import type { Crawl, Server } from './types.ts'
 
 export type Capture = {
   source: 'demo' | 'snapshot' | 'history' | 'crawl'
@@ -19,6 +21,7 @@ type Options = {
 }
 export type Job = {
   url: string
+  server?: Server
   limit: number
   pages: number
   /** Images, CSS et JavaScript demandés. Absent quand leur contrôle ne l’est pas. */
@@ -32,30 +35,22 @@ export type Job = {
   abort: () => void
   finished: Promise<void>
 }
-export type CrawlRequest = { url: string; limit: number; sitemap?: string; resources?: boolean }
+export type CrawlRequest = {
+  url: string
+  /** Serveur accepté par la personne. Il répond à la place du site. */
+  server?: Server
+  limit: number
+  sitemap?: string
+  resources?: boolean
+}
 
 const maxDuration = 30 * 60 * 1000
 // Codex interrompt un outil au bout de 60 secondes. Rendre la main avant ce délai
 // permet de suivre un long crawl depuis n’importe quel client.
 export const waitMs = 45_000
 
-function failure(data: Crawl) {
-  switch (data.pages[0]?.error) {
-    case 'robots':
-      return 'robots.txt interdit cette adresse à Sillage.'
-    case 'robots-unavailable':
-      return 'robots.txt est inaccessible ou demande un délai trop long.'
-    case 'tls':
-      return 'Le certificat HTTPS du site n’est pas vérifiable.'
-    case 'size':
-      return 'La première page dépasse 2 Mio, la limite de lecture de Sillage.'
-    default:
-      return 'La première page est inaccessible.'
-  }
-}
-
-/** Une capture active par connexion. Elle reste en mémoire et suit le choix de site du projet. */
-export function createSession(options: Options, run: typeof crawl) {
+/** Une capture active par connexion. Elle reste en mémoire et suit les choix du projet. */
+export function createSession(options: Options, run: typeof crawl, open = openServer) {
   const { includeQuery, project } = options
   let active = options.capture
   let index: ReturnType<typeof createQuery> | undefined
@@ -81,26 +76,38 @@ export function createSession(options: Options, run: typeof crawl) {
       throw new Error('Un crawl est déjà en cours. Suis-le ou arrête-le avec crawl_status.')
   }
 
-  function open(origin: string, id: string, beforeId?: string) {
-    idle()
+  const load = (origin: string, id: string, beforeId?: string) =>
     use({ source: 'history', id, ...history(origin).open(id, beforeId) })
+  function openAudit(origin: string, id: string, beforeId?: string) {
+    idle()
+    load(origin, id, beforeId)
   }
 
-  // Le choix du site peut changer pendant la session. Une capture réelle n’est plus
-  // servie dès que son origine n’est plus autorisée pour ce projet.
+  // Les choix du projet peuvent changer pendant la session. Une capture réelle n’est plus servie
+  // dès que son accord est retiré, celui du serveur qui l’a fournie ou celui du site.
   function sync(): Grant | undefined {
     if (!project) return options.grant
     const grant = project.read()
-    if (synced && grant?.origin === bound) return grant
-    job?.abort()
-    job = undefined
+    const moved = !synced || grant?.origin !== bound
     synced = true
     bound = grant?.origin
+    const expired = (server?: Server) => (server ? project.allows(server) === undefined : moved)
+    if (job && expired(job.server)) {
+      job.abort()
+      job = undefined
+    }
+    const { source, current, before } = active
+    if (!expired(source === 'crawl' ? current.server : undefined)) {
+      // La référence d’un serveur vient souvent du site en ligne, qui a son propre accord.
+      if (moved && before && new URL(before.seed).origin !== bound)
+        use({ ...active, before: undefined })
+      return grant
+    }
     use(options.capture)
     if (grant) {
       try {
         const { audits, notice: missing } = history(grant.origin).list()
-        if (audits.length) open(grant.origin, audits[0].id)
+        if (audits.length) load(grant.origin, audits[0].id)
         notice = missing
       } catch (error) {
         notice = (error as Error).message
@@ -109,12 +116,29 @@ export function createSession(options: Options, run: typeof crawl) {
     return grant
   }
 
-  function start({ url, limit, sitemap, resources = false }: CrawlRequest) {
+  // Le site en ligne sert de référence à toutes ses versions. À défaut, un serveur se compare à
+  // sa visite précédente.
+  function reference(data: Crawl) {
+    const { seed, server } = data
+    const recent = active.source === 'demo' ? [] : [active.current, active.before]
+    const known = recent.filter((c) => c?.seed === seed && !c.javascript)
+    const online = known.find((c) => !c?.server)
+    if (online) return online
+    const grant = project?.read()
+    // Le port d’un serveur sert à plusieurs projets. Seul l’historique du site est consulté.
+    const saved =
+      grant && seed.startsWith(grant.origin + '/') ? history(grant.origin).reference(data) : undefined
+    if (saved && !saved.server) return saved
+    return server && (known.find((c) => c?.server?.origin === server.origin) ?? saved)
+  }
+
+  function start({ url, server, limit, sitemap, resources = false }: CrawlRequest) {
     idle()
     const abort = new AbortController()
     const stop = new AbortController()
     const next: Job = {
       url,
+      ...(server ? { server } : {}),
       limit,
       pages: 0,
       ...(resources ? { resources: 0 } : {}),
@@ -126,7 +150,11 @@ export function createSession(options: Options, run: typeof crawl) {
     }
     async function work() {
       try {
-        const data = await run(url, {
+        // Un serveur local compile parfois sa première page. Cette lecture fait partie du crawl.
+        const from: Start = server ? await open(server, url, abort.signal) : { seed: url }
+        next.url = from.seed
+        const data = await run(from.seed, {
+          server: from.server,
           limit,
           signal: abort.signal,
           finish: AbortSignal.any([stop.signal, AbortSignal.timeout(maxDuration)]),
@@ -144,20 +172,15 @@ export function createSession(options: Options, run: typeof crawl) {
           },
         })
         abort.signal.throwIfAborted()
-        if (!data.pages.some((p) => p.status !== null)) {
-          next.error = failure(data)
-          throw new Error()
-        }
-        const reference =
-          active.source !== 'demo' && active.current.seed === data.seed && !active.current.javascript
-            ? active.current
-            : undefined
-        use({ source: 'crawl', current: data, before: reference })
+        next.error = failure(data)
+        if (next.error) throw new Error(next.error)
+        use({ source: 'crawl', current: data, before: reference(data) })
         next.pages = data.pages.length
         next.state = 'done'
-      } catch {
+      } catch (error) {
         next.state = 'failed'
-        next.error ??= 'Crawl interrompu ou site inaccessible.'
+        next.error ??=
+          error instanceof ServerError ? error.message : 'Crawl interrompu ou site inaccessible.'
       }
     }
     job = next
@@ -184,7 +207,7 @@ export function createSession(options: Options, run: typeof crawl) {
     view,
     sync,
     idle,
-    open,
+    open: openAudit,
     start,
     wait,
     history,

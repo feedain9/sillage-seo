@@ -87,6 +87,11 @@ try {
     name: 'Sillage',
     appBundleId: 'org.sillage.seo',
     appCategoryType: 'public.app-category.developer-tools',
+    // macOS affiche cette phrase avant la première connexion à un serveur du réseau privé.
+    extendInfo: {
+      NSLocalNetworkUsageDescription:
+        'Sillage explore le serveur de ton réseau dont tu as saisi l’adresse.',
+    },
     dir: source,
     out: dist,
     platform: 'darwin',

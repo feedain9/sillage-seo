@@ -5,7 +5,9 @@ import { partialReasons } from './coverage.ts'
 import { graphIndex, insights } from './insights.ts'
 import { httpFields, technicalFields } from './technical-collect.ts'
 import { judgedResources } from './technical-resources.ts'
+import { canonicalElsewhere, serverNotes } from './technical-server.ts'
 import type { Crawl, Page } from './types.ts'
+import { mapping } from './urls.ts'
 
 const extraLabels = {
   multipleH1: 'Plusieurs H1',
@@ -178,10 +180,11 @@ export function createQuery(data: Crawl, includeQuery = false) {
   for (const loop of report.loops) mark(loop, 'loop')
   mark(report.sitemap?.orphans ?? [], 'orphan')
   mark(report.sitemap?.outside ?? [], 'outsideSitemap')
+  const elsewhere = canonicalElsewhere(data)
   for (const page of data.pages) {
     if (!html(page)) continue
     if (page.h1.length > 1) memberships.get(page)!.add('multipleH1')
-    if (page.canonical && page.canonical !== page.url) memberships.get(page)!.add('otherCanonical')
+    if (elsewhere(page)) memberships.get(page)!.add('otherCanonical')
   }
   const partial = Boolean(
     data.truncated ||
@@ -195,8 +198,11 @@ export function createQuery(data: Crawl, includeQuery = false) {
   const visible = (value: string) =>
     includeQuery ? value : value.replace(/(?:https?:\/\/|\/)\S+/giu, urlOf)
   const excerpt = (value: string, n?: number) => trim(visible(value), n)
+  const { server } = data
+  const { home } = mapping(new URL(data.seed).origin, server)
   const meta = {
     seed: urlOf(data.seed),
+    ...(server ? { server: server.origin } : {}),
     created: data.created ?? null,
     partial,
     redacted: !includeQuery,
@@ -207,8 +213,10 @@ export function createQuery(data: Crawl, includeQuery = false) {
       const page = data.pages[Number(value.slice(1)) - 1]
       if (page) return page
     }
-    const url = URL.parse(value, data.seed)
-    if (url) {
+    const given = URL.parse(value, data.seed)
+    if (given) {
+      // L’agent peut citer l’adresse du serveur. Les pages portent celle du site.
+      const url = home(given)
       url.hash = ''
       const matches = data.pages.filter((p) => urlOf(p.url) === url.href)
       if (matches.length > 1)
@@ -285,6 +293,7 @@ export function createQuery(data: Crawl, includeQuery = false) {
     const checked = data.pages.flatMap((p) => p.resources ?? [])
     return {
       ...meta,
+      ...(server ? { notes: serverNotes(data) } : {}),
       javascript: !!data.javascript,
       resources: checked.length
         ? {

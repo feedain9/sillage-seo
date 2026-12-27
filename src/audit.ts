@@ -134,11 +134,14 @@ export function answer(crawl: Crawl, question: string): Reply {
 export function promptFor(crawl: Crawl, question: string) {
   const { groups } = audit(crawl)
   const stats = Object.fromEntries(keys.map((key) => [labels[key], groups[key].length]))
+  const { server } = crawl
+  const place = server && (server.network === 'local' ? 'un serveur local' : 'une préproduction')
   return [
     'Tu aides un spécialiste SEO. Réponds en français en 120 mots maximum. Utilise Markdown quand il facilite la lecture.',
     'Analyse les compteurs uniquement. Aucun outil, aucun fichier, aucune recherche.',
     'Ne donne aucun chiffre absent, ne crée aucune URL. Si un détail manque, signale-le.',
     (crawl.javascript ? 'Rendu JavaScript demandé. ' : 'HTML initial. ') +
+      (place ? `Pages lues sur ${place}, pas sur le site en ligne. ` : '') +
       'Les groupes peuvent se recouper. Erreurs HTTP = 4xx et 5xx.',
     JSON.stringify({ stats, tronqué: crawl.truncated }),
     'Question de l’utilisateur',

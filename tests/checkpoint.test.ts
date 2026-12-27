@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { pending } from '../src/checkpoint.ts'
 import { crawlWithTransport, type Transport } from '../src/crawler.ts'
+import type { Server } from '../src/types.ts'
 
 const seed = 'https://reprise.test/'
 const robots = seed + 'robots.txt'
@@ -91,6 +92,45 @@ test('reads only existing checkpoints and resumes from committed pages with a fr
     result,
   )
   assert.equal(calls.length, 3)
+})
+
+test('la visite d’un serveur reprend sur ce serveur, sans relire ses premières pages', async (t) => {
+  const checkpoint = pathFor(t)
+  const server: Server = { origin: 'http://localhost:3000', network: 'local', declared: true }
+  const calls: string[] = []
+  const local: Transport = (url, signal) => {
+    calls.push(url)
+    return site(url.replace(server.origin + '/', seed), signal)
+  }
+  const controller = new AbortController()
+  await assert.rejects(
+    crawlWithTransport(seed, local, {
+      server,
+      checkpoint,
+      signal: controller.signal,
+      onPage: () => controller.abort(),
+    }),
+    { name: 'AbortError' },
+  )
+  const saved = pending(checkpoint)
+  assert.deepEqual(saved, { seed, limit: 20, javascript: false, server, total: 1 })
+  // Le site en ligne ou un autre port ne terminent pas cette visite.
+  for (const other of [undefined, { ...server, origin: 'http://localhost:4000' }])
+    await assert.rejects(
+      crawlWithTransport(seed, local, { server: other, checkpoint }),
+      /doivent correspondre/,
+    )
+  calls.length = 0
+  const data = await crawlWithTransport(seed, local, { server: saved?.server, checkpoint })
+  assert.deepEqual(data.server, server)
+  assert.deepEqual(
+    data.pages.map((page) => page.url),
+    ['', 'page', 'article', 'final'].map((path) => seed + path),
+  )
+  assert.deepEqual(
+    calls,
+    ['robots.txt', 'page', 'article', 'final'].map((path) => server.origin + '/' + path),
+  )
 })
 
 test('parameter changes and an altered frontier cannot trigger requests on resume', async (t) => {

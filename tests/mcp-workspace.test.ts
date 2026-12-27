@@ -151,6 +151,45 @@ test('Un agent sans client MCP peut aussi lire la démo via le CLI', (t) => {
   assert.throws(() => run(site, 'status', 'extra'), /aucun argument/)
 })
 
+test('Les serveurs de ce Mac s’ouvrent en une fois, les autres un par un, sans toucher au site', (t) => {
+  const { site, branch, run, choices } = fixture(t)
+  const local = run(site, 'server', 'localhost')
+  assert.deepEqual([local.allowedOrigin, local.localServers, local.servers], [null, true, []])
+  assert.match(local.message, /tous les serveurs web de ce Mac/)
+  run(branch, 'site', origin, '--max-pages', '9')
+  // Un autre port de ce Mac est déjà couvert. Une adresse exacte garde son plafond.
+  for (const value of ['localhost:3000', 'http://127.0.0.1:8080', 'https://boutique.localhost'])
+    assert.deepEqual(run(site, 'server', value).servers, [])
+  run(site, 'server', 'http://10.0.0.5:8080')
+  const { servers, allowedOrigin, maxPages, message } = run(
+    ...[site, 'server', 'http://10.0.0.5:8080', '--max-pages', '50'],
+  )
+  assert.deepEqual([allowedOrigin, maxPages], [origin, 9])
+  assert.deepEqual(servers, [{ origin: 'http://10.0.0.5:8080', network: 'private', maxPages: 50 }])
+  assert.match(message, /http:\/\/10\.0\.0\.5:8080, 50 URL/)
+  const path = join(choices, readdirSync(choices)[0])
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), {
+    origin,
+    maxPages: 9,
+    servers: [{ network: 'local' }, ...servers],
+  })
+  for (const [value, reason] of [
+    ['http://localhost:3000/fr', /sans chemin/],
+    ['http://nom:mdp@localhost:3000', /sans chemin/],
+    ['http://169.254.169.254', /ne peut pas être explorée/],
+    ['http://a$(id).localhost', /non valide/],
+    ['?boutique', /sans chemin/],
+  ] as const)
+    assert.throws(() => run(site, 'server', value), reason, value)
+  assert.throws(() => run(site, 'site', 'http://localhost:3000'), /server http:\/\/localhost:3000/)
+  assert.throws(() => run(site, 'server', 'localhost', '--max-pages', '1e3'), /Usage/)
+  // Le choix d’un site garde les serveurs. Le retrait efface tout.
+  const changed = run(site, 'site', 'example.com')
+  assert.deepEqual([changed.allowedOrigin, changed.servers.length], ['https://example.com', 1])
+  const empty = run(branch, 'reset')
+  assert.deepEqual([empty.allowedOrigin, empty.localServers, empty.servers], [null, false, []])
+})
+
 test('Origine unique, sans chemin ni secret. Aucun élargissement si le choix est illisible.', (t) => {
   const { site, home, choices } = fixture(t)
   for (const value of [
@@ -180,7 +219,20 @@ test('Origine unique, sans chemin ni secret. Aucun élargissement si le choix es
   assert.equal(project.read(), undefined)
   project.site(origin)
   const path = join(choices, readdirSync(choices)[0])
-  for (const value of ['{"origin":"file:///tmp","maxPages":7}', '{"origin":"https://a.test"}', '{'])
+  const served = (server: string) => `{"servers":[${server}]}`
+  for (const value of [
+    '{"origin":"file:///tmp","maxPages":7}',
+    '{"origin":"https://a.test"}',
+    '{',
+    '{}',
+    '{"servers":{}}',
+    served('{"network":"autre"}'),
+    served('{"network":"private","maxPages":7}'),
+    served('{"origin":"http://10.0.0.5","network":"private"}'),
+    served('{"origin":"http://10.0.0.5/","network":"private","maxPages":7}'),
+    served('{"origin":"https://a$(id).test","network":"public","maxPages":7}'),
+    served(Array(21).fill('{"network":"local"}').join()),
+  ])
     for (const read of [
       () => writeFileSync(path, value),
       () => assert.throws(project.read, /illisible/),

@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { startUrl } from './crawler.ts'
+import { startUrl } from './address.ts'
 
 export type Plan = {
   seed: string

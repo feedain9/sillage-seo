@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { DatabaseSync } from 'node:sqlite'
 import { pending } from '../src/checkpoint.ts'
+import { failure } from '../src/coverage.ts'
 import { crawlWithTransport } from '../src/crawler.ts'
 import { demo, demoBefore, fixture, previousFixture } from '../src/demo.ts'
 import { nativeFrontier } from '../src/frontier.ts'
@@ -86,15 +87,19 @@ function linkCounts(file, id) {
 // Même site simulé pour les deux moteurs. Seule la date du crawl peut différer.
 async function same(send, args, get) {
   const site = {}
-  const [seed, limit, { sitemap, resources }] = args
+  const [seed, limit, { sitemap, resources, server }] = args
   const expected = await crawlWithTransport(
     seed,
     // Une page peut aussi être appelée comme fichier. Elle garde alors la même réponse.
     async (url, signal) => (site[url] ??= await get(url, signal)),
-    { limit, sitemap, resources },
-  )
-  const actual = await send('scan', { args, site })
-  assert.deepEqual({ ...actual, created: expected.created }, expected)
+    { limit, sitemap, resources, server },
+  ).catch((error) => error.message)
+  const actual = await send('scan', { args, site }).catch((error) => error.message)
+  // Le moteur Rust n’archive pas une visite vide, sauf quand robots.txt l’interdit.
+  const refused = typeof expected === 'string' || expected.pages[0].error !== 'robots'
+  const problem = typeof expected === 'string' ? expected : refused && failure(expected)
+  if (problem) assert.equal(actual, 'scan · ' + problem)
+  else assert.deepEqual({ ...actual, created: expected.created }, expected)
   return expected
 }
 
@@ -134,6 +139,116 @@ async function signals(send) {
     assert.ok(pages.length >= bodies.length || pages[0].error === 'robots')
   }
   return bodies.length
+}
+
+// Un même site lu sur un serveur, sous son adresse publique ou sous celle du serveur.
+const home = 'https://exemple.test/'
+const places = [
+  { origin: 'http://localhost:3000', network: 'local', declared: true },
+  { origin: 'http://10.0.0.5:8080', network: 'private' },
+  { origin: 'https://preprod.exemple.test', network: 'public' },
+]
+const closed = 'User-agent: *\nDisallow: /\n'
+
+async function servers(send) {
+  let visits = 0
+  let refusals = 0
+  for (const server of places) {
+    const { origin, network } = server
+    const documents = {
+      ...shared.resources.pages,
+      ...Object.fromEntries(shared.served.map(({ html }, i) => ['servi-' + i, html])),
+    }
+    const links = Object.keys(documents).map((path) => `<a href="${origin}/${path}">Suite</a>`)
+    const sitemap = `<urlset>${[home + 'deux', origin + '/seule', 'http://localhost:4999/autre'].map((loc) => `<url><loc>${loc}</loc></url>`).join('')}</urlset>`
+    const visit = (seed, start, robots, headers = {}) =>
+      same(
+        send,
+        [seed, 40, { javascript: false, resources: true, server, sitemap: origin + '/plan.xml' }],
+        async (url) => {
+          assert.ok(url.startsWith(origin + '/'), url)
+          const path = url.slice(origin.length + 1)
+          const reply = { '': start, 'robots.txt': robots, 'plan.xml': { status: 200, body: sitemap } }[
+            path
+          ]
+          if (reply === null) throw new Error('Aucune réponse')
+          if (reply) return { ...reply, headers: { ...headers, ...reply.headers } }
+          const html = documents[path]?.replaceAll('http://localhost:3000', origin)
+          return html
+            ? { status: 200, headers, body: html }
+            : (shared.resources.files[path] ?? { status: 404 })
+        },
+      )
+    const page = { status: 200, body: links.join('') }
+    const moved = (location) => ({ status: 302, headers: { location } })
+    const cases = [
+      [page, { status: 200, body: shared.resources.robots + '\nSitemap: ' + origin + '/plan.xml' }],
+      [page, { status: 404 }, { 'X-Robots-Tag': 'noindex' }],
+      [page, { status: 200, body: closed }],
+      [page, { status: 200, body: closed + 'User-agent: SillageBot\nAllow: /' }],
+      [page, { status: 200, body: 'User-agent: *\nCrawl-delay: 31' }],
+      ...[401, 429, 503].map((status) => [page, { status }]),
+      [page, moved(origin + '/plan.xml')],
+      [page, moved('https://ailleurs.test/robots.txt')],
+      [page, null],
+      ...[401, 503].map((status) => [{ status }, { status: 404 }]),
+      [{ status: 200, body: '#'.repeat(2 ** 21 + 1) }, { status: 404 }],
+      [moved(origin + '/deux'), { status: 404 }],
+      [moved(origin.replace(/^https?/, 'https')), { status: 404 }],
+      [moved(home), { status: 404 }],
+      [null, { status: 404 }],
+    ]
+    // Une préproduction en ligne n’est jamais explorée sous sa propre adresse.
+    for (const seed of network === 'public' ? [home] : [home, origin + '/'])
+      for (const args of cases) {
+        const result = await visit(seed, ...args)
+        if (typeof result === 'string' || failure(result)) refusals++
+        else assert.deepEqual(await send('insights', { data: result }), insights(result))
+        visits++
+      }
+  }
+  assert.equal(visits, 5 * 18)
+  assert.ok(refusals > 20 && refusals < 50, 'refus · ' + refusals)
+  return visits
+}
+
+// Le premier audit d’un serveur ajoute une colonne à l’historique. Chaque moteur relit l’autre.
+async function servedHistory(dir, send, file) {
+  const [local, other] = places
+  const get = async (url) =>
+    url.endsWith('/robots.txt') ? { status: 404 } : { status: 200, body: '<title>Page</title>' }
+  const node = join(dir, 'serveurs-node.sqlite')
+  const rows = (path) => withHistory(path, (h) => h.list().map((row) => ({ ...row })))
+  const audits = []
+  for (const [minute, server] of [undefined, local, other, undefined, local].entries()) {
+    const data = await crawlWithTransport(home, get, { server })
+    audits.push({ ...data, created: `2026-12-26T10:0${minute}:00.000Z` })
+  }
+  for (const data of audits) {
+    const id = await send('archive', { data })
+    assert.equal(
+      withHistory(node, (h) => h.archive(data)),
+      id,
+    )
+    assert.deepEqual(
+      withHistory(file, (h) => h.read(id)),
+      data,
+    )
+  }
+  const expected = rows(node)
+  assert.deepEqual(
+    expected.map((row) => row.server),
+    audits.map((data) => data.server?.origin).reverse(),
+  )
+  assert.deepEqual(rows(file), expected)
+  assert.deepEqual(await send('list'), expected)
+  assert.deepEqual(await send('importList'), expected)
+  for (const server of [undefined, local.origin, other.origin, 'http://localhost:4000'])
+    for (const before of [1, 2, 3, 4, 5, 6])
+      assert.equal(
+        await send('baseline', { seed: home, before, server }),
+        withHistory(node, (h) => h.baseline(home, false, before, server)) ?? null,
+      )
 }
 
 async function sample(file, send) {
@@ -256,26 +371,28 @@ async function resume(file, checkpoint, send) {
 }
 
 // Une visite avec contrôle des fichiers, suspendue par un moteur et terminée par l’autre.
-async function resumeResources(checkpoint, send) {
+async function resumeResources(checkpoint, send, server) {
   const { robots, pages, files, expected } = shared.resources
-  const seed = 'https://exemple.test/'
-  const site = { [seed + 'robots.txt']: { status: 200, body: robots } }
-  for (const [path, body] of Object.entries(pages)) site[seed + path] = { status: 200, body }
-  for (const [path, reply] of Object.entries(files)) site[seed + path] = reply
+  const seed = home
+  const from = server ? server.origin + '/' : seed
+  const site = { [from + 'robots.txt']: { status: 200, body: robots } }
+  for (const [path, body] of Object.entries(pages)) site[from + path] = { status: 200, body }
+  for (const [path, reply] of Object.entries(files)) site[from + path] = reply
   const get = async (url) => {
     if (!site[url]) throw new Error('Aucune réponse')
     return site[url]
   }
-  const args = [seed, 20, { javascript: false, resources: true }]
+  const args = [seed, 20, { javascript: false, resources: true, server }]
   const reference = await same(send, args, get)
-  assert.deepEqual(
-    reference.pages.map((page) => page.resources),
-    expected,
-  )
+  if (!server)
+    assert.deepEqual(
+      reference.pages.map((page) => page.resources),
+      expected,
+    )
   const partial = await send('scan', { args, site, checkpoint: true, pause: 1 })
-  assert.deepEqual([partial.total, partial.resources], [1, true])
+  assert.deepEqual([partial.total, partial.resources, partial.server], [1, true, server])
   assert.deepEqual(pending(checkpoint), partial)
-  const node = await crawlWithTransport(seed, get, { checkpoint, resources: true })
+  const node = await crawlWithTransport(seed, get, { checkpoint, resources: true, server })
   assert.deepEqual({ ...node, created: reference.created }, reference)
   for (const suffix of ['', '-wal', '-shm']) await rm(checkpoint + suffix, { force: true })
   const controller = new AbortController()
@@ -284,6 +401,7 @@ async function resumeResources(checkpoint, send) {
     crawlWithTransport(seed, get, {
       checkpoint,
       resources: true,
+      server,
       signal,
       onPage: () => controller.abort(),
     }),
@@ -340,9 +458,15 @@ try {
     return signals(send)
   })
   await withRust(resumeFile, (send) => resume(resumeFile, join(dir, 'resume.pending.sqlite'), send))
-  await withRust(join(dir, 'files.sqlite'), (send) =>
-    resumeResources(join(dir, 'files.pending.sqlite'), send),
-  )
+  for (const [i, server] of [undefined, ...places].entries())
+    await withRust(join(dir, `files-${i}.sqlite`), (send) =>
+      resumeResources(join(dir, `files-${i}.pending.sqlite`), send, server),
+    )
+  const served = join(dir, 'serveurs.sqlite')
+  const servedVisits = await withRust(served, async (send) => {
+    await servedHistory(dir, send, served)
+    return servers(send)
+  })
   const totals = await withRust(volumeFile, (send) => volume(volumeFile, send))
   console.log(
     JSON.stringify(
@@ -353,6 +477,7 @@ try {
         transport: 'offline',
         demoPages: 24,
         sharedDocuments: documents,
+        servedVisits,
         resumedAt: 7,
         ...totals,
         millisecondsIncludingIPC: timings,

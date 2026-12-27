@@ -161,6 +161,16 @@ test('the AI prompt contains the question and verified counts without any page o
     stats: Object.fromEntries(keys.map((key) => [labels[key], groups[key].length])),
     tronqué: true,
   })
+  // Un serveur est signalé à l’IA sans son adresse.
+  const origin = 'http://secret-host.local:4999'
+  for (const [network, place] of [
+    ['local', 'un serveur local'],
+    ['private', 'une préproduction'],
+  ] as const) {
+    const served = promptFor({ ...snapshot, server: { origin, network } }, question)
+    assert.ok(served.includes(`Pages lues sur ${place}, pas sur le site en ligne.`))
+    assert.doesNotMatch(served, /secret|4999|https?:\/\//i)
+  }
 })
 
 test('SQLite history persists independent snapshots, newest first, and deletes only the selected entry', async (t) => {

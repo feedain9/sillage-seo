@@ -239,10 +239,22 @@ fn fingerprints<'a>(pages: &[Page<'a>]) -> (usize, Vec<Group<'a>>) {
     (hashed, groups)
 }
 
-fn coverage(graph: &Graph<'_>, seed: &str, sitemap: &Value) -> Result<Value, String> {
+/// Toutes les pages d’un serveur portent noindex. La directive vise ce serveur, pas une page.
+/// Une page lue seule ne permet pas de le dire. Même règle que sealed dans src/technical-server.ts.
+fn sealed(graph: &Graph<'_>, server: &Value) -> bool {
+    let html = |page: &&Page| {
+        page.status() == Some(200) && page.content_type.to_ascii_lowercase().contains("html")
+    };
+    let mut pages = graph.pages.iter().filter(html);
+    !server.is_null() && pages.clone().count() > 1 && pages.all(|page| page.noindex)
+}
+
+fn coverage(graph: &Graph<'_>, data: &Value) -> Result<Value, String> {
+    let sitemap = &data["sitemap"];
     if sitemap.is_null() {
         return Ok(Value::Null);
     }
+    let excluded = sealed(graph, &data["server"]);
     let mut listed = HashSet::new();
     let mut unverified = Vec::new();
     let mut issues = Vec::new();
@@ -261,10 +273,10 @@ fn coverage(graph: &Graph<'_>, seed: &str, sitemap: &Value) -> Result<Value, Str
             unverified.push(url);
             continue;
         };
-        if status >= 300 || page.noindex {
+        if status >= 300 || (page.noindex && !excluded) {
             issues.push(url);
         }
-        if url != seed && page.document() && !graph.linked[i] {
+        if data["seed"] != url && page.document() && !graph.linked[i] {
             orphans.push(url);
         }
     }
@@ -299,7 +311,7 @@ pub fn insights(data: &Value) -> Result<Value, String> {
     report["loops"] = loops;
     report["hashed"] = json!(hashed);
     report["duplicates"] = json!(duplicates);
-    report["sitemap"] = coverage(&graph, seed, &data["sitemap"])?;
+    report["sitemap"] = coverage(&graph, data)?;
     Ok(report)
 }
 
@@ -465,6 +477,28 @@ mod tests {
                 "errors":["Fichier illisible"],"skipped":1,"files":2
             })
         );
+    }
+
+    #[test]
+    fn a_noindex_set_on_a_whole_server_is_not_a_sitemap_issue() {
+        let mut data = json!({
+            "seed": SEED,
+            "pages": [
+                page("", json!({"noindex": true, "links": [url("a")]})),
+                page("a", json!({"noindex": true})),
+                page("b.pdf", json!({"contentType": "application/pdf"})),
+            ],
+            "sitemap": {"urls": [SEED, url("a")], "files": 1, "skipped": 0, "errors": []}
+        });
+        let issues = |data: &Value| insights(data).unwrap()["sitemap"]["issues"].clone();
+        assert_eq!(issues(&data), json!([SEED, url("a")]));
+        data["server"] = json!({"origin": "http://localhost:3000", "network": "local"});
+        assert_eq!(issues(&data), json!([]));
+        data["pages"][0]["noindex"] = json!(false);
+        assert_eq!(issues(&data), json!([url("a")]));
+        // Une seule page ne dit pas si la directive vise tout le serveur.
+        data["pages"] = json!([page("", json!({"noindex": true}))]);
+        assert_eq!(issues(&data), json!([SEED]));
     }
 
     #[test]

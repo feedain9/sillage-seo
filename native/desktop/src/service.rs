@@ -1,6 +1,7 @@
 //! A single request owns its Node subprocess. No HTTP listener, shell or user-supplied path.
 use crate::{Paths, Result, INVALID};
 use serde_json::{json, Value};
+use sillage_core::history::Series;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -119,6 +120,9 @@ pub fn call(
     search.extend(
         ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(std::path::PathBuf::from),
     );
+    // Une fenêtre d’essai ne trouve ni Codex ni Claude Code. Leurs comptes n’y servent pas.
+    #[cfg(feature = "test-webview")]
+    let search = ["/usr/bin"];
     command.env("PATH", std::env::join_paths(search).map_err(|_| FAILED)?);
     let mut child = command.spawn().map_err(|_| FAILED)?;
     let result = (|| -> Result<Value> {
@@ -128,10 +132,12 @@ pub fn call(
         job.check()?;
         job.send(&request)?;
         let id = request["args"][0].as_i64();
+        let data = &request["data"];
         let baseline = if op == "ask" {
             Some((
-                request["data"]["seed"].as_str().ok_or(INVALID)?.to_string(),
-                request["data"]["javascript"].as_bool().unwrap_or(false),
+                data["seed"].as_str().ok_or(INVALID)?.to_string(),
+                data["javascript"].as_bool().unwrap_or(false),
+                data["server"]["origin"].as_str().map(String::from),
             ))
         } else {
             None
@@ -150,8 +156,13 @@ pub fn call(
             let value = msg["value"].take();
             match msg["event"].as_str() {
                 Some("previous") if op == "ask" => {
-                    let (seed, js) = baseline.as_ref().ok_or(INVALID)?;
-                    let previous = paths.previous(id.ok_or(INVALID)?, seed, *js)?;
+                    let (seed, javascript, server) = baseline.as_ref().ok_or(INVALID)?;
+                    let series = Series {
+                        seed,
+                        javascript: *javascript,
+                        server: server.as_deref(),
+                    };
+                    let previous = paths.previous(id.ok_or(INVALID)?, &series)?;
                     job.send(&json!({"value":previous}))?;
                 }
                 Some("error") => {

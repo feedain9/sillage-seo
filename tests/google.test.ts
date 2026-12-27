@@ -11,11 +11,12 @@ import {
   googleLocalAnswer,
   googleMetrics,
   googlePreview,
+  isDemo,
   parseGoogleCommand,
   validateGoogleRequest,
 } from '../src/google.ts'
 import type { GoogleRequest } from '../src/google-types.ts'
-import type { Crawl, Page } from '../src/types.ts'
+import type { Crawl, Page, Server } from '../src/types.ts'
 
 const seed = 'https://boutique.example.org/'
 const pages: Page[] = ['', 'fiche', 'fiche?code=prive', 'erreur', 'fichier.pdf'].map((path, i) => ({
@@ -288,6 +289,34 @@ test('le compte de service signe uniquement les droits demandés et ignore toute
   assert.doesNotMatch(String(auth.init.body), /PRIVATE KEY/)
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE KEY|access-test|gserviceaccount/)
 })
+test('l’audit d’un serveur ne passe pas pour la démo et ne révèle pas son nom à Google', async () => {
+  const at = (origin: string, server: Server): Crawl => ({
+    ...site,
+    seed: origin + '/',
+    pages: pages.map((page) => ({ ...page, url: page.url.replace(seed, origin + '/') })),
+    server,
+  })
+  const { send, calls } = mocked(() => Response.json({}))
+  for (const origin of [
+    'http://boutique.test',
+    'https://interne.example.org',
+    'http://10.0.0.5:8080',
+    'http://[::1]:3000',
+  ]) {
+    const data = at(origin, { origin, network: 'private' })
+    const report = emptyGoogleReport(data)
+    assert.deepEqual([isDemo(data), report.demo], [false, false], origin)
+    assert.throws(() => demoGoogleReport(data), /Exemple disponible/)
+    await assert.rejects(collectGoogle(data, report, all, access, signal, send), /sites publics/)
+  }
+  assert.equal(calls.length, 0)
+  // Avec l’adresse du site, les pages gardent leurs clics. PageSpeed lit toujours la version en ligne.
+  const local = { origin: 'http://localhost:3000', network: 'local' } as const
+  const preview = googlePreview({ ...site, server: local }, all, false, true)
+  assert.match(preview, /mesure la version en ligne, pas http:\/\/localhost:3000\./)
+  assert.doesNotMatch(googlePreview(site, all, false, true), /version en ligne/)
+})
+
 test('les domaines .test restent hors ligne et les exemples sont identifiés jusque dans le chat et les exports', async () => {
   const data = await demo()
   const sample = demoGoogleReport(data, period)

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { graphIndex, insights } from '../src/insights.ts'
 import type { Crawl, Page } from '../src/types.ts'
+import { useEscape } from './use-escape.ts'
 import './map.css'
 
 const modes = {
@@ -652,14 +653,7 @@ export function MapScreen({ data, nativeReport, initial = 'graph', startUrl, clo
     setMode('graph')
     if (url !== current) setTrail((old) => [...old.slice(-99), url])
   }
-  useEffect(() => {
-    function dismiss(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !(event.target instanceof HTMLInputElement && event.target.value))
-        close()
-    }
-    document.addEventListener('keydown', dismiss)
-    return () => document.removeEventListener('keydown', dismiss)
-  }, [close])
+  useEscape(close)
   const shared = { graph, report, inspect, center }
   return (
     <div className="app atlas">

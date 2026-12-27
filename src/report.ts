@@ -1,6 +1,7 @@
 import { audit, type Filter } from './audit.ts'
 import { partialReasons } from './coverage.ts'
 import { blockedForSearch, geoAudit, geoBots, indexLabels, type GeoRow } from './geo.ts'
+import { sealed, serverNotes } from './technical-server.ts'
 import type { Crawl } from './types.ts'
 
 export const reportSections = {
@@ -182,8 +183,11 @@ export function reportModel(data: Crawl, options: ReportOptions) {
   }
   if (show('seo') || actionsOnly) {
     const groups = audit(data).groups
+    // Une directive posée sur tout un serveur ne concerne aucune page en particulier.
+    const excluded = sealed(data)
     for (const [key, priority, label, action] of checks)
-      for (const page of groups[key]) add(page.url, priority, label, action)
+      if (key !== 'noindex' || !excluded)
+        for (const page of groups[key]) add(page.url, priority, label, action)
   }
   for (const row of geo?.rows ?? []) {
     if (row.document?.invalidJson)
@@ -266,6 +270,7 @@ export function reportModel(data: Crawl, options: ReportOptions) {
           : 'HTML initial',
     scope: scope.pages.length + ' URL sur ' + data.pages.length + ' · ' + filters.join(' · '),
     coverage,
+    server: serverNotes(data).join(' '),
     summary: show('summary')
       ? ([
           ['URL retenues', scope.pages.length],
@@ -352,7 +357,7 @@ export function reportHtml(data: Crawl, options: ReportOptions): string {
 <title>Rapport d’audit${client} · ${escape(model.agency)}</title><style>${sheet}</style></head>
 <body><header><p class="kicker">${escape(model.agency)}</p><h1>Rapport d’audit${client}</h1>
 <p>${escape(model.site)}</p><p class="muted">${escape(model.created)} · Règles ${escape(model.rules)} · ${model.mode}</p>
-<strong>${escape(model.coverage)}</strong><p>${escape(model.scope)}</p></header>
+<strong>${escape(model.coverage)}</strong><p>${escape(model.scope)}</p>${model.server ? `<p>${escape(model.server)}</p>` : ''}</header>
 ${model.summary ? `<h2>Synthèse</h2><div class="metrics">${model.summary.map(([k, n]) => `<p><strong>${n}</strong>${k}</p>`).join('')}</div>` : ''}
 ${geoSummary}
 ${model.showRows ? `<p class="muted">La priorité filtre les constats et les actions. Les totaux de synthèse et GEO portent sur le périmètre URL.</p>` : ''}

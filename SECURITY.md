@@ -14,3 +14,7 @@
 - Les étapes minimales pour reproduire le problème dans un environnement autorisé avec des données fictives.
 
 Remplacez les noms de domaine, chemins et paramètres réels, même si les paramètres sont masqués dans un rapport de comparaison. Les audits bruts, la base SQLite, les captures d’écran et les journaux des connecteurs peuvent contenir des informations confidentielles. Ne joignez aucun fichier client, cookie, jeton ou identifiant de connexion.
+
+## Avant de signaler
+
+Le [modèle de menace](docs/SECURITY.md) dit ce que Sillage protège, ce que chaque protection laisse passer et les risques déjà acceptés.

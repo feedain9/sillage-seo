@@ -895,5 +895,81 @@
         "external": 0
       }
     ]
-  }
+  },
+  "served": [
+    {
+      "name": "adresses écrites en entier par un serveur local",
+      "html": "<link rel=canonical href='http://localhost:3000/'><meta property=og:url content='http://localhost:3000/'><link rel=alternate hreflang=fr href='http://localhost:3000/'><a href='http://localhost:3000/guide'>Guide du thé</a><img src='http://127.0.0.1:3000/a.png'><form action='//localhost:3000/envoi'></form>",
+      "page": {
+        "canonical": "https://exemple.test/",
+        "links": ["https://exemple.test/guide"],
+        "serverUrls": true
+      },
+      "technical": {
+        "ogUrl": "same",
+        "hreflang": [{ "lang": "fr", "url": "https://exemple.test/" }],
+        "localUrls": 3,
+        "insecureLinks": 0,
+        "insecureResources": 0,
+        "insecureForms": 0
+      },
+      "sources": 0
+    },
+    {
+      "name": "adresses relatives d’un serveur local",
+      "html": "<link rel=canonical href='/'><a href='/guide'>Guide du thé</a><img src='a.png'><form action='/envoi'></form>",
+      "page": {
+        "canonical": "https://exemple.test/",
+        "links": ["https://exemple.test/guide"],
+        "serverUrls": null
+      },
+      "technical": { "localUrls": 0 },
+      "sources": 0
+    },
+    {
+      "name": "autres services de cet ordinateur",
+      "html": "<a href='http://localhost:4999/admin'>Administration</a><script src='http://localhost:24678/client.js'></script><img src='http://images.test/a.png'>",
+      "page": { "links": [], "serverUrls": null },
+      "technical": { "localUrls": 2, "insecureResources": 1 },
+      "sources": 0
+    },
+    {
+      "name": "base écrite avec l’adresse du serveur",
+      "html": "<base href='http://localhost:3000/fr/'><a href='the'>Thé vert</a><a href='//localhost:3000/cafe'>Café</a>",
+      "page": { "links": ["https://exemple.test/fr/the", "https://exemple.test/cafe"] },
+      "technical": { "localUrls": 2 },
+      "sources": 0
+    },
+    {
+      "name": "préproduction en ligne",
+      "server": { "origin": "https://preprod.exemple.test", "network": "public" },
+      "html": "<link rel=canonical href='https://preprod.exemple.test/'><a href='https://preprod.exemple.test/a'>Page A</a><a href='http://localhost:3000/oubli'>Oubli</a><img src='http://localhost:3000/a.png'>",
+      "page": {
+        "canonical": "https://exemple.test/",
+        "links": ["https://exemple.test/a"],
+        "serverUrls": true
+      },
+      "technical": { "localUrls": 2, "insecureResources": 0 },
+      "sources": 0
+    },
+    {
+      "name": "citations du serveur, qui ne sont pas des sources externes",
+      "html": "<blockquote cite='http://localhost:3000/source'>Extrait</blockquote><p><a href='https://tiers.test/etude'>Étude</a></p>",
+      "page": { "links": [] },
+      "technical": { "localUrls": 0 },
+      "sources": 1
+    },
+    {
+      "name": "serveur exploré sous sa propre adresse",
+      "url": "http://localhost:3000/",
+      "html": "<link rel=canonical href='http://127.0.0.1:3000/'><a href='/guide'>Guide du thé</a><a href='http://localhost:3000/ancien'>Ancien guide</a>",
+      "page": {
+        "canonical": "http://localhost:3000/",
+        "links": ["http://localhost:3000/guide", "http://localhost:3000/ancien"],
+        "serverUrls": true
+      },
+      "technical": { "localUrls": 1, "insecureResources": 0 },
+      "sources": 0
+    }
+  ]
 }

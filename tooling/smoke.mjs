@@ -1,5 +1,5 @@
 import { _electron as electron } from 'playwright-core'
-import { mkdtemp, rm, readFile } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
@@ -12,7 +12,10 @@ try {
   const built = process.argv[2]
   app = await electron.launch({
     executablePath: built ? resolve(built, 'Contents/MacOS/Sillage') : executable,
-    args: [...(built ? [] : [resolve('dist/app')]), '--user-data-dir=' + profile],
+    args: [
+      ...(built ? [] : ['-r', resolve('tooling/discret.cjs'), resolve('dist/app')]),
+      '--user-data-dir=' + profile,
+    ],
     env: { TMPDIR: profile, HOME: profile, PATH: '/usr/bin:/bin' },
     timeout: 20000,
   })
@@ -29,6 +32,19 @@ try {
   })
   win.setDefaultTimeout(5000)
   await win.getByText('maison-orme.test', { exact: true }).waitFor()
+  // Tapée dès que le champ existe, avant le premier audit, l’adresse reste en place.
+  await win.addInitScript(() => {
+    new MutationObserver((_, observer) => {
+      const field = document.querySelector('[aria-label="Adresse du site"]')
+      if (!field) return
+      observer.disconnect()
+      field.focus()
+      document.execCommand('insertText', false, 'exemple.test')
+    }).observe(document, { childList: true, subtree: true })
+  })
+  await win.reload()
+  await win.getByText('24 sur 24 URL').waitFor()
+  assert.equal(await win.getByLabel('Adresse du site').inputValue(), 'exemple.test')
   const shot = async (label) => {
     if (process.env.SILLAGE_SHOTS)
       await win.screenshot({
@@ -39,12 +55,18 @@ try {
   }
   await shot('accueil')
   const click = (name) => win.getByRole('button', { name, exact: true }).click()
+  // Un écran fermé rend le clavier au bouton qui l’a ouvert.
+  const returned = async (name) => {
+    const button = win.getByRole('button', { name, exact: true })
+    assert.ok(await button.evaluate((el) => el === document.activeElement), name)
+  }
   await click('Options du crawl')
   await win.getByLabel('Rendu JavaScript').check()
   await win.getByLabel('Sitemap XML').fill('/sitemap.xml')
   await win.getByLabel('Images, CSS et JavaScript').check()
   await shot('options')
   await click('Annuler')
+  await returned('Options du crawl')
   await click('Maillage')
   await win.getByRole('button', { name: 'Recentrer sur /collection', exact: true }).first().click()
   await win.locator('.mapCenter h2').getByText('/collection', { exact: true }).waitFor()
@@ -58,6 +80,7 @@ try {
   await win.getByRole('button', { name: 'Inspecter /livraison-impression' }).waitFor()
   await shot('sitemap')
   await click('Retour au crawl')
+  await returned('Maillage')
   await click('Y a-t-il des contenus dupliqués ?')
   await click('Voir les contenus dupliqués')
   await win.locator('.mapMain h2').getByText('2 pages au texte identique', { exact: true }).waitFor()
@@ -106,8 +129,11 @@ try {
   await win.getByRole('button', { name: 'CSV', exact: true }).click()
   await win.getByText('Rapport CSV exporté').waitFor()
   assert.match(await read('sillage-comparaison.csv'), /lampe-iris/)
+  // Le fichier remplacé était lisible par tout le Mac. L’export ne l’est plus.
+  await writeFile(join(profile, 'sillage-comparaison.json'), 'ancien', { mode: 0o644 })
   await win.getByRole('button', { name: 'JSON', exact: true }).click()
   await win.getByText('Rapport JSON exporté').waitFor()
+  assert.equal((await stat(join(profile, 'sillage-comparaison.json'))).mode & 0o777, 0o600)
   const report = JSON.parse(await read('sillage-comparaison.json'))
   assert.deepEqual(report.rule, saved)
   assert.equal(report.rows.length, 6)
@@ -116,6 +142,7 @@ try {
   await win.getByRole('button', { name: 'Comparer' }).click()
   await win.getByText('Régression détectée').waitFor()
   await win.keyboard.press('Escape')
+  await returned('Comparer')
   await win.getByLabel('Question', { exact: true }).fill('Quels liens vers des 404 sont nouveaux ?')
   await win.getByLabel('Question', { exact: true }).press('Enter')
   await win.getByText(/2 liens vers 1 cible/).waitFor()
@@ -131,9 +158,10 @@ try {
   await win.locator('.modelTabs').getByRole('button', { name: 'Codex' }).waitFor()
   await win.locator('.modelTabs').getByRole('button', { name: 'Claude Code' }).waitFor()
   await win.keyboard.press('Escape')
-  await win.getByLabel('Adresse du site').fill('http://127.0.0.1/')
+  // Un serveur de ce Mac s’explore. L’adresse où un hébergeur range ses clés reste refusée.
+  await win.getByLabel('Adresse du site').fill('http://169.254.169.254/')
   await win.getByText('Lancer le crawl').click()
-  await win.getByText('Seules les adresses publiques sont autorisées.').waitFor()
+  await win.getByText('ne peut pas être explorée').waitFor()
   if (process.env.SILLAGE_LIVE_TEST === '1') {
     await win.getByLabel('Adresse du site').fill('https://www.iana.org/')
     await win.getByLabel('Limite du crawl').selectOption('1')

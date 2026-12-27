@@ -1,5 +1,6 @@
 //! Extraction SEO à partir du HTML reçu. Seule l'empreinte du texte normalisé
 //! est conservée dans la capture, avec les compteurs et métadonnées publics.
+use crate::server::{home, Links};
 use crate::similarity::fingerprint;
 use ego_tree::{iter::Edge, NodeRef};
 use regex::Regex;
@@ -145,24 +146,33 @@ pub fn header_directive(value: &str, wanted: &str) -> bool {
     })
 }
 
-fn resolve(base: &Url, raw: &str) -> Option<Url> {
+/// Adresse de la page, base de ses liens, et serveur exploré à la place du site.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    page: &'a Url,
+    base: &'a Url,
+    server: Option<&'a Links>,
+}
+
+fn resolve(at: Place, raw: &str) -> Option<Url> {
     if raw.is_empty() || !within_url_limit(raw) {
         return None;
     }
-    let mut url = base.join(raw).ok()?;
+    let url = at.base.join(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
     {
         return None;
     }
+    let mut url = home(at.server, url);
     url.set_fragment(None);
     Some(url)
 }
 
-fn target(base: &Url, raw: Option<&str>) -> Option<Url> {
+fn target(at: Place, raw: Option<&str>) -> Option<Url> {
     let raw = raw.filter(|s| !s.trim_matches(space).is_empty())?;
-    resolve(base, raw).filter(|url| within_url_limit(url.as_str()))
+    resolve(at, raw).filter(|url| within_url_limit(url.as_str()))
 }
 
 fn is_html(el: &Element) -> bool {
@@ -272,7 +282,7 @@ pub fn extract(page: &mut Value, html: &str, reasons: &mut BTreeSet<String>) -> 
         .and_then(|s| Url::parse(s).ok())
         .filter(|url| matches!(url.scheme(), "http" | "https"))
         .ok_or("URL de page invalide.")?;
-    extract_at(page, html, reasons, &url).map(|_| ())
+    extract_at(page, html, reasons, &url, None).map(|_| ())
 }
 
 pub(crate) fn extract_at(
@@ -280,6 +290,8 @@ pub(crate) fn extract_at(
     html: &str,
     reasons: &mut BTreeSet<String>,
     url: &Url,
+    // Présent quand un serveur local ou une préproduction répond à la place du site.
+    server: Option<&Links>,
 ) -> Result<technical::Found, String> {
     if html.len() > 2 * 1024 * 1024 {
         return Err("Document de plus de 2 Mio.".into());
@@ -321,8 +333,12 @@ pub(crate) fn extract_at(
         if !is_html(el) {
             continue;
         }
-        let from = base.as_ref().unwrap_or(url);
-        technical.inspect(el, from, url, body);
+        let at = Place {
+            page: url,
+            base: base.as_ref().unwrap_or(url),
+            server,
+        };
+        technical.inspect(el, at, body);
         if id.is_some_and(|id| APP_ROOTS.contains(&id)) || el.name() == "app-root" {
             containers += 1;
             technical.empty_app |= containers <= MAX_CONTAINERS && node_text(node).is_empty();
@@ -331,7 +347,7 @@ pub(crate) fn extract_at(
             "body" => body = true,
             "base" if base.is_none() => {
                 if let Some(href) = el.attr("href") {
-                    base = Some(target(url, Some(href)).unwrap_or_else(|| url.clone()));
+                    base = Some(technical.base(href, at));
                 }
             }
             "title" if title.is_empty() => title = node_text(node),
@@ -353,9 +369,10 @@ pub(crate) fn extract_at(
                 }
             }
             "link" if canonical.is_empty() && token(el.attr("rel"), "canonical") => {
-                if let Some(href) = target(from, el.attr("href")) {
+                if let Some(href) = target(at, el.attr("href")) {
                     canonical = href.into();
                 }
+                technical.announce(el.attr("href").unwrap_or_default(), at);
             }
             tag @ ("a" | "area") => {
                 if let Some(name) = el.attr("name").filter(|s| tag == "a" && !s.is_empty()) {
@@ -364,8 +381,8 @@ pub(crate) fn extract_at(
                 let Some(raw) = el.attr("href") else {
                     continue;
                 };
-                technical.link(raw, from, url);
-                let Some(href) = target(from, Some(raw)).filter(|href| href.origin() == origin)
+                technical.link(raw, at);
+                let Some(href) = target(at, Some(raw)).filter(|href| href.origin() == origin)
                 else {
                     continue;
                 };
@@ -403,8 +420,16 @@ pub(crate) fn extract_at(
     page["h1"] = Value::Array(headings);
     page["links"] = Value::Array(links);
     page["technical"] = serde_json::json!(technical);
+    if technical.served {
+        page["serverUrls"] = true.into();
+    }
     if page["geo"].is_object() && page["status"] == 200 {
-        let (data, editorial) = geo::collect(&document, &origin, base.as_ref().unwrap_or(url));
+        let at = Place {
+            page: url,
+            base: base.as_ref().unwrap_or(url),
+            server,
+        };
+        let (data, editorial) = geo::collect(&document, &origin, at);
         page["geo"]["document"] = data;
         page["similarity"] = fingerprint(&nfc(editorial)).into();
     }
@@ -497,6 +522,33 @@ mod tests {
             fixture["similarity"]["expected"]["base"]
         );
         assert_eq!(parse("<p>Bref</p>")["similarity"], "");
+    }
+
+    #[test]
+    fn every_shared_server_page_gives_the_same_addresses_as_node() {
+        let fixture = fixture();
+        let served = fixture["served"].as_array().unwrap();
+        assert_eq!(served.len(), 7);
+        for case in served {
+            let local = json!({"origin": "http://localhost:3000", "network": "local"});
+            let server = serde_json::from_value(case.get("server").unwrap_or(&local).clone());
+            let url = case["url"].as_str().unwrap_or("https://exemple.test/");
+            let (url, links) = crate::server::served(url, &server.unwrap()).unwrap();
+            let mut result = page();
+            result["url"] = url.as_str().into();
+            let html = case["html"].as_str().unwrap();
+            let mut reasons = BTreeSet::new();
+            extract_at(&mut result, html, &mut reasons, &url, Some(&links)).unwrap();
+            assert!(valid(&result), "{}", case["name"]);
+            let sources = &result["geo"]["document"]["sources"];
+            assert_eq!(sources, &case["sources"], "{}", case["name"]);
+            for (actual, expected) in [(&result["technical"], "technical"), (&result, "page")] {
+                for (key, value) in case[expected].as_object().unwrap() {
+                    let found = actual.get(key).unwrap_or(&Value::Null);
+                    assert_eq!(found, value, "{} · {key}", case["name"]);
+                }
+            }
+        }
     }
 
     #[test]

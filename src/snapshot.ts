@@ -11,7 +11,7 @@ import {
   variantUrl,
 } from './technical-collect.ts'
 import { readFile, stat } from 'node:fs/promises'
-import type { Crawl, TechnicalPage } from './types.ts'
+import type { Crawl, Server, TechnicalPage } from './types.ts'
 
 export async function jsonFile(path: string, limit: number, label: string): Promise<unknown> {
   const file = await stat(path).catch(() => null)
@@ -33,6 +33,18 @@ function urlOf(value: unknown): URL | null {
   if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null
   return url
 }
+
+const networks: unknown[] = ['local', 'private', 'public'] satisfies Server['network'][]
+/** Serveur exploré à la place du site en ligne. Son absence désigne le site lui-même. */
+function validServer(value: unknown) {
+  return (
+    record(value) &&
+    urlOf(value.origin)?.origin === value.origin &&
+    networks.includes(value.network) &&
+    optional(value.declared)
+  )
+}
+const optional = (value: unknown) => value === undefined || value === true
 
 function bounded(value: unknown, min: number, max: number) {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
@@ -107,8 +119,9 @@ function validTechnical(value: unknown, links: number): boolean {
 
 /** Relevés facultatifs d’une page. Leur absence reste inconnue, leur altération est refusée. */
 export function validSignals(page: Record<string, unknown>, links: number): boolean {
-  const { geo, technical, http, similarity, searchBlocked, resources, site } = page
+  const { geo, technical, http, similarity, searchBlocked, resources, site, serverUrls } = page
   return (
+    optional(serverUrls) &&
     (geo === undefined || isGeo(geo)) &&
     (technical === undefined || validTechnical(technical, links)) &&
     (http === undefined ||
@@ -130,7 +143,8 @@ export function validSignals(page: Record<string, unknown>, links: number): bool
       (record(site) &&
         bounded(site.robots, 200, 999) &&
         bounded(site.invalid, 0, maxCount) &&
-        bounded(site.sitemaps, 0, maxCount)))
+        bounded(site.sitemaps, 0, maxCount) &&
+        optional(site.closed)))
   )
 }
 
@@ -154,6 +168,7 @@ export function isCrawl(data: unknown): data is Crawl {
     return false
 
   if (data.javascript !== undefined && typeof data.javascript !== 'boolean') return false
+  if (data.server !== undefined && !validServer(data.server)) return false
   if (data.sitemap !== undefined) {
     const xml = data.sitemap
     if (

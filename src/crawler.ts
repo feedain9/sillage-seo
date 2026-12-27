@@ -1,33 +1,29 @@
-import { lookup, type LookupAddress } from 'node:dns'
-import * as http from 'node:http'
-import * as https from 'node:https'
-import { isIP, type LookupFunction } from 'node:net'
-import { setTimeout as sleep } from 'node:timers/promises'
-import ipaddr from 'ipaddr.js'
 import robotsParser from 'robots-parser'
+import { servedUrl, startUrl } from './address.ts'
 import { Checkpoint, pageBudget, rulesVersion, type Job } from './checkpoint.ts'
 import { nativeFrontier, type FrontierRequest } from './frontier.ts'
-import {
-  checkEncoding,
-  checkSize,
-  failureOf,
-  inflate,
-  isGzip,
-  isHtml,
-  maxBytes,
-  mediaType,
-  redirectCodes,
-  SizeError,
-} from './decode.ts'
+import { BodyError, failureOf, isGzip, isHtml, maxBytes, mediaType, redirectCodes } from './decode.ts'
 import { readSitemap } from './sitemap.ts'
 import { blockedEngines, botRules } from './geo-collect.ts'
-import { extract, headerDirective, resolveUrl } from './extract.ts'
+import { emptyPage, extract, headerDirective } from './extract.ts'
 import { resourceChecker } from './resource-check.ts'
-import type { Crawl, Page, PageHttp } from './types.ts'
+import { departure, ServerError, silence } from './server.ts'
+import {
+  bot,
+  deadline,
+  transport,
+  type RawTransport,
+  type Read,
+  type ReadResource,
+} from './transport.ts'
+import type { Crawl, Page, PageHttp, Server } from './types.ts'
+import { mapping, resolveUrl, type Home } from './urls.ts'
 
-const bot = 'SillageBot'
+export type { ReadResource, Transport } from './transport.ts'
 
 export type CrawlOptions = {
+  /** Serveur local ou préproduction, situé par locate(). Il reçoit toutes les requêtes. */
+  server?: Server
   frontier?: FrontierRequest
   limit?: number
   signal?: AbortSignal
@@ -41,167 +37,25 @@ export type CrawlOptions = {
   /** Contrôler aussi les images, feuilles de style et scripts du même site. */
   resources?: boolean
   onResource?: (url: string) => void
-  render?: (url: string, html: string, signal: AbortSignal, read: ReadResource) => Promise<string>
+  /** Attente d’un serveur local ou privé qui redémarre, en millisecondes. 15 secondes par défaut. */
+  restart?: number
+  render?: (
+    url: string,
+    html: string,
+    signal: AbortSignal,
+    read: ReadResource,
+    budget: RenderBudget,
+  ) => Promise<string>
 }
 
-// ms mesure l’attente des en-têtes. Une simulation n’a aucun délai réel à déclarer.
-type Reply<T> = {
-  status: number
-  headers?: Record<string, string | undefined>
-  body?: T
-  ms?: number
-}
-type Resource = { status: number; headers: Record<string, string>; body: string }
-export type ReadResource = (url: string) => Promise<Resource>
-export type Transport<T = string> = (url: string, signal: AbortSignal) => Promise<Reply<T>>
-type RawTransport = Transport<string | Uint8Array>
-/** file ne sert qu’à lire les en-têtes d’une image, d’une feuille de style ou d’un script. */
-type Kind = 'html' | 'resource' | 'sitemap' | 'file'
-
-function publicAddress(address: string): boolean {
-  if (!isIP(address) || address.includes('%')) return false
-  const ip = ipaddr.parse(address)
-  // Refuse mapped IPv4, translation prefixes and IPv6 outside global unicast 2000::/3.
-  return ip.range() === 'unicast' && (ip.kind() === 'ipv4' || ip.toByteArray()[0] >> 5 === 1)
-}
-
-export function onlyPublicAddresses(records: LookupAddress[]): boolean {
-  return records.length > 0 && records.every((record) => publicAddress(record.address))
-}
-
-// Validate the answers *inside* the socket's lookup. There is no second DNS resolution
-// between the check and the connection. Node keeps the original hostname for TLS.
-const publicLookup: LookupFunction = (hostname, options, done) => {
-  lookup(hostname, { all: true }, (error, records) => {
-    if (error) return done(error, '')
-    if (!onlyPublicAddresses(records)) return done(new Error('Adresse non publique'), '')
-    if (options.all) return done(null, records)
-    done(null, records[0].address, records[0].family)
-  })
-}
-
-export function startUrl(seed: string): URL {
-  const url = resolveUrl(seed)
-  if (!url) throw new Error('Une URL HTTP ou HTTPS sans identifiants est requise.')
-  const hostname = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
-  // Literal IPs bypass Node's DNS callback.
-  if (
-    isIP(hostname)
-      ? !publicAddress(hostname)
-      : !hostname.includes('.') || /\.(localhost|local|internal|lan|home\.arpa)$/i.test(hostname)
-  ) {
-    throw new Error('Seules les adresses publiques sont autorisées.')
-  }
-  return url
-}
-
-const kept = [
-  'content-type',
-  'location',
-  'x-robots-tag',
-  'strict-transport-security',
-  'content-security-policy',
-  'x-content-type-options',
-  'x-frame-options',
-]
-const keptForFiles = [
-  'content-type',
-  'location',
-  'content-encoding',
-  'content-length',
-  'cache-control',
-  'expires',
-  'date',
-]
-
-// Une compression à la volée n’annonce aucune taille. Compter les octets reçus, sans les garder.
-async function measure(res: http.IncomingMessage) {
-  let size = 0
-  try {
-    for await (const chunk of res) {
-      size += chunk.length
-      if (size >= maxBytes) return String(maxBytes)
-    }
-    return String(size)
-  } catch {
-    return ''
-  }
-}
-
-async function receive(res: http.IncomingMessage, kind: Kind, ms: number): Promise<Reply<Uint8Array>> {
-  const status = res.statusCode ?? 0
-  const headers: Record<string, string> = {}
-  for (const key of kind === 'file' ? keptForFiles : kept) headers[key] = String(res.headers[key] ?? '')
-  if (kind === 'file') {
-    if (status >= 200 && status < 300) headers['content-length'] ||= await measure(res)
-    res.destroy()
-    return { status, headers, ms }
-  }
-  // Don't buffer downloads or redirect bodies. Only successful documents need parsing.
-  if (
-    status < 200 ||
-    status >= 300 ||
-    (kind === 'html' && !isHtml(mediaType(headers['content-type'])))
-  ) {
-    res.destroy()
-    return { status, headers, ms }
-  }
-  try {
-    const encoding = res.headers['content-encoding']
-    checkEncoding(encoding, kind !== 'resource')
-    if (encoding) headers['content-encoding'] = encoding
-    const chunks: Buffer[] = []
-    let size = 0
-    for await (const chunk of res) {
-      size += chunk.length
-      if (size > maxBytes) throw new SizeError('Document de plus de 2 Mio.')
-      chunks.push(chunk)
-    }
-    return { status, headers, body: Buffer.concat(chunks, size), ms }
-  } finally {
-    res.destroy()
-  }
-}
-
-function fetchPublic(url: string, signal: AbortSignal, kind: Kind): Promise<Reply<Uint8Array>> {
-  const client = url.startsWith('https:') ? https : http
-  const gzip =
-    kind === 'html' || kind === 'file' || (kind === 'sitemap' && !/\.gz$/i.test(new URL(url).pathname))
-  const start = performance.now()
-  return new Promise((resolve, reject) => {
-    const req = client.get(
-      url,
-      {
-        signal,
-        agent: false,
-        lookup: publicLookup,
-        headers: {
-          'User-Agent': bot + '/' + rulesVersion,
-          'Accept-Encoding': gzip ? 'gzip, identity' : 'identity',
-        },
-      },
-      (res) => receive(res, kind, Math.round(performance.now() - start)).then(resolve, reject),
-    )
-    req.on('error', reject)
-  })
-}
-
-function emptyPage(url: string, depth: number): Page {
-  return {
-    url,
-    depth,
-    status: null,
-    title: '',
-    description: '',
-    h1: [],
-    canonical: '',
-    noindex: false,
-    contentType: '',
-    redirect: '',
-    error: '',
-    links: [],
-  }
-}
+/** Ce que les scripts d’une page peuvent demander, et le temps qu’ils ont pour finir. */
+export type RenderBudget = { requests: number; bytes: number; ms: number }
+const mebi = 1024 * 1024
+// Un serveur de développement livre chaque module à part, sans le réduire.
+const renderBudget = (own: boolean): RenderBudget =>
+  own
+    ? { requests: 2000, bytes: 128 * mebi, ms: 60_000 }
+    : { requests: 12, bytes: 8 * mebi, ms: 24_000 }
 
 function pageHttp(headers: Record<string, string>, bytes: number, ms?: number): PageHttp {
   const value = (name: string) => (headers[name] ?? '').trim()
@@ -250,14 +104,11 @@ export function robotsReport(status: number, body: string): NonNullable<Page['si
   return { robots: status, invalid, sitemaps }
 }
 
-type Loaded = Resource & { bytes: number; ms?: number }
-type Read = (url: string, resource: boolean, signal?: AbortSignal) => Promise<Loaded>
-
 async function rulesFor(origin: string, read: Read) {
   const robots = origin + '/robots.txt'
   let url = robots
   for (let hop = 0; hop <= 5; hop++) {
-    const { status, headers, body } = await read(url, true)
+    const { status, headers, body } = await read(url, 'resource')
     if (status === 404 || status === 410 || (status >= 200 && status < 300)) {
       const text = status < 300 ? body : ''
       return { rules: robotsParser(robots, text), site: robotsReport(status, text) }
@@ -269,113 +120,31 @@ async function rulesFor(origin: string, read: Read) {
   return null
 }
 
-// A non-cooperative renderer must not keep an interrupted worker waiting forever.
-async function deadline<T>(
-  parent: AbortSignal | undefined,
-  ms: number,
-  work: (signal: AbortSignal) => Promise<T>,
-) {
-  parent?.throwIfAborted()
-  const controller = new AbortController()
-  const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal
-  const timer = setTimeout(
-    () => controller.abort(new DOMException('Délai dépassé', 'TimeoutError')),
-    ms,
-  )
-  const { promise, reject, resolve } = Promise.withResolvers<T>()
-  const cancel = () => reject(signal.reason)
-  signal.addEventListener('abort', cancel, { once: true })
-  try {
-    work(signal).then(resolve, reject)
-    return await promise
-  } finally {
-    clearTimeout(timer)
-    signal.removeEventListener('abort', cancel)
-    controller.abort()
-  }
-}
-
-function transport(
-  fixture: RawTransport | undefined,
-  trusted: (url: string) => boolean,
-  reasons: Set<string>,
-  signal?: AbortSignal,
-) {
-  let delay = 500
-  let lastRequest = -Infinity
-  let serial = Promise.resolve()
-  const request = (url: string, kind: Kind, scope = signal) => {
-    const task = serial.then(async () => {
-      scope?.throwIfAborted()
-      if (!trusted(url)) throw new Error('URL hors du périmètre du crawl.')
-      if (reasons.has('rate-limit') || reasons.has('unavailable')) throw new Error('Site indisponible.')
-      const wait = delay - (performance.now() - lastRequest)
-      if (!fixture && wait > 0) await sleep(wait, undefined, { signal: scope })
-      lastRequest = performance.now()
-      const result = await deadline(scope, 12_000, (stop) => (fixture ?? fetchPublic)(url, stop, kind))
-      // Un fichier en panne ne dit rien du site entier. resource-check.ts en tient compte.
-      if (kind !== 'file') {
-        if (result.status === 429) reasons.add('rate-limit')
-        if (result.status === 503) reasons.add('unavailable')
-      }
-      const headers: Record<string, string> = {}
-      for (const [key, value] of Object.entries(result.headers ?? {})) {
-        if (value !== undefined) headers[key.toLowerCase()] = value
-      }
-      const body = result.body ?? ''
-      checkSize(body)
-      return { status: result.status, headers, body, ms: result.ms }
-    })
-    // Chromium can ask for multiple resources at once. Pace every network request together.
-    serial = task.then(
-      () => {},
-      () => {},
-    )
-    return task
-  }
-  const read: Read = async (url, resource, scope) => {
-    const reply = await request(url, resource ? 'resource' : 'html', scope)
-    const { status, headers, ms } = reply
-    checkEncoding(headers['content-encoding'], !resource)
-    let { body } = reply
-    if (body.length && isGzip(headers['content-encoding']))
-      body = inflate(Buffer.from(body), 'Document décompressé de plus de 2 Mio.')
-    const bytes = Buffer.byteLength(body)
-    if (typeof body === 'string') return { status, headers, body, bytes, ms }
-    const charset = /charset\s*=\s*["']?([\w-]+)/i.exec(headers['content-type'] ?? '')?.[1]
-    const text = new TextDecoder(resource ? 'utf-8' : charset || 'utf-8').decode(body)
-    checkSize(text)
-    return { status, headers, body: text, bytes, ms }
-  }
-  return {
-    read,
-    readDocument: (url: string) => request(url, 'sitemap'),
-    readFile: (url: string) => request(url, 'file'),
-    setDelay: (value: number) => {
-      delay = Math.max(delay, value)
-    },
-  }
-}
-
+// Le rendu se fait à l’adresse du serveur, comme dans le navigateur de la personne.
 async function rendered(
   render: NonNullable<CrawlOptions['render']>,
   url: string,
   body: string,
   read: Read,
+  home: Home,
   allowed: (url: string) => boolean,
+  budget: RenderBudget,
   signal?: AbortSignal,
 ) {
-  return deadline(signal, 30_000, async (stop) => {
+  // Le moteur de rendu s’arrête de lui-même à la fin du temps prévu. Au-delà, il est abandonné.
+  return deadline(signal, budget.ms + 6000, async (stop) => {
     let requests = 0
     let bytes = 0
-    const html = await render(url, body, stop, async (target) => {
-      if (++requests > 16 || !allowed(target))
+    const load: ReadResource = async (raw) => {
+      const target = URL.parse(raw)
+      if (++requests > budget.requests || !target || !allowed(home(target).href))
         throw new Error('Ressource hors périmètre ou budget dépassé.')
-      const response = await read(target, true, stop)
+      const response = await read(home(target).href, 'script', stop)
       bytes += Buffer.byteLength(response.body)
-      if (bytes > 16 * 1024 * 1024) throw new Error('Budget de ressources dépassé.')
+      if (bytes > budget.bytes) throw new Error('Budget de ressources dépassé.')
       return response
-    })
+    }
+    const html = await render(url, body, stop, load, budget)
     if (typeof html !== 'string' || Buffer.byteLength(html) > maxBytes)
       throw new Error('Rendu trop volumineux.')
     return html
@@ -388,13 +157,19 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
     throw new Error('La limite doit être un entier de 1 à 10 000.')
   }
   signal?.throwIfAborted()
-  const start = startUrl(seed)
+  const { server } = options
+  const start = server ? servedUrl(seed, server) : startUrl(seed)
+  const links = mapping(start.origin, server)
+  // La personne explore son propre serveur. Son robots.txt décrit le site, sans lui en fermer l’accès.
+  const own = !!server && server.network !== 'public'
   const trusted = (url: string) => {
     if (typeof url !== 'string') return false
     const target = resolveUrl(url)
     return target?.origin === start.origin && target.href === url
   }
-  let sitemapUrl = options.sitemap ? resolveUrl(options.sitemap)?.href : undefined
+  let sitemapUrl = options.sitemap
+    ? resolveUrl(options.sitemap, undefined, links.home)?.href
+    : undefined
   if (options.sitemap && (!sitemapUrl || !trusted(sitemapUrl)))
     throw new Error('Le sitemap doit avoir la même origine que le site.')
   if (options.discoverSitemap && (options.checkpoint || options.frontier))
@@ -406,6 +181,7 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
     sitemap: sitemapUrl,
     javascript,
     ...(options.resources ? { resources: true as const } : {}),
+    ...(server ? { server } : {}),
   }
   const checkpoint = options.checkpoint ? new Checkpoint(options.checkpoint, settings) : undefined
   try {
@@ -429,6 +205,7 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
       reasons: [...reasons],
       javascript,
       ...(sitemap ? { sitemap } : {}),
+      ...(server ? { server } : {}),
     })
     if (restored?.finished) return result(restored.finished)
     // A worker can stop after its final page commit but before the finish marker.
@@ -469,19 +246,44 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
       return jobs
     }
 
-    const { read, readDocument, readFile, setDelay } = transport(fixture, trusted, reasons, signal)
-    let robots
+    const { read, readDocument, readFile, setDelay, gone } = transport({
+      trusted,
+      reasons,
+      signal,
+      network: server?.network,
+      links,
+      restart: options.restart,
+      fixture,
+    })
+    // Les pages restantes attendent une reprise. Elles n’ont pas échoué.
+    const checkPresence = () => {
+      const address = gone()
+      if (server && address) throw departure(server, address)
+    }
+    let robots: Awaited<ReturnType<typeof rulesFor>> = null
     try {
       robots = await rulesFor(start.origin, read)
     } catch (error) {
+      signal?.throwIfAborted()
+      // Un fichier trop lourd ou mal encodé vient d’un serveur qui répond.
+      if (own && !(error instanceof BodyError)) throw silence(server, error)
       if (failureOf(error) === 'tls')
         throw new Error(
           'Certificat HTTPS non vérifiable pour robots.txt. Vérifie la chaîne de certificats du site.',
         )
     }
     signal?.throwIfAborted()
-    const rules = robots?.rules
-    const delay = (rules?.getCrawlDelay(bot) ?? 0) * 1000
+    // Sur son propre serveur, robots.txt n’arrête rien. La page de départ dira s’il est disponible.
+    if (own) for (const reason of ['rate-limit', 'unavailable']) reasons.delete(reason)
+    // Une préproduction refuse souvent tout le site aux moteurs. Ce n’est pas le fichier en ligne.
+    const closed =
+      !!server &&
+      [bot, 'Googlebot'].some((agent) => robots?.rules.isAllowed(start.origin + '/', agent) === false)
+    const rules =
+      own && (closed || !robots) ? robotsParser(start.origin + '/robots.txt', '') : robots?.rules
+    // Règles attribuées au site en ligne. Sans elles, l’accès des moteurs reste inconnu.
+    const published = closed ? undefined : robots?.rules
+    const delay = server?.network === 'local' ? 0 : (rules?.getCrawlDelay(bot) ?? 0) * 1000
     if (!rules || delay > 30_000) {
       if (pages.length)
         throw new Error(
@@ -497,15 +299,15 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
     setDelay(delay)
     const allowed = (url: string) => trusted(url) && rules.isAllowed(url, bot) === true
     if (options.discoverSitemap && !sitemapUrl)
-      sitemapUrl = rules
+      sitemapUrl = robots?.rules
         .getSitemaps()
-        .map((raw) => resolveUrl(raw)?.href)
+        .map((raw) => resolveUrl(raw, undefined, links.home)?.href)
         .find((url) => url && allowed(url))
 
     const checkResources = options.resources
       ? resourceChecker({
           pages,
-          rules,
+          rules: published,
           trusted,
           allowed,
           read: readFile,
@@ -535,7 +337,9 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
           allowed,
           signal,
           interrupted,
+          server && links.home,
         )
+        checkPresence()
         if (sitemap.errors.length) reasons.add('sitemap')
         const step = native ? await native.sitemap(sitemap.urls) : undefined
         if (step?.limited) reasons.add('limit')
@@ -547,13 +351,13 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
 
       const { url, depth } = job
       const page = emptyPage(url, depth)
-      page.geo = { bots: botRules(rules, url) }
-      page.searchBlocked = blockedEngines(rules, url)
-      if (!pages.length) page.site = robots!.site
+      page.geo = { bots: botRules(published, url) }
+      if (published) page.searchBlocked = blockedEngines(published, url)
+      if (!pages.length && robots) page.site = { ...robots.site, ...(closed ? { closed } : {}) }
       if (!allowed(url)) page.error = 'robots'
       else {
         try {
-          const { status, headers, body, bytes, ms } = await read(url, false)
+          const { status, headers, body, bytes, ms } = await read(url, 'html')
           page.status = status
           page.contentType = mediaType(headers['content-type'] ?? 'text/html')
           page.noindex = headerDirective(headers['x-robots-tag'] ?? '', 'noindex')
@@ -562,8 +366,19 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
           } else if (status >= 200 && status < 300 && isHtml(page.contentType)) {
             page.http = pageHttp(headers, bytes, ms)
             const html =
-              render && status === 200 ? await rendered(render, url, body, read, allowed, signal) : body
-            const found = extract(page, html, start.origin, reasons)
+              render && status === 200
+                ? await rendered(
+                    render,
+                    links.address(url),
+                    body,
+                    read,
+                    links.home,
+                    allowed,
+                    renderBudget(own),
+                    signal,
+                  )
+                : body
+            const found = extract(page, html, start.origin, reasons, server && links.home)
             await checkResources?.(page, found)
           }
         } catch (error) {
@@ -571,7 +386,13 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
           page.error = render && page.status === 200 ? 'render' : failureOf(error)
           reasons.add(page.error)
         }
+        checkPresence()
       }
+      // Vers HTTPS ou vers le site en ligne, cette redirection désigne ici la même page.
+      if (server && !pages.length && page.redirect === url)
+        throw new ServerError(
+          `${server.origin} redirige vers HTTPS ou vers le site en ligne. Indique son adresse finale.`,
+        )
       // The desktop rejects a failed first request. Keep its frontier retryable.
       if (!pages.length && ['fetch', 'tls', 'size'].includes(page.error)) {
         pages.push(page)

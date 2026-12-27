@@ -1,22 +1,34 @@
 //! Single-origin HTTP transport. The crawler owns robots, pacing and redirects.
+//! Une visite reste sur le réseau de son départ, même si un nom change de réponse DNS.
 use flate2::bufread::GzDecoder;
 use reqwest::{
     dns::{Addrs, Name, Resolve, Resolving},
     header::{HeaderMap, ACCEPT_ENCODING},
     Client, ClientBuilder, Response,
 };
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::error::Error as _;
+use std::future::Future;
 use std::io::{self, Read};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 use tokio::runtime::{Builder, Runtime};
 use url::{Host, Origin, Url};
 
 const DEADLINE: Duration = Duration::from_secs(12);
+// La première compilation d’une page peut être longue.
+const LOCAL_DEADLINE: Duration = Duration::from_secs(60);
+/// Attente d’un serveur qui redémarre, et pause entre deux vérifications.
+const RESTART: Duration = Duration::from_secs(15);
+/// Avant sa première réponse, il démarre peut-être. Une adresse fausse doit quand même se voir vite.
+const START: Duration = Duration::from_secs(5);
+const RETRY_PAUSE: Duration = Duration::from_millis(300);
+const MAX_TRIES: usize = 3;
 pub(crate) const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_URL: usize = 4096;
-const INVALID: &str = "Une URL HTTP ou HTTPS sans identifiants est requise.";
+pub(crate) const INVALID: &str = "Une URL HTTP ou HTTPS sans identifiants est requise.";
 const PRIVATE: &str = "Seules les adresses publiques sont autorisées.";
 const KEPT: [&str; 7] = [
     "content-type",
@@ -37,6 +49,15 @@ const KEPT_FOR_FILES: [&str; 7] = [
     "expires",
     "date",
 ];
+
+/// Cet ordinateur, un réseau privé ou Internet.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Network {
+    Local,
+    Private,
+    Public,
+}
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -64,6 +85,23 @@ pub enum Error {
     /// Plafond de lecture atteint. Le document existe, mais sa fin reste inconnue.
     Size,
     Cancelled,
+    /// Le serveur de la personne a répondu, puis a disparu.
+    Gone,
+}
+
+/// Échec d’un seul essai.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Failure {
+    /// Connexion refusée ou coupée, ou nom introuvable. Derrière Docker, un serveur arrêté accepte
+    /// la connexion, puis la coupe.
+    Silent,
+    Final(Error),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Final(error)
+    }
 }
 
 /// Décompresser une couche gzip. Le plafond porte sur la sortie de tous ses membres réunis,
@@ -89,7 +127,7 @@ pub(crate) fn inflate(mut bytes: &[u8]) -> Result<Vec<u8>, Error> {
     }
 }
 
-// Match the special ranges excluded by ipaddr.js in src/crawler.ts.
+// Match the special ranges excluded by ipaddr.js in src/address.ts.
 // Keep the original address family: an IPv4-mapped IPv6 address is never eligible.
 fn public_ip(ip: IpAddr) -> bool {
     match ip {
@@ -124,20 +162,80 @@ fn public_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn validate_url(url: &Url) -> Result<(), &'static str> {
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || url.as_str().len() > MAX_URL
-    {
-        return Err(INVALID);
+/// None pour une adresse qui n’est jamais contactée, comme 169.254.169.254.
+pub(crate) fn network_of(ip: IpAddr) -> Option<Network> {
+    let private = match ip {
+        IpAddr::V4(ip) => ip.is_private() || matches!(ip.octets(), [100, 64..=127, ..]),
+        IpAddr::V6(ip) => ip.segments()[0] & 0xfe00 == 0xfc00,
+    };
+    if ip.is_loopback() {
+        Some(Network::Local)
+    } else if private {
+        Some(Network::Private)
+    } else {
+        public_ip(ip).then_some(Network::Public)
     }
-    // Literal IPs bypass the connector's DNS resolver.
-    let allowed = match url.host().ok_or(INVALID)? {
-        Host::Ipv4(ip) => public_ip(ip.into()),
-        Host::Ipv6(ip) => public_ip(ip.into()),
-        Host::Domain(domain) => {
+}
+
+fn network_of_record(record: &SocketAddr) -> Option<Network> {
+    match record {
+        SocketAddr::V6(v6) if v6.scope_id() != 0 => None,
+        _ => network_of(record.ip()),
+    }
+}
+
+/// Un nom qui mène à la fois à Internet et à un réseau privé est refusé.
+pub(crate) fn network_of_name(records: &[SocketAddr]) -> Option<Network> {
+    let found: Vec<_> = records.iter().map(network_of_record).collect();
+    let public = Some(Network::Public);
+    if found.contains(&public) {
+        return public.filter(|_| found.iter().all(|network| *network == public));
+    }
+    [Network::Local, Network::Private]
+        .into_iter()
+        .find(|network| found.contains(&Some(*network)))
+}
+
+/// Ces noms désignent toujours cet ordinateur. Aucun serveur DNS n’est interrogé.
+pub(crate) fn local_name(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let parent = host.strip_suffix(".localhost");
+    host == "localhost" || parent.is_some_and(|name| !name.is_empty())
+}
+
+/// Une adresse IP ou localhost ne passe pas par le DNS, qui contrôle les autres noms.
+pub(crate) fn on_network(url: &Url, network: Network) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => network_of(ip.into()) == Some(network),
+        Some(Host::Ipv6(ip)) => network_of(ip.into()) == Some(network),
+        Some(Host::Domain(name)) => network == Network::Local || !local_name(name),
+        None => false,
+    }
+}
+
+fn well_formed(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && url.as_str().len() <= MAX_URL
+}
+
+/// Adresse web saisie, sous sa forme finale. Son réseau n’est pas contrôlé ici.
+pub(crate) fn web_address(raw: &str) -> Option<Url> {
+    if raw.encode_utf16().take(MAX_URL + 1).count() > MAX_URL {
+        return None;
+    }
+    let mut url = Url::parse(raw).ok()?;
+    url.set_fragment(None);
+    Some(url).filter(well_formed)
+}
+
+/// Départ d’une visite sur un site en ligne.
+pub fn start_url(seed: &str) -> Result<Url, String> {
+    let url = web_address(seed).ok_or(INVALID)?;
+    let allowed = match url.host() {
+        Some(Host::Domain(domain)) => {
             let host = domain.strip_suffix('.').unwrap_or(domain);
             host.contains('.')
                 && !host.split('.').any(str::is_empty)
@@ -146,49 +244,52 @@ fn validate_url(url: &Url) -> Result<(), &'static str> {
                     .iter()
                     .any(|suffix| host.ends_with(suffix))
         }
+        _ => on_network(&url, Network::Public),
     };
-    allowed.then_some(()).ok_or(PRIVATE)
+    allowed.then_some(url).ok_or_else(|| PRIVATE.into())
 }
 
-pub fn start_url(seed: &str) -> Result<Url, String> {
-    if seed.encode_utf16().take(MAX_URL + 1).count() > MAX_URL {
-        return Err(INVALID.into());
-    }
-    let mut url = Url::parse(seed).map_err(|_| INVALID)?;
-    url.set_fragment(None);
-    validate_url(&url)?;
-    Ok(url)
-}
-
-fn checked_addresses(records: Vec<SocketAddr>) -> io::Result<Addrs> {
-    if records.is_empty()
-        || records.iter().any(|address| {
-            !public_ip(address.ip()) || matches!(address, SocketAddr::V6(v6) if v6.scope_id() != 0)
-        })
-    {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, PRIVATE));
+/// Réponses DNS utilisables sur ce réseau. Une seule réponse non publique écarte un site en ligne.
+fn reachable(mut records: Vec<SocketAddr>, network: Network) -> io::Result<Addrs> {
+    let total = records.len();
+    records.retain(|record| network_of_record(record) == Some(network));
+    if records.is_empty() || (network == Network::Public && records.len() < total) {
+        let message = "Adresse hors du réseau autorisé.";
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
     }
     Ok(Box::new(records.into_iter()))
 }
 
-struct PublicDns;
+struct Dns(Network);
 
-impl Resolve for PublicDns {
+impl Resolve for Dns {
     fn resolve(&self, name: Name) -> Resolving {
+        let network = self.0;
         Box::pin(async move {
+            let records = if network == Network::Local && local_name(name.as_str()) {
+                // L’ordre du système. Certains serveurs n’écoutent que sur ::1.
+                let loopback: [IpAddr; 2] =
+                    [Ipv6Addr::LOCALHOST.into(), Ipv4Addr::LOCALHOST.into()];
+                loopback.map(|ip| SocketAddr::new(ip, 0)).into()
+            } else {
+                tokio::net::lookup_host((name.as_str(), 0)).await?.collect()
+            };
             // Validate the entire answer before returning any address. The connector
             // dials these exact sockets, keeping the hostname for Host and TLS.
-            let records = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            Ok(checked_addresses(records.collect())?)
+            Ok(reachable(records, network)?)
         })
     }
 }
 
-fn client_builder() -> ClientBuilder {
+fn client_builder(network: Network) -> ClientBuilder {
+    // Le trafic local ne quitte pas l’ordinateur. Son certificat est presque toujours auto-signé.
+    let local = network == Network::Local;
     Client::builder()
         .use_native_tls()
+        .danger_accept_invalid_certs(local)
+        .danger_accept_invalid_hostnames(local)
         .no_proxy()
-        .dns_resolver2(PublicDns)
+        .dns_resolver2(Dns(network))
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .pool_max_idle_per_host(0)
@@ -202,19 +303,24 @@ fn client_builder() -> ClientBuilder {
         .no_zstd()
 }
 
-fn transport_error(error: reqwest::Error) -> Error {
+fn transport_error(error: reqwest::Error) -> Failure {
     let mut cause = error.source();
     while let Some(err) = cause {
         if err.is::<native_tls::Error>() {
-            return Error::Tls;
+            return Error::Tls.into();
+        }
+        let io = err.downcast_ref::<io::Error>();
+        // Le nom a quitté le réseau de la visite, ou la connexion est interdite.
+        if io.is_some_and(|io| io.kind() == io::ErrorKind::PermissionDenied) {
+            return Error::Fetch.into();
         }
         // std::io::Error::source skips the wrapped error itself.
-        cause = match err.downcast_ref::<io::Error>().and_then(io::Error::get_ref) {
+        cause = match io.and_then(io::Error::get_ref) {
             Some(inner) => Some(inner),
             None => err.source(),
         };
     }
-    Error::Fetch
+    Failure::Silent
 }
 
 fn header(headers: &HeaderMap, name: &str) -> String {
@@ -245,7 +351,7 @@ async fn measure(mut response: Response) -> String {
     }
 }
 
-async fn fetch(client: &Client, url: &Url, kind: Kind) -> Result<Reply, Error> {
+async fn fetch(client: &Client, url: &Url, kind: Kind) -> Result<Reply, Failure> {
     let gzip = match kind {
         Kind::Html | Kind::File => true,
         Kind::Sitemap => !url.path().to_ascii_lowercase().ends_with(".gz"),
@@ -299,7 +405,7 @@ async fn fetch(client: &Client, url: &Url, kind: Kind) -> Result<Reply, Error> {
         || value.eq_ignore_ascii_case("identity")
         || (kind != Kind::Resource && value.eq_ignore_ascii_case("gzip")))
     {
-        return Err(Error::Body);
+        return Err(Error::Body.into());
     }
     if !value.is_empty() {
         reply.headers.insert("content-encoding".into(), encoding);
@@ -309,58 +415,34 @@ async fn fetch(client: &Client, url: &Url, kind: Kind) -> Result<Reply, Error> {
         .content_length()
         .is_some_and(|size| size > MAX_BYTES as u64)
     {
-        return Err(Error::Size);
+        return Err(Error::Size.into());
     }
     while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
         if chunk.len() > MAX_BYTES - reply.body.len() {
-            return Err(Error::Size);
+            return Err(Error::Size.into());
         }
         reply.body.extend_from_slice(&chunk);
     }
     Ok(reply)
 }
 
-pub struct Http {
-    origin: Origin,
-    client: Client,
-    runtime: Option<Runtime>,
-}
+/// Attentes réseau que la personne peut interrompre.
+struct Waits(Option<Runtime>);
 
-impl Http {
-    pub fn new(origin: Origin) -> Result<Self, String> {
-        Self::build(origin, client_builder())
+impl Waits {
+    fn new() -> Result<Self, String> {
+        let runtime = Builder::new_current_thread().enable_all().build();
+        let runtime = runtime.map_err(|_| "Impossible d’initialiser le réseau.")?;
+        Ok(Self(Some(runtime)))
     }
 
-    fn build(origin: Origin, builder: ClientBuilder) -> Result<Self, String> {
-        let runtime = Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| "Impossible d’initialiser le réseau.")?;
-        let client = builder
-            .build()
-            .map_err(|_| "Impossible d’initialiser le client HTTPS.")?;
-        Ok(Self {
-            origin,
-            client,
-            runtime: Some(runtime),
-        })
-    }
-
-    pub fn get(&self, url: &Url, kind: Kind, cancelled: &dyn Fn() -> bool) -> Result<Reply, Error> {
-        self.get_with_deadline(url, kind, cancelled, DEADLINE)
-    }
-
-    fn get_with_deadline(
+    fn run<T, E: From<Error>>(
         &self,
-        url: &Url,
-        kind: Kind,
-        cancelled: &dyn Fn() -> bool,
         deadline: Duration,
-    ) -> Result<Reply, Error> {
-        if url.origin() != self.origin || validate_url(url).is_err() {
-            return Err(Error::Fetch);
-        }
-        let runtime = self.runtime.as_ref().ok_or(Error::Fetch)?;
+        cancelled: &dyn Fn() -> bool,
+        work: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        let runtime = self.0.as_ref().ok_or(Error::Fetch)?;
         runtime.block_on(async {
             let stop = async {
                 while !cancelled() {
@@ -369,19 +451,143 @@ impl Http {
             };
             tokio::select! {
                 biased;
-                _ = stop => Err(Error::Cancelled),
-                _ = tokio::time::sleep(deadline) => Err(Error::Fetch),
-                result = fetch(&self.client, url, kind) => result,
+                _ = stop => Err(Error::Cancelled.into()),
+                _ = tokio::time::sleep(deadline) => Err(Error::Fetch.into()),
+                result = work => result,
             }
         })
     }
 }
 
-impl Drop for Http {
+impl Drop for Waits {
     fn drop(&mut self) {
         // Do not wait for an outstanding OS getaddrinfo call after cancellation.
-        if let Some(runtime) = self.runtime.take() {
+        if let Some(runtime) = self.0.take() {
             runtime.shutdown_background();
+        }
+    }
+}
+
+/// Réponses DNS d’un nom, sans aucune connexion.
+pub(crate) fn lookup(host: &str, cancelled: &dyn Fn() -> bool) -> Result<Vec<SocketAddr>, Error> {
+    let waits = Waits::new().map_err(|_| Error::Fetch)?;
+    waits.run(DEADLINE, cancelled, async {
+        let records = tokio::net::lookup_host((host, 0)).await;
+        Ok(records.map_err(|_| Error::Fetch)?.collect())
+    })
+}
+
+pub struct Http {
+    origin: Origin,
+    client: Client,
+    deadline: Duration,
+    waits: Waits,
+    /// Attente d’un serveur de la personne. Absente pour un site ou une préproduction en ligne.
+    restart: Option<Duration>,
+    /// Dernière adresse qui a répondu.
+    known: RefCell<Option<(Url, Kind)>>,
+}
+
+impl Http {
+    /// Une seule origine, contactée sur ce réseau et sur aucun autre.
+    pub fn new(url: &Url, network: Network) -> Result<Self, String> {
+        if !on_network(url, network) {
+            return Err(PRIVATE.into());
+        }
+        Self::build(url, network, client_builder(network))
+    }
+
+    fn build(url: &Url, network: Network, builder: ClientBuilder) -> Result<Self, String> {
+        let client = builder
+            .build()
+            .map_err(|_| "Impossible d’initialiser le client HTTPS.")?;
+        Ok(Self {
+            origin: url.origin(),
+            client,
+            deadline: match network {
+                Network::Local => LOCAL_DEADLINE,
+                _ => DEADLINE,
+            },
+            waits: Waits::new()?,
+            restart: (network != Network::Public).then_some(RESTART),
+            known: RefCell::default(),
+        })
+    }
+
+    pub fn get(&self, url: &Url, kind: Kind, cancelled: &dyn Fn() -> bool) -> Result<Reply, Error> {
+        if url.origin() != self.origin || !well_formed(url) {
+            return Err(Error::Fetch);
+        }
+        if self.known.borrow().is_none() {
+            return self.keep(url, kind, self.first(url, kind, cancelled));
+        }
+        // Un serveur de développement redémarre souvent, parfois à cause de la correction en cours.
+        // La visite l’attend. Sinon, toutes les pages restantes passeraient pour des échecs. Une page
+        // qui coupe sa propre connexion, ou qui fait tomber le serveur à chaque essai, échoue seule.
+        for _ in 1..MAX_TRIES {
+            match self.attempt(url, kind, cancelled) {
+                Err(Failure::Silent) if self.returns(cancelled)? => {}
+                answer => return self.keep(url, kind, answer),
+            }
+        }
+        self.keep(url, kind, self.attempt(url, kind, cancelled))
+    }
+
+    fn attempt(
+        &self,
+        url: &Url,
+        kind: Kind,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Reply, Failure> {
+        let work = fetch(&self.client, url, kind);
+        self.waits.run(self.deadline, cancelled, work)
+    }
+
+    fn keep(&self, url: &Url, kind: Kind, answer: Result<Reply, Failure>) -> Result<Reply, Error> {
+        match answer {
+            Ok(reply) => {
+                self.known.replace(Some((url.clone(), kind)));
+                Ok(reply)
+            }
+            Err(Failure::Silent) => Err(Error::Fetch),
+            Err(Failure::Final(error)) => Err(error),
+        }
+    }
+
+    /// Premier contact. Un serveur local ou privé démarre peut-être.
+    fn first(&self, url: &Url, kind: Kind, cancelled: &dyn Fn() -> bool) -> Result<Reply, Failure> {
+        let wait = self.restart.map_or(Duration::ZERO, |time| time.min(START));
+        let end = Instant::now() + wait;
+        loop {
+            match self.attempt(url, kind, cancelled) {
+                Err(Failure::Silent) if Instant::now() < end => self.pause(cancelled)?,
+                answer => return answer,
+            }
+        }
+    }
+
+    fn pause(&self, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
+        self.waits.run(Duration::MAX, cancelled, async {
+            tokio::time::sleep(RETRY_PAUSE).await;
+            Ok(())
+        })
+    }
+
+    /// Attendre l’adresse qui répondait. Faux s’il n’y a rien à attendre.
+    fn returns(&self, cancelled: &dyn Fn() -> bool) -> Result<bool, Error> {
+        let known = self.known.borrow();
+        let Some((restart, (url, kind))) = self.restart.zip(known.as_ref()) else {
+            return Ok(false);
+        };
+        let end = Instant::now() + restart;
+        loop {
+            match self.attempt(url, *kind, cancelled) {
+                Err(Failure::Final(Error::Cancelled)) => return Err(Error::Cancelled),
+                Err(Failure::Silent) if Instant::now() >= end => return Err(Error::Gone),
+                Err(Failure::Silent) => {}
+                _ => return Ok(true),
+            }
+            self.pause(cancelled)?;
         }
     }
 }
@@ -460,13 +666,9 @@ mod tests {
     fn only_dials_complete_and_public_dns_answers() {
         let addr = |ip: &str| SocketAddr::new(ip.parse().unwrap(), 0);
         let valid = vec![addr("1.1.1.1"), addr("2606:4700:4700::1111")];
-        assert_eq!(
-            checked_addresses(valid.clone())
-                .unwrap()
-                .collect::<Vec<_>>(),
-            valid
-        );
-        assert!(checked_addresses(vec![]).is_err());
+        let public = |records| reachable(records, Network::Public);
+        assert_eq!(public(valid.clone()).unwrap().collect::<Vec<_>>(), valid);
+        assert!(public(vec![]).is_err());
         for ip in [
             "0.0.0.0",
             "10.0.0.1",
@@ -498,13 +700,196 @@ mod tests {
         ] {
             let mut records = valid.clone();
             records.push(addr(ip));
-            assert!(checked_addresses(records).is_err(), "{ip}");
+            assert!(public(records).is_err(), "{ip}");
         }
     }
 
     #[test]
+    fn a_visit_stays_on_the_network_where_its_server_was_found() {
+        let addr = |ip: &str| SocketAddr::new(ip.parse().unwrap(), 0);
+        let answers = ["1.1.1.1", "127.0.0.1", "10.0.0.5", "169.254.169.254"].map(addr);
+        let kept = |network| -> Vec<_> {
+            let found = reachable(answers.to_vec(), network);
+            found.map_or(vec![], |found| found.map(|a| a.ip().to_string()).collect())
+        };
+        assert_eq!(kept(Network::Local), ["127.0.0.1"]);
+        assert_eq!(kept(Network::Private), ["10.0.0.5"]);
+        assert!(kept(Network::Public).is_empty());
+        let mut link: std::net::SocketAddrV6 = "[fd00::1]:0".parse().unwrap();
+        link.set_scope_id(4);
+        assert!(reachable(vec![link.into()], Network::Private).is_err());
+        for (host, network) in [
+            ("127.8.0.1", Some(Network::Local)),
+            ("::1", Some(Network::Local)),
+            ("100.100.1.2", Some(Network::Private)),
+            ("fd7a:115c:a1e0::1", Some(Network::Private)),
+            ("172.32.0.1", Some(Network::Public)),
+            ("::ffff:127.0.0.1", None),
+            ("::", None),
+            ("fe80::1", None),
+        ] {
+            assert_eq!(network_of(host.parse().unwrap()), network, "{host}");
+        }
+        // Une adresse IP ne passe pas par le DNS. Le client la refuse dès sa création.
+        for (url, network) in [
+            ("http://127.0.0.1:3000", Network::Public),
+            ("http://localhost:3000", Network::Public),
+            ("http://dev.localhost.", Network::Private),
+            ("http://10.0.0.5", Network::Local),
+            ("http://169.254.169.254", Network::Private),
+        ] {
+            assert!(Http::new(&Url::parse(url).unwrap(), network).is_err());
+        }
+    }
+
+    #[test]
+    fn localhost_reaches_a_server_listening_on_a_single_loopback_address() {
+        for address in ["127.0.0.1:0", "[::1]:0"] {
+            let listener = TcpListener::bind(address).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = thread::spawn(move || {
+                let mut stream = accept(&listener);
+                let mut request = BufReader::new(&stream).lines().map(Result::unwrap);
+                let host = request.find(|line| line.to_ascii_lowercase().starts_with("host:"));
+                assert!(request.any(|line| line.is_empty()));
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nok")
+                    .unwrap();
+                host.unwrap()
+            });
+            let url = Url::parse(&format!("http://dev.localhost:{port}/")).unwrap();
+            let client = Http::new(&url, Network::Local).unwrap();
+            assert_eq!(client.get(&url, Kind::Html, &|| false).unwrap().body, b"ok");
+            let host = server.join().unwrap();
+            assert!(host.ends_with(&format!("dev.localhost:{port}")), "{host}");
+        }
+    }
+
+    /// Une étape d’un serveur instable. À la fin du scénario, plus personne n’écoute.
+    enum Step {
+        Answer(&'static str),
+        Cut(&'static str),
+        /// Le port est fermé.
+        Down,
+        /// Le port reste ouvert et coupe chaque connexion, comme derrière Docker.
+        Docker,
+    }
+
+    fn unstable(steps: Vec<Step>) -> (Http, Url, thread::JoinHandle<()>) {
+        const ABSENCE: Duration = Duration::from_millis(500);
+        let mut listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let url = Url::parse(&format!("http://{address}/")).unwrap();
+        let mut client = Http::new(&url, Network::Local).unwrap();
+        client.restart = Some(Duration::from_millis(1500));
+        let server = thread::spawn(move || {
+            for step in steps {
+                match step {
+                    Step::Answer(path) | Step::Cut(path) => {
+                        let mut stream = accept(&listener);
+                        let mut request = BufReader::new(&stream).lines().map(Result::unwrap);
+                        assert_eq!(request.next().unwrap(), format!("GET {path} HTTP/1.1"));
+                        assert!(request.any(|line| line.is_empty()));
+                        if matches!(step, Step::Answer(_)) {
+                            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+                        }
+                    }
+                    Step::Down => {
+                        drop(listener);
+                        thread::sleep(ABSENCE);
+                        listener = TcpListener::bind(address).unwrap();
+                    }
+                    Step::Docker => {
+                        let end = Instant::now() + ABSENCE;
+                        listener.set_nonblocking(true).unwrap();
+                        while Instant::now() < end {
+                            drop(listener.accept());
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                    }
+                }
+            }
+        });
+        (client, url, server)
+    }
+
+    #[test]
+    fn waits_for_a_server_that_restarts_and_blames_only_the_page_that_cuts_its_connection() {
+        use Step::*;
+        for absence in [Down, Docker] {
+            let (client, url, server) = unstable(vec![
+                Answer("/"),
+                absence,
+                Answer("/"),
+                Answer("/a"),
+                // Cette page coupe sa connexion à chaque essai. Le serveur, lui, répond toujours.
+                Cut("/b"),
+                Answer("/a"),
+                Cut("/b"),
+                // Ici, elle fait tomber le serveur, puis quelque chose le relance.
+                Down,
+                Answer("/a"),
+                Cut("/b"),
+                Answer("/c"),
+            ]);
+            let get = |path: &str| {
+                let reply = client.get(&url.join(path).unwrap(), Kind::Html, &|| false);
+                reply.map(|reply| reply.body)
+            };
+            assert_eq!(get("/").unwrap(), b"ok");
+            assert_eq!(get("/a").unwrap(), b"ok");
+            assert_eq!(get("/b"), Err(Error::Fetch));
+            assert_eq!(get("/c").unwrap(), b"ok");
+            server.join().unwrap();
+            assert_eq!(get("/d"), Err(Error::Gone));
+            // La personne peut interrompre l’attente.
+            let end = Instant::now() + Duration::from_millis(400);
+            let stop = || Instant::now() >= end;
+            let paused = client.get(&url, Kind::Html, &stop);
+            assert_eq!(paused.unwrap_err(), Error::Cancelled);
+            assert!(end.elapsed() < Duration::from_millis(400));
+        }
+    }
+
+    #[test]
+    fn waits_briefly_for_a_server_that_starts_and_never_for_a_public_site() {
+        use Step::*;
+        let never = &|| false;
+        for absence in [Down, Docker] {
+            let (client, url, server) = unstable(vec![absence, Answer("/")]);
+            assert_eq!(client.get(&url, Kind::Html, never).unwrap().body, b"ok");
+            server.join().unwrap();
+        }
+        let (mut client, url, server) = unstable(vec![]);
+        server.join().unwrap();
+        client.restart = Some(Duration::from_millis(700));
+        let started = Instant::now();
+        let refused = client.get(&url, Kind::Html, never);
+        assert_eq!(refused.unwrap_err(), Error::Fetch);
+        let waited = started.elapsed().as_millis();
+        assert!((700..1500).contains(&waited), "{waited} ms");
+        // La personne peut interrompre ce premier contact.
+        let started = Instant::now();
+        let stop = || started.elapsed() > Duration::from_millis(100);
+        let paused = client.get(&url, Kind::Html, &stop);
+        assert_eq!(paused.unwrap_err(), Error::Cancelled);
+        assert!(started.elapsed() < Duration::from_millis(400));
+
+        let (listener, public, page) = local("http://fixture.test/");
+        drop(listener);
+        let started = Instant::now();
+        for known in [None, Some((page.clone(), Kind::Html))] {
+            public.known.replace(known);
+            let refused = public.get(&page, Kind::Html, never);
+            assert_eq!(refused.unwrap_err(), Error::Fetch);
+        }
+        assert!(started.elapsed() < Duration::from_millis(300));
+    }
+
+    #[test]
     fn rejects_scope_changes_even_with_an_existing_client() {
-        let client = Http::new(start_url("https://exemple.test").unwrap().origin()).unwrap();
+        let site = start_url("https://exemple.test").unwrap();
+        let client = Http::new(&site, Network::Public).unwrap();
         for other in [
             "http://exemple.test/",
             "https://exemple.test:8443/",
@@ -530,9 +915,10 @@ mod tests {
     // HTTP exchange to test request headers and the wire-byte limits.
     fn local(path: &str) -> (TcpListener, Http, Url) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let builder = client_builder().resolve("fixture.test", listener.local_addr().unwrap());
+        let builder =
+            client_builder(Network::Public).resolve("fixture.test", listener.local_addr().unwrap());
         let url = start_url(path).unwrap();
-        let client = Http::build(url.origin(), builder).unwrap();
+        let client = Http::build(&url, Network::Public, builder).unwrap();
         (listener, client, url)
     }
 
@@ -818,7 +1204,8 @@ mod tests {
     #[test]
     fn cancels_and_times_out_pending_requests() {
         for cancel in [false, true] {
-            let (listener, client, url) = local("http://fixture.test/wait");
+            let (listener, mut client, url) = local("http://fixture.test/wait");
+            client.deadline = Duration::from_millis(if cancel { 3000 } else { 500 });
             let (received, pending) = std::sync::mpsc::channel();
             let (finish, done) = std::sync::mpsc::channel();
             let server = thread::spawn(move || {
@@ -829,16 +1216,8 @@ mod tests {
                 received.send(()).unwrap();
                 done.recv_timeout(Duration::from_secs(5)).unwrap();
             });
-            let result = client.get_with_deadline(
-                &url,
-                Kind::Html,
-                &|| cancel && pending.try_recv().is_ok(),
-                if cancel {
-                    Duration::from_secs(3)
-                } else {
-                    Duration::from_millis(500)
-                },
-            );
+            let stop = || cancel && pending.try_recv().is_ok();
+            let result = client.get(&url, Kind::Html, &stop);
             finish.send(()).unwrap();
             server.join().unwrap();
             assert_eq!(

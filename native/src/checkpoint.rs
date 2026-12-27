@@ -1,6 +1,7 @@
 //! Shared with src/checkpoint.ts. A page and its discovered jobs commit together.
 use crate::frontier::{canonical_origin, Job, State, Step};
 use crate::history;
+use crate::server::Server;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,6 +26,9 @@ pub struct Settings {
     /// Contrôler aussi les images, feuilles de style et scripts du même site.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resources: bool,
+    /// Serveur local ou préproduction. Il reçoit toutes les requêtes à la place du site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<Server>,
 }
 
 #[derive(Default)]

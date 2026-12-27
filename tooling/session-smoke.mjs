@@ -172,7 +172,7 @@ async function start() {
   app = await electron.launch({
     executablePath: built ? resolve(built, 'Contents/MacOS/Sillage') : executable,
     args: [
-      ...(built ? [] : [resolve('dist/app')]),
+      ...(built ? [] : ['-r', resolve('tooling/discret.cjs'), resolve('dist/app')]),
       '--user-data-dir=' + profile,
       '--disable-background-networking',
     ],

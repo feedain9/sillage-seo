@@ -1,12 +1,16 @@
 import { workerData, parentPort } from 'node:worker_threads'
-import { crawl, type ReadResource } from '../src/crawler.ts'
+import { crawl, type ReadResource, type RenderBudget } from '../src/crawler.ts'
 import { pending } from '../src/checkpoint.ts'
+import { failure } from '../src/coverage.ts'
 import { History } from '../src/history.ts'
+import { target } from '../src/server.ts'
+import { mapping } from '../src/urls.ts'
 import type { Work, ToWorker } from './runner.ts'
 
 const port = parentPort!
 const stop = new AbortController()
-const { seed, limit, checkpoint, historyPath, javascript, sitemap, resources } = workerData as Work
+const work = workerData as Work
+const { limit, checkpoint, historyPath, javascript, sitemap, resources } = work
 let number = 0
 let render:
   | { id: number; read: ReadResource; resolve: (html: string) => void; reject: (err: Error) => void }
@@ -29,7 +33,13 @@ port.on('message', async (msg: ToWorker) => {
     else render.reject(failed())
   }
 })
-async function requestRender(url: string, html: string, signal: AbortSignal, read: ReadResource) {
+async function requestRender(
+  url: string,
+  html: string,
+  signal: AbortSignal,
+  read: ReadResource,
+  budget: RenderBudget,
+) {
   signal.throwIfAborted()
   const id = ++number
   const cancel = () => {
@@ -40,7 +50,7 @@ async function requestRender(url: string, html: string, signal: AbortSignal, rea
   try {
     return await new Promise<string>((resolve, reject) => {
       render = { id, read, resolve, reject }
-      port.postMessage({ kind: 'render', id, url, html })
+      port.postMessage({ kind: 'render', id, url, html, budget })
     })
   } finally {
     signal.removeEventListener('abort', cancel)
@@ -48,18 +58,28 @@ async function requestRender(url: string, html: string, signal: AbortSignal, rea
   }
 }
 async function run() {
-  let total = pending(checkpoint)?.total ?? 0
-  // Une page suit de près son dernier fichier. Chacun a sa cadence pour ne pas masquer l’autre.
-  const reporter = () => {
-    let last = -Infinity
-    return (url: string) => {
-      if (performance.now() - last <= 100 && total !== limit) return
-      last = performance.now()
-      port.postMessage({ kind: 'progress', total, url })
-    }
+  // Une reprise retrouve son serveur dans les réglages, sans relire la page de départ.
+  const saved = pending(checkpoint)
+  const { seed, server } =
+    saved ??
+    (work.planned
+      ? { seed: work.seed, server: undefined }
+      : await target(work.seed, work.server, stop.signal))
+  // L’adresse vraiment demandée. Celle du site ferait croire à une visite en ligne.
+  const { address } = mapping(new URL(seed).origin, server)
+  let total = saved?.total ?? 0
+  // Dix messages par seconde au plus. Le dernier part toujours, car la page suivante peut être lente.
+  let latest = ''
+  let timer: NodeJS.Timeout | undefined
+  const report = (url: string) => {
+    latest = url
+    timer ??= setTimeout(() => {
+      timer = undefined
+      port.postMessage({ kind: 'progress', total, url: address(latest) })
+    }, 100).unref()
   }
-  const visited = reporter()
   const data = await crawl(seed, {
+    server,
     limit,
     checkpoint,
     sitemap,
@@ -68,18 +88,15 @@ async function run() {
     signal: stop.signal,
     onPage: (page) => {
       total++
-      visited(page.url)
+      report(page.url)
     },
-    onResource: reporter(),
+    onResource: report,
   })
+  clearTimeout(timer)
   stop.signal.throwIfAborted()
-  const error = data.pages[0]?.error
-  if (error === 'robots-unavailable')
-    throw new Error('robots.txt est inaccessible ou le délai exigé est trop long. Crawl interrompu.')
-  if (error === 'tls') throw new Error('Certificat HTTPS de la page non vérifiable.')
-  if (error === 'size')
-    throw new Error('La première page dépasse 2 Mio, la limite de lecture de Sillage.')
-  if (error === 'fetch') throw new Error('Impossible de lire la première page. Vérifie son adresse.')
+  const problem = failure(data)
+  // Un refus de robots.txt est un résultat. Il est enregistré avec la page de départ.
+  if (problem && data.pages[0].error !== 'robots') throw new Error(problem)
   const history = new History(historyPath)
   try {
     const id = history.archive(data)

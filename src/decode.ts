@@ -28,8 +28,10 @@ export function checkEncoding(encoding: string | undefined, gzip: boolean) {
   throw new BodyError('Encodage de transport non pris en charge.')
 }
 
-export function checkSize(body: string | Uint8Array) {
-  if (Buffer.byteLength(body) > maxBytes) throw new SizeError('Document de plus de 2 Mio.')
+export const oversized = (limit: number) =>
+  new SizeError(`Document de plus de ${limit / 1024 / 1024} Mio.`)
+export function checkSize(body: string | Uint8Array, limit = maxBytes) {
+  if (Buffer.byteLength(body) > limit) throw oversized(limit)
 }
 
 // Le plafond porte sur la sortie. Une petite archive ne peut pas remplir la mémoire.

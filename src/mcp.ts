@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import manifest from '../native/package.json' with { type: 'json' }
+import { locate } from './address.ts'
 import { checks, type Check } from './contracts.ts'
 import { crawl } from './crawler.ts'
 import { demo, demoBefore } from './demo.ts'
@@ -17,7 +18,9 @@ import { count, identifier, pageQuery, pagination, pathPrefix, result, status } 
 import { createSession, waitMs, type Capture } from './mcp-session.ts'
 import { allowedOrigin, commandName, projectCommand, workspace } from './mcp-workspace.ts'
 import { paginate, sections, type PageQuery } from './query-engine.ts'
+import { open } from './server.ts'
 import { loadCrawl } from './snapshot.ts'
+import { standalone } from './technical-server.ts'
 
 function positive(raw: string, max = Number.MAX_SAFE_INTEGER) {
   const n = Number(raw)
@@ -88,18 +91,25 @@ async function settings(args: string[]) {
 const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 
 /** Les chemins, les identifiants de capture et le périmètre réseau ne dépendent jamais de l’agent. */
-export async function createMcpServer(args: string[], run: typeof crawl = crawl, pause = waitMs) {
+export async function createMcpServer(
+  args: string[],
+  run: typeof crawl = crawl,
+  pause = waitMs,
+  network = { locate, open },
+) {
   const options = await settings(args)
   const { project } = options
-  const session = createSession(options, run)
+  const session = createSession(options, run, network.open)
   const server = new McpServer({ name: 'sillage', version: manifest.version }, { instructions })
   // La fermeture du client doit aussi abandonner un éventuel crawl en cours.
   server.server.onclose = session.close
 
   function next() {
-    const { source, before } = session.capture()
+    const { source, before, current } = session.capture()
     const grant = session.sync()
     if (session.job()?.state === 'running') return 'Un crawl est en cours. Suis-le avec crawl_status.'
+    if (source !== 'demo' && grant && standalone(current))
+      return `audit_overview pour les priorités. Pour comparer cette version à ${grant.origin}, relance crawl_site avec server et sans url.`
     if (source !== 'demo')
       return before
         ? 'audit_overview pour les priorités, audit_changes pour l’évolution depuis la référence.'
@@ -114,6 +124,7 @@ export async function createMcpServer(args: string[], run: typeof crawl = crawl,
   function summary() {
     const grant = session.sync()
     const { source, id, before } = session.capture()
+    const servers = project?.access().servers
     let saved: number | null = null
     let notice = session.notice()
     if (project && grant) {
@@ -134,8 +145,12 @@ export async function createMcpServer(args: string[], run: typeof crawl = crawl,
       ...(project ? { project: project.name, savedAudits: saved } : {}),
       allowedOrigin: grant?.origin ?? null,
       maxPages: grant?.maxPages ?? null,
+      ...(servers
+        ? { allowedServers: servers.map((s) => ('origin' in s ? s.origin : 'localhost')) }
+        : {}),
       beforeAvailable: !!before,
       before: before?.created ?? null,
+      ...(before?.server ? { beforeServer: before.server.origin } : {}),
       ...(notice ? { notice } : {}),
       next: next(),
     }
@@ -277,7 +292,7 @@ export async function createMcpServer(args: string[], run: typeof crawl = crawl,
     )
     consult(
       'open_audit',
-      'Ouvre un audit de list_audits. Sans before, la référence est l’audit précédent de la même adresse.',
+      'Ouvre un audit de list_audits. Sans before, la référence est l’audit précédent de la même adresse, en ligne de préférence.',
       {
         id: z.string().max(24),
         before: z.string().max(24).optional().describe('Audit de référence, plus ancien.'),
@@ -288,7 +303,8 @@ export async function createMcpServer(args: string[], run: typeof crawl = crawl,
       },
     )
   }
-  if (project || options.grant) registerCrawl(server, session, { project, pause, summary })
+  if (project || options.grant)
+    registerCrawl(server, session, { project, pause, locate: network.locate, summary })
   registerPrompts(server)
   return server
 }
@@ -299,9 +315,10 @@ export async function startMcp(args: string[]): Promise<void> {
     case 'http':
       return serveHttp(args.slice(1), createMcpServer)
     case 'site':
+    case 'server':
     case 'status':
     case 'reset':
-      return print(projectCommand(args))
+      return print(await projectCommand(args))
     case 'install':
     case 'uninstall':
       return print(await installCommand(args))

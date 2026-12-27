@@ -4,6 +4,7 @@ import { collectGeo } from './geo-collect.ts'
 import { fingerprint } from './similarity.ts'
 import { technicalCollector, type FoundResources } from './technical-collect.ts'
 import type { Page } from './types.ts'
+import { resolveUrl, type Home } from './urls.ts'
 
 const maxLinks = 1000
 // Des balises imbriquées à l’infini ne doivent pas multiplier les parcours du même contenu.
@@ -12,14 +13,6 @@ const maxContainers = 8
 const xhtml = 'http://www.w3.org/1999/xhtml'
 // Conteneurs que les applications JavaScript remplissent après le chargement.
 const appRoots = new Set(['root', 'app', '__next', '__nuxt', '___gatsby', 'q-app', 'svelte'])
-
-export function resolveUrl(raw: string | undefined, base?: string): URL | null {
-  if (!raw?.trim() || raw.length > 4096) return null
-  const url = URL.parse(raw, base)
-  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null
-  url.hash = ''
-  return url.href.length <= 4096 ? url : null
-}
 
 type Directive = 'noindex' | 'nofollow'
 function directive(value: string, name: Directive): boolean {
@@ -100,16 +93,35 @@ function anchorName(el: Dom.Element): string | undefined {
   return text.trim() || image || (attribute(el, 'title')?.trim() ?? '')
 }
 
+export function emptyPage(url: string, depth: number): Page {
+  return {
+    url,
+    depth,
+    status: null,
+    title: '',
+    description: '',
+    h1: [],
+    canonical: '',
+    noindex: false,
+    contentType: '',
+    redirect: '',
+    error: '',
+    links: [],
+  }
+}
+
 /** Lire une réponse HTML réussie. Seuls des compteurs, métadonnées et empreintes sont conservés. */
 export function extract(
   page: Page,
   html: string,
   origin: string,
   reasons: Set<string>,
+  /** Présent quand un serveur local ou une préproduction répond à la place du site. */
+  home?: Home,
 ): FoundResources {
   // Cible vers présence d’au moins un lien suivi depuis cette page.
   const links = new Map<string, boolean>()
-  const technical = technicalCollector(new URL(page.url))
+  const technical = technicalCollector(new URL(page.url), home)
   let base: string | undefined
   let insideBody = false
   let containers = 0
@@ -132,7 +144,7 @@ export function extract(
         insideBody = true
         break
       case 'base':
-        if (attr('href') !== undefined) base ??= resolveUrl(attr('href'), page.url)?.href ?? page.url
+        if (attr('href') !== undefined) base ??= technical.base(attr('href')!)
         break
       case 'title':
         if (!page.title) page.title = nodeText(el)
@@ -154,7 +166,8 @@ export function extract(
       }
       case 'link':
         if (!page.canonical && attr('rel')?.toLowerCase().split(/\s+/).includes('canonical')) {
-          page.canonical = resolveUrl(attr('href'), from)?.href ?? ''
+          page.canonical = resolveUrl(attr('href'), from, home)?.href ?? ''
+          technical.announce(attr('href') ?? '', from)
         }
         break
       case 'a': {
@@ -166,7 +179,7 @@ export function extract(
         const href = attr('href')
         if (href === undefined) break
         technical.link(href, from)
-        const target = resolveUrl(href, from)
+        const target = resolveUrl(href, from, home)
         if (target?.origin !== origin) break
         const label = el.tagName === 'a' ? anchorName(el) : undefined
         if (label !== undefined) technical.anchor(label)
@@ -185,6 +198,7 @@ export function extract(
   technical.data.nofollowLinks = [...links.values()].flatMap((followed, i) => (followed ? [] : [i]))
   technical.finish(page.canonical || page.url)
   page.technical = technical.data
+  if (technical.served) page.serverUrls = true
   // Hash body text only. Keep neither the HTML nor the normalized text in the snapshot.
   const normalized = text.join(' ').normalize('NFC').replace(/\s+/gu, ' ').trim()
   technical.data.placeholder = /lorem ipsum/i.test(normalized)
@@ -192,7 +206,7 @@ export function extract(
   for (const _ of normalized.matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}'’\u002d]*/gu)) page.wordCount++
   if (page.wordCount) page.contentHash = createHash('sha256').update(normalized).digest('hex')
   if (page.geo && page.status === 200) {
-    const { data, editorial } = collectGeo(document, origin, base ?? page.url)
+    const { data, editorial } = collectGeo(document, origin, base ?? page.url, home)
     page.geo.document = data
     page.similarity = fingerprint(editorial.normalize('NFC'))
   }

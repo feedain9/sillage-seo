@@ -11,6 +11,7 @@ import {
   type Rule,
   type Verdict,
 } from './contracts.ts'
+import { sealed, serverName } from './technical-server.ts'
 import type { Crawl, Page } from './types.ts'
 
 type Observation = Page | undefined
@@ -123,6 +124,7 @@ function pageRows(
   // La même règle d'audit est recalculée sur les deux instantanés.
   const initial = new Set(audit(a).groups[check].map((p) => p.url))
   const current = new Set(audit(b).groups[check].map((p) => p.url))
+  const excluded = check === 'noindex' && [a, b].some(sealed)
   const rows: Difference[] = []
   for (const target of new Set([...initial, ...current, ...changedExclusions])) {
     const previous = left.get(target)
@@ -143,6 +145,8 @@ function pageRows(
         change: 'unknown',
         reason: before === null ? 'URL initiale non vérifiée.' : 'URL non relue.',
       }
+    } else if (excluded) {
+      finding = { change: 'unknown', reason: 'Toutes les pages d’un serveur portent noindex.' }
     } else if (htmlChecks.has(check) && (!html(previous) || !html(next))) {
       finding = { change: 'unknown', reason: 'Deux réponses HTML 200 sont nécessaires.' }
     } else if (!initial.has(target)) {
@@ -222,6 +226,11 @@ export function compare(a: Crawl, b: Crawl, check: Check): Comparison {
   if (rows.some((row) => row.change === 'unknown'))
     notes.push('Certains changements restent à vérifier.')
   const partial = notes.length > 0
+  for (const [which, { server }] of [
+    ['premier', a],
+    ['second', b],
+  ] as const)
+    if (server) notes.push(`Le ${which} audit porte sur ${serverName(server)}.`)
   if (!a.created || !b.created) notes.push('Date manquante. Impossible de vérifier l’ordre des audits.')
   if ((a.rulesVersion ?? '0.1') !== (b.rulesVersion ?? '0.1')) {
     notes.push('Versions de collecte différentes. Les mêmes contrôles sont appliqués aux deux audits.')

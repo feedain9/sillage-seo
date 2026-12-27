@@ -4,7 +4,7 @@
 
 ## Estimer la durée d’un audit
 
-Le [moteur](../src/crawler.ts) exécute les requêtes en série. Il espace leurs départs d’au moins 500 ms et respecte un `Crawl-delay` plus long. Si le site demande plus de 30 s entre deux requêtes, le moteur s’arrête. Pour une estimation, multiplier le nombre de requêtes par le plus grand de ces deux temps, l’intervalle imposé et le temps moyen de réponse et de traitement. La durée réelle varie selon les pages.
+Le [moteur](../src/crawler.ts) exécute les requêtes en série. Il espace leurs départs d’au moins 500 ms, sauf vers un serveur de ce Mac, et respecte un `Crawl-delay` plus long. Si le site demande plus de 30 s entre deux requêtes, le moteur s’arrête. Pour une estimation, multiplier le nombre de requêtes par le plus grand de ces deux temps, l’intervalle imposé et le temps moyen de réponse et de traitement. La durée réelle varie selon les pages.
 
 | Départs espacés en moyenne de | 1 000 requêtes de page | 10 000 requêtes de page |
 |---|---:|---:|
@@ -71,12 +71,12 @@ Sillage 0.4.6 conserve Electron. La cadence minimale de 500 ms entre deux dépar
 | Ressource | Comportement en 0.4 |
 |---|---|
 | URL | 1 à 10 000 par audit. Les redirections suivies et les URL exclues utilisent aussi une place dans la file. Une URL supplémentaire écartée produit le motif `limit`. |
-| Réponse | 12 s par requête et 2 Mio de corps traité. Les erreurs de lecture et les problèmes de certificat sont signalés par `fetch` et `tls`. Un échec de vérification TLS sur `robots.txt` interrompt l’opération. |
-| Serveur | Les réponses 429 et 503 arrêtent la collecte avec `rate-limit` ou `unavailable`. Des règles inaccessibles ou une attente exigée trop longue empêchent la visite. |
+| Réponse | 12 s par requête, 60 s sur un serveur de ce Mac, et 2 Mio de corps traité. Les erreurs de lecture et les problèmes de certificat sont signalés par `fetch` et `tls`. Un échec de vérification TLS sur `robots.txt` interrompt l’opération. |
+| Serveur | Les réponses 429 et 503 arrêtent la collecte avec `rate-limit` ou `unavailable`. Des règles inaccessibles ou une attente exigée trop longue empêchent la visite. Un [serveur local ou privé](serveurs.md) qui cesse de répondre est attendu 15 s, puis la visite s’arrête et peut reprendre. |
 | Liens | 1 000 liens internes distincts par page, motif `links`. Pour l’ensemble du crawl, 100 fois la limite d’URL choisie, avec un minimum de 10 000 liens et un maximum de 100 000, motif `link-budget`. Une liste écourtée porte `linksTruncated: true`. |
 | Métadonnées | Au plus 50 H1 par page, motif `headings`. Titre, description et chaque H1 sont limités à 2 048 unités UTF-16. Les adresses de plus de 4 096 caractères sont écartées. |
 | Données de page | 64 Mio au total pour les fiches sérialisées en JSON UTF-8. La fiche qui dépasserait cette limite est écartée et le crawl s’arrête avec `storage-budget`. Le DOM en cours, les index, le sitemap et l’interface occupent de la mémoire supplémentaire. |
-| JavaScript | Le moteur impose 30 s, 16 demandes de ressources supplémentaires et 16 Mio de contenu transmis au maximum par rendu. Le [rendu de bureau](../desktop/render.ts) applique des limites plus basses. Un échec produit le motif `render`. |
+| JavaScript | 24 s, 12 fichiers et 8 Mio par page au maximum. Un [serveur local ou privé](serveurs.md#applications-en-javascript) dispose de 60 s, 2 000 fichiers, 128 Mio et 16 Mio par fichier. Le [moteur](../src/crawler.ts) fixe ces limites et le [rendu de bureau](../desktop/render.ts) les applique. Un échec produit le motif `render`. |
 | Sitemap | Après le parcours naturel, jusqu’à 25 documents et 10 000 adresses déclarées. Le même budget de pages s’applique aux nouvelles URL. Voir les [limites du lecteur XML](sitemaps.md). |
 
 Un crawl partiel conserve les observations disponibles. `truncated` et `reasons` indiquent les causes de couverture incomplète. Une URL jamais visitée a un état inconnu. Pour comparer deux audits, conserver si possible les mêmes limites et le même mode de rendu. Vérifier la couverture avant de conclure à la disparition d’un lien cassé.

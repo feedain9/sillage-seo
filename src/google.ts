@@ -12,8 +12,9 @@ import type {
 // Seuls les messages rédigés ici ou par le client API sortent du processus principal.
 export class GoogleError extends Error {}
 
-export function isDemo(data: Crawl) {
-  return new URL(data.seed).hostname.replace(/\.$/, '').endsWith('.test')
+/** Un vrai serveur de développement porte souvent un nom en .test. Ses mesures seraient inventées. */
+export function isDemo({ seed, server }: Crawl) {
+  return !server && new URL(seed).hostname.replace(/\.$/, '').endsWith('.test')
 }
 
 export function googlePeriod(today = Date.now()): GooglePeriod {
@@ -169,7 +170,8 @@ export function googlePreview(data: Crawl, req: GoogleRequest, service: boolean,
         count +
         ' analyse(s) ' +
         (key ? 'avec clé API.' : 'sans clé API.') +
-        ' Google visitera ces URL et pourra suivre leurs redirections.',
+        ' Google visitera ces URL et pourra suivre leurs redirections.' +
+        (data.server ? ` Il mesure la version en ligne, pas ${data.server.origin}.` : ''),
     )
     for (const n of req.pages) lines.push(data.pages[n].url)
   }

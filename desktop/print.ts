@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { writePrivate } from '../src/private-file.ts'
 
 async function pdf(html: string) {
   const dir = await mkdtemp(join(tmpdir(), 'sillage-pdf-'))
@@ -47,6 +48,6 @@ export async function writeReport(win: BrowserWindow, html: string, format: 'htm
     filters: [{ name: format.toUpperCase(), extensions: [format] }],
   })
   if (canceled || !filePath) return false
-  await writeFile(filePath, format === 'pdf' ? await pdf(html) : html, { mode: 0o600 })
+  await writePrivate(filePath, format === 'pdf' ? await pdf(html) : html)
   return true
 }

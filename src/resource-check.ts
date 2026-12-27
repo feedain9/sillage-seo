@@ -2,16 +2,17 @@
 // crawl, juste après la première page qui l’appelle. Son contenu n’est jamais conservé.
 import type robotsParser from 'robots-parser'
 import { failureOf, isHtml, mediaType, redirectCodes } from './decode.ts'
-import { resolveUrl } from './extract.ts'
 import { blockedEngines } from './geo-collect.ts'
 import { maxResources, type FoundResources } from './technical-collect.ts'
 import type { Page, PageResource } from './types.ts'
+import { resolveUrl } from './urls.ts'
 
 type Reply = { status: number; headers: Record<string, string> }
 type Options = {
   /** Pages déjà lues. Une reprise y retrouve les fichiers contrôlés, dans le même ordre. */
   pages: Page[]
-  rules: ReturnType<typeof robotsParser>
+  /** Absent quand robots.txt ne vaut que pour ce serveur. */
+  rules?: ReturnType<typeof robotsParser>
   trusted: (url: string) => boolean
   allowed: (url: string) => boolean
   read: (url: string) => Promise<Reply>
@@ -75,7 +76,7 @@ export function resourceChecker(options: Options) {
       compressed: false,
       cached: false,
       html: false,
-      blocked: blockedEngines(rules, url),
+      blocked: rules ? blockedEngines(rules, url) : [],
     }
     if (!allowed(url)) return { ...file, error: 'robots' }
     try {
