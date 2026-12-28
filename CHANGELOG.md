@@ -1,5 +1,9 @@
 # Historique des versions
 
+## 0.4.7 · 28 décembre 2026
+
+- **Sécurité du rendu JavaScript.** Une page ne peut plus contacter un autre serveur en dehors des contrôles de Sillage. Toutes les versions précédentes qui proposent cette option sont concernées. La mise à jour est conseillée à qui l’utilise.
+
 ## 0.4.6 · 20 décembre 2026
 
 - Le chat affiche les réponses des assistants en Markdown, dans les deux thèmes. Il garde le début des longues réponses à l’écran et permet de copier la réponse complète ou un bloc de code.

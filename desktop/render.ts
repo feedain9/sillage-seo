@@ -1,4 +1,4 @@
-import { BrowserWindow, session } from 'electron'
+import { app, BrowserWindow, session } from 'electron'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { ReadResource } from '../src/crawler.ts'
 
@@ -16,6 +16,10 @@ const policy = [
 ].join('; ')
 const maxOutput = 2 * 1024 * 1024
 const forbidden = () => new Response(null, { status: 403 })
+
+// Rien dans Sillage ne passe par le réseau de Chromium. Il ne cherche donc l’adresse d’aucun site, même
+// si une page le demande par WebRTC ou par une prélecture.
+app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND')
 
 // Only one render is active. Chromium receives the already-fetched document and
 // delegates optional scripts / data back to the crawler's restricted transport.
@@ -137,6 +141,8 @@ export async function renderPage(url: string, html: string, signal: AbortSignal,
   })
   const contents = window.webContents
   contents.setAudioMuted(true)
+  // WebRTC ignore le mode hors ligne et enverrait ses paquets directement à une adresse.
+  contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-navigate', (event) => event.preventDefault())
   contents.on('will-frame-navigate', (event) => event.preventDefault())
