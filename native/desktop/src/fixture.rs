@@ -34,12 +34,13 @@ pub fn listen(window: tauri::WebviewWindow) {
     });
 }
 
-pub fn scan(path: &Path, args: Option<&Value>, job: &Job) -> Result<Value> {
+pub fn scan(program: &Path, path: &Path, args: Option<&Value>, job: &Job) -> Result<Value> {
     if live().is_some() {
         let progress = &mut |n: usize, url: &str| job.update(n, url);
-        return crawl::scan(path, args, &|| job.cancelled(), progress);
+        return crawl::scan(program, path, args, &|| job.cancelled(), progress);
     }
     crawl::simulate(
+        program,
         Some(path),
         args,
         &|| job.cancelled(),
@@ -69,12 +70,20 @@ pub fn scan(path: &Path, args: Option<&Value>, job: &Job) -> Result<Value> {
                         r#"<link rel="canonical" href="https://sillage.test{path}">"#
                     ));
                 }
+                if url.host_str() == Some("rendu.test") {
+                    html.push_str("<script src=/app.js></script>");
+                }
                 if url.path() == "/" {
                     html.push_str(
                         r#"<a href="/second"></a><a href="/missing"></a><img src="/photo.jpg" alt="">"#,
                     );
                 }
                 reply.body = html.into_bytes();
+            }
+            if url.path() == "/app.js" {
+                let mime = "text/javascript".into();
+                reply.headers.insert("content-type".into(), mime);
+                reply.body = b"document.title = 'Titre du script'".to_vec();
             }
             Ok(reply)
         },

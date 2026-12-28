@@ -255,7 +255,7 @@ function App() {
     setSnapshot(s)
     if (first && edited.current) return
     setConfig({
-      javascript: s.id && !api.native ? !!s.data.javascript : false,
+      javascript: !!s.id && !!s.data.javascript,
       sitemap: s.id ? s.data.sitemap?.url : undefined,
       resources: !!s.id && s.data.pages.some((page) => page.resources),
       server: served && server?.origin,

@@ -74,6 +74,8 @@ Pour tester Ollama sur une machine disposant du modèle local `qwen2.5:0.5b`, la
 
 Le script `npm run benchmark` reconstruit deux sites synthétiques de 1 000 et 10 000 URL. Il vérifie la reprise, l’intégrité du graphe et l’archivage. Comparer les résultats avec les [conditions de mesure](docs/performance.md). Un test de reprise après arrêt brutal utilise un processus enfant et une base jetable.
 
-Les tests de bureau incluent un rendu Chromium avec un script et du JSON, ainsi qu’un cycle complet de suspension, fermeture, redémarrage et reprise. Le transport fictif de ce dernier est injecté dans un répertoire temporaire par le test. Aucune option de l’application distribuée ne permet d’activer ce transport.
+Le rendu JavaScript existe deux fois, dans [`desktop/render.ts`](desktop/render.ts) pour Chromium et dans [`native/render/main.swift`](native/render/main.swift) pour WebKit. Une règle changée d’un côté se change de l’autre, avec sa page dans [`tooling/render-cases.ts`](tooling/render-cases.ts). `npm run test:desktop` et `npm run test:native` y jouent les mêmes pages.
+
+Les tests de bureau incluent un cycle complet de suspension, fermeture, redémarrage et reprise. Son transport fictif est injecté dans un répertoire temporaire par le test. Aucune option de l’application distribuée ne permet d’activer ce transport.
 
 Pour une nouvelle version, suivre le [guide de distribution](docs/distribution.md). Pour signaler une vulnérabilité, lire [SECURITY.md](SECURITY.md) avant de créer une issue.

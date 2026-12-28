@@ -38,15 +38,15 @@ const server = createServer(async (req, res) => {
 await new Promise((next) => server.listen(0, 'localhost', next))
 const host = 'localhost:' + server.address().port
 
-const archive = async (seed, created, server) => {
+const archive = async (seed, created, { server, agent } = {}) => {
   const transport = async (url) => {
-    const body = html(new URL(url).pathname, true)
+    const body = html(new URL(url).pathname, !agent)
     return { status: body ? 200 : 404, body }
   }
   const data = await crawlWithTransport(seed, transport, { server })
   const history = new History(join(profile, 'sillage.sqlite'))
   try {
-    return history.archive({ ...data, created })
+    return history.archive({ ...data, created, ...(agent && { agent }) })
   } finally {
     history.close()
   }
@@ -54,8 +54,13 @@ const archive = async (seed, created, server) => {
 // Un autre site, vérifié sur un serveur avant d’être en ligne.
 const other = 'https://vitrine.example/'
 const early = { origin: 'http://localhost:4999', network: 'local' }
-const draft = await archive(other, '2026-11-01T10:00:00.000Z', early)
+const draft = await archive(other, '2026-11-01T10:00:00.000Z', { server: early })
 await archive(other, '2026-11-02T10:00:00.000Z')
+// Un agent a revérifié celui-ci après la visite de la personne.
+const revised = 'https://atelier.example/'
+const own = await archive(revised, '2026-11-03T10:00:00.000Z')
+const checked = await archive(revised, '2026-11-04T10:00:00.000Z', { agent: 'Codex' })
+const plain = await archive(site + '/guide', '2026-11-30T10:00:00.000Z')
 const first = await archive(site + '/', '2026-12-01T10:00:00.000Z')
 
 const errors = []
@@ -104,6 +109,23 @@ try {
   assert.equal(await reference.locator('option').count(), 1)
   await win.getByRole('button', { name: 'Retour au crawl' }).click()
   console.log('OK · référence d’un autre serveur choisie à la main')
+
+  // L’audit de la personne sert de référence à celui de l’agent, qui l’a suivi.
+  const after = win.getByLabel('Crawl à contrôler')
+  await win.locator('.saved').filter({ hasText: 'atelier.example' }).last().click()
+  await win.getByText(revised, { exact: true }).waitFor()
+  await click('Comparer')
+  await win.getByText('Contrôle réussi').waitFor()
+  assert.equal(await reference.inputValue(), String(own))
+  assert.equal(await after.inputValue(), String(checked))
+  await win.getByRole('button', { name: 'Retour au crawl' }).click()
+  await win.getByPlaceholder('Pose une question').fill('Quels liens vers des 404 sont résolus ?')
+  await win.keyboard.press('Enter')
+  await win.getByText('ou ouvre un audit plus récent s’il y en a un').waitFor()
+  await win.getByText('Voir la comparaison').click()
+  await win.locator('.resolved[aria-pressed=true] strong').getByText('1', { exact: true }).waitFor()
+  await win.getByRole('button', { name: 'Retour au crawl' }).click()
+  console.log('OK · premier audit comparé d’office à celui d’un agent')
 
   await address.fill(host)
   await click('Lancer le crawl')
@@ -174,6 +196,15 @@ try {
   await click('Lancer le crawl')
   await win.getByText('Guide hydraté', { exact: true }).waitFor()
   await count(1)
+  // Sillage ne choisit pas lui-même un audit qui a rendu le JavaScript. Choisi à la main, il est refusé.
+  await win.locator(`.saved button[title="${site}/guide"]`).click()
+  await win.locator(`.saved.chosen button[title="${site}/guide"]`).waitFor()
+  await click('Comparer')
+  await win.getByRole('heading', { name: 'Aucun audit plus ancien' }).waitFor()
+  assert.equal(await after.inputValue(), String(plain))
+  await after.selectOption(String(first + 2))
+  await win.getByRole('alert').getByText('même mode de rendu').waitFor()
+  await win.getByRole('button', { name: 'Retour au crawl' }).click()
   console.log('OK · serveur choisi dans les options, rendu JavaScript')
 
   // Cette page n’annonce aucune adresse publique. Google n’a rien à mesurer.

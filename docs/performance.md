@@ -12,7 +12,7 @@ Le [moteur](../src/crawler.ts) exécute les requêtes en série. Il espace leurs
 | 1 s | 16 min 40 s | 2 h 46 min 40 s |
 | 2 s | 33 min 20 s | 5 h 33 min 20 s |
 
-Ces ordres de grandeur supposent une requête par page et une lecture initiale des règles. Les URL interdites par le site figurent dans les résultats sans demande de page. Les fichiers XML, les redirections et les ressources JavaScript peuvent augmenter le nombre de requêtes. Deux lectures de scripts supplémentaires pour chacune des 10 000 pages portent déjà le minimum à environ 4 h 10. Les temps d’exécution dans Chromium peuvent encore allonger ce délai.
+Ces ordres de grandeur supposent une requête par page et une lecture initiale des règles. Les URL interdites par le site figurent dans les résultats sans demande de page. Les fichiers XML, les redirections et les ressources JavaScript peuvent augmenter le nombre de requêtes. Deux lectures de scripts supplémentaires pour chacune des 10 000 pages portent déjà le minimum à environ 4 h 10. Le [rendu lui-même](native.md#durée-du-rendu-javascript) demande une demi-seconde par page, davantage si ses scripts sont longs.
 
 ## Mesure reproductible hors ligne
 
@@ -62,7 +62,7 @@ Les mesures des prototypes ci-dessus sont historiques. La [bêta installable de 
 
 1. **Mesurer sur un audit de 10 000 URL.** Comparer le délai d’ouverture, le coût de transfert d’une capture entière vers l’interface et la mémoire de tous les processus, y compris les processus de rendu. Essayer de retourner uniquement les lignes visibles et les compteurs. Mesurer aussi la relecture du même audit pour plusieurs questions.
 2. **Conserver le contrat de l’interface.** Le [pont Tauri](../desktop/native-bridge.ts) et le [contrat React](../desktop/bridge.ts) partagent les mêmes fonctions de consultation. Maintenir les contrôles de lecture croisée des historiques Rust et Node. Mesurer aussi le coût du processus Node pendant le chat.
-3. **Vérifier la parité avant de changer de moteur.** Les [pages JavaScript](../desktop/render.ts) et l’[export PDF](../desktop/print.ts) utilisent Chromium. Tester le filtrage des requêtes, les redirections, les délais, la mise en page et les documents volumineux. Vérifier également la reprise, les tâches programmées, le stockage des autorisations Google et les sessions des assistants.
+3. **Vérifier la parité avant de changer de moteur.** L’[export PDF](../desktop/print.ts) utilise encore Chromium. Tester la mise en page et les documents volumineux. Vérifier également les tâches programmées et le stockage des autorisations Google.
 
 Sillage 0.4.6 conserve Electron. La cadence minimale de 500 ms entre deux départs de requête reste la même dans les deux architectures.
 
@@ -76,7 +76,7 @@ Sillage 0.4.6 conserve Electron. La cadence minimale de 500 ms entre deux dépar
 | Liens | 1 000 liens internes distincts par page, motif `links`. Pour l’ensemble du crawl, 100 fois la limite d’URL choisie, avec un minimum de 10 000 liens et un maximum de 100 000, motif `link-budget`. Une liste écourtée porte `linksTruncated: true`. |
 | Métadonnées | Au plus 50 H1 par page, motif `headings`. Titre, description et chaque H1 sont limités à 2 048 unités UTF-16. Les adresses de plus de 4 096 caractères sont écartées. |
 | Données de page | 64 Mio au total pour les fiches sérialisées en JSON UTF-8. La fiche qui dépasserait cette limite est écartée et le crawl s’arrête avec `storage-budget`. Le DOM en cours, les index, le sitemap et l’interface occupent de la mémoire supplémentaire. |
-| JavaScript | 24 s, 12 fichiers et 8 Mio par page au maximum. Un [serveur local ou privé](serveurs.md#applications-en-javascript) dispose de 60 s, 2 000 fichiers, 128 Mio et 16 Mio par fichier. Le [moteur](../src/crawler.ts) fixe ces limites et le [rendu de bureau](../desktop/render.ts) les applique. Un échec produit le motif `render`. |
+| JavaScript | 24 s, 12 fichiers et 8 Mio par page au maximum. Un [serveur local ou privé](serveurs.md#applications-en-javascript) dispose de 60 s, 2 000 fichiers, 128 Mio et 16 Mio par fichier. Les moteurs [TypeScript](../src/crawler.ts) et [Rust](../native/src/crawl_render.rs) fixent les mêmes limites. Un échec produit le motif `render`. |
 | Sitemap | Après le parcours naturel, jusqu’à 25 documents et 10 000 adresses déclarées. Le même budget de pages s’applique aux nouvelles URL. Voir les [limites du lecteur XML](sitemaps.md). |
 
 Un crawl partiel conserve les observations disponibles. `truncated` et `reasons` indiquent les causes de couverture incomplète. Une URL jamais visitée a un état inconnu. Pour comparer deux audits, conserver si possible les mêmes limites et le même mode de rendu. Vérifier la couverture avant de conclure à la disparition d’un lien cassé.

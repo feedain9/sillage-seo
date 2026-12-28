@@ -6,13 +6,13 @@ import { constants, existsSync, mkdirSync, readFileSync, symlinkSync } from 'nod
 import { cp, mkdir, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { lines } from '../../../src/lines.ts'
 import { screenText } from './ecran.mjs'
 
 const root = resolve(import.meta.dirname, '../../..')
 const wait = 8000
-const files = ['node', 'service.cjs', 'sillage-mcp.cjs', 'demo.json', 'previous.json']
+const files = ['node', 'service.cjs', 'sillage-mcp.cjs', 'sillage-render', 'demo.json', 'previous.json']
 const clone = { recursive: true, mode: constants.COPYFILE_FICLONE }
 // Tout ce qui entre dans la construction, bibliothèques comprises.
 const sources = 'desktop src native tooling package.json package-lock.json tsconfig.json'.split(' ')
@@ -169,11 +169,13 @@ export async function open(profile) {
     }),
   )
   const waiting = new Map()
-  createInterface({ input: child.stdout }).on('line', (line) => {
-    const [id, reply] = JSON.parse(line)
-    waiting.get(id)?.(reply)
-    waiting.delete(id)
-  })
+  void (async () => {
+    for await (const line of lines(child.stdout)) {
+      const [id, reply] = JSON.parse(line)
+      waiting.get(id)?.(reply)
+      waiting.delete(id)
+    }
+  })().catch(() => {})
   // Une panique dans un fil de travail n’arrête pas l’application.
   const failures = () => [...problems, ...errors.split('\n').filter((line) => /panicked at/.test(line))]
   let count = 0

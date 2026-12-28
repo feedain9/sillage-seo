@@ -88,6 +88,16 @@ window.addEventListener('DOMContentLoaded', async () => {
     await click('Rapports')
     await wait(() => client()?.value === 'Client fictif', 'saisie du rapport perdue')
     await click('Retour au crawl')
+    // La case du rendu se retrouve dans la barre d’adresse.
+    document.querySelector('[title^="Options du crawl"]').click()
+    const rendering = () => document.querySelector('dialog #js')
+    await wait(rendering, 'option du rendu JavaScript')
+    rendering().click()
+    await click('Appliquer')
+    await wait(
+      () => document.querySelector('[title^="Options du crawl"]').textContent.includes('JS'),
+      'rendu JavaScript retenu',
+    )
     const demo = await api.open(0)
     check(demo.report.duplicates.length > 0 && demo.report.loops.length, 'analyse de démo')
     check((await api.ask(0, 'Montre les 301', 'local')).count === 2, 'chat local')
@@ -126,6 +136,12 @@ window.addEventListener('DOMContentLoaded', async () => {
       (await api.ask(served.id, 'Quels liens vers des 404 sont nouveaux ?', 'local')).focus.baseline ===
         next.id,
       'site en ligne pris pour référence',
+    )
+    const rendered = await api.scan('https://rendu.test/', 2, { javascript: true })
+    check(rendered.data.javascript, 'mode de rendu enregistré')
+    check(
+      rendered.data.pages.every((page) => page.title === 'Titre du script'),
+      'rendu JavaScript · ' + JSON.stringify(rendered.data.pages.map((page) => page.error)),
     )
     const denied = await api.scan('http://169.254.169.254/', 20, { javascript: false }).then(
       () => '',

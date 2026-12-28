@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { agentName, grouped, validAgent } from '../src/agents.ts'
-import { latest, opening, pickReference } from '../src/reference.ts'
+import { followers, latest, opening, pickReference } from '../src/reference.ts'
 
 test('Un agent garde le nom que la personne lui connaît, quoi que son client annonce', () => {
   const long = 'A'.repeat(63)
@@ -116,4 +116,23 @@ test('La vérification d’un agent ne remplace pas un audit plus parlant', () =
   assert.equal(opening(entries), entries[2])
   assert.equal(opening(entries.slice(0, 2)), entries[0])
   assert.equal(opening([]), undefined)
+})
+
+test('Un audit sans référence en sert à ceux qui l’ont suivi', () => {
+  const [near, far] = ['http://localhost:3000', 'http://localhost:4000']
+  const seed = 'https://exemple.test/'
+  // De la plus récente à la plus ancienne, numérotées comme dans l’historique.
+  const after = (id: number, visits: { seed?: string; server?: string }[]) => {
+    const entries = visits.map((visit, i) => ({ id: visits.length - i, seed, total: 20, ...visit }))
+    return followers(entries, id).map((entry) => entry.id)
+  }
+  assert.deepEqual(after(1, []), [])
+  assert.deepEqual(after(1, [{}]), [])
+  assert.deepEqual(after(1, [{}, {}, {}]), [3, 2])
+  assert.deepEqual(after(2, [{}, {}, {}]), [])
+  assert.deepEqual(after(1, [{ seed: seed + 'blog' }, {}]), [])
+  // Le site en ligne sert de référence à un serveur, jamais l’inverse.
+  assert.deepEqual(after(1, [{ server: near }, {}]), [2])
+  assert.deepEqual(after(1, [{ server: near }, {}, { server: near }]), [3])
+  assert.deepEqual(after(2, [{ server: near }, { server: near }, { server: far }]), [3])
 })

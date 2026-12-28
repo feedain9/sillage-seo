@@ -45,6 +45,16 @@ export function latest<T extends Saved>(visits: T[], allowed = Infinity) {
   return best
 }
 
+/** Audits qui ont suivi celui-ci et peuvent le prendre pour référence, s’il n’en a pas lui-même. */
+export function followers<T extends Saved & { id: number }>(entries: T[], id: number) {
+  const shown = entries.find((entry) => entry.id === id)
+  if (!shown) return []
+  const visits = entries.filter(({ seed }) => seed === shown.seed)
+  const rank = visits.indexOf(shown)
+  if (pickReference(visits.slice(rank + 1), shown)) return []
+  return visits.slice(0, rank).filter((visit) => pickReference([shown], visit))
+}
+
 /** Audit à afficher quand la personne n’en a choisi aucun. Il porte sur le dernier site visité. */
 export function opening<T extends Saved>(entries: T[]) {
   const site = ({ seed }: T) => new URL(seed).origin

@@ -57,6 +57,10 @@ fn save(text: &str, name: &str, extension: &str) -> Result<Value> {
 }
 
 impl Paths {
+    /// Programme qui affiche les pages dans WebKit. Voir native/render/main.swift.
+    fn renderer(&self) -> PathBuf {
+        self.resources.join("sillage-render")
+    }
     fn data(&self, id: i64) -> Result<Value> {
         if id > 0 {
             return history::read(&self.db, id);
@@ -183,9 +187,10 @@ impl Paths {
             "scan" | "resume" => tasks.exclusive(|job| {
                 let input = (op == "scan").then_some(&args);
                 #[cfg(feature="test-webview")]
-                let data = fixture::scan(&self.checkpoint, input, job)?;
+                let data = fixture::scan(&self.renderer(), &self.checkpoint, input, job)?;
                 #[cfg(not(feature="test-webview"))]
                 let data = crawl::scan(
+                    &self.renderer(),
                     &self.checkpoint,
                     input,
                     &|| job.cancelled(),

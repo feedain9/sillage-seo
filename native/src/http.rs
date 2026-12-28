@@ -63,9 +63,19 @@ pub enum Network {
 pub enum Kind {
     Html,
     Resource,
+    /// Script ou données demandés par une page pendant son rendu.
+    Script,
     Sitemap,
     /// Image, feuille de style ou script. Seuls les en-têtes sont lus.
     File,
+}
+
+/// En développement, un module garde souvent sa carte source. react-dom dépasse alors 3 Mio.
+pub(crate) fn size_limit(kind: Kind, network: Network) -> usize {
+    match kind {
+        Kind::Script if network != Network::Public => 16 * 1024 * 1024,
+        _ => MAX_BYTES,
+    }
 }
 
 #[derive(Default, Clone, Debug)]
@@ -351,11 +361,11 @@ async fn measure(mut response: Response) -> String {
     }
 }
 
-async fn fetch(client: &Client, url: &Url, kind: Kind) -> Result<Reply, Failure> {
+async fn fetch(client: &Client, url: &Url, kind: Kind, limit: usize) -> Result<Reply, Failure> {
     let gzip = match kind {
         Kind::Html | Kind::File => true,
         Kind::Sitemap => !url.path().to_ascii_lowercase().ends_with(".gz"),
-        Kind::Resource => false,
+        Kind::Resource | Kind::Script => false,
     };
     let accept = if gzip { "gzip, identity" } else { "identity" };
     let start = Instant::now();
@@ -403,7 +413,7 @@ async fn fetch(client: &Client, url: &Url, kind: Kind) -> Result<Reply, Failure>
     let value = encoding.trim();
     if !(value.is_empty()
         || value.eq_ignore_ascii_case("identity")
-        || (kind != Kind::Resource && value.eq_ignore_ascii_case("gzip")))
+        || (matches!(kind, Kind::Html | Kind::Sitemap) && value.eq_ignore_ascii_case("gzip")))
     {
         return Err(Error::Body.into());
     }
@@ -413,12 +423,12 @@ async fn fetch(client: &Client, url: &Url, kind: Kind) -> Result<Reply, Failure>
     // No decompression here. The page and sitemap readers call inflate, with its own limit.
     if response
         .content_length()
-        .is_some_and(|size| size > MAX_BYTES as u64)
+        .is_some_and(|size| size > limit as u64)
     {
         return Err(Error::Size.into());
     }
     while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
-        if chunk.len() > MAX_BYTES - reply.body.len() {
+        if chunk.len() > limit - reply.body.len() {
             return Err(Error::Size.into());
         }
         reply.body.extend_from_slice(&chunk);
@@ -479,6 +489,7 @@ pub(crate) fn lookup(host: &str, cancelled: &dyn Fn() -> bool) -> Result<Vec<Soc
 
 pub struct Http {
     origin: Origin,
+    network: Network,
     client: Client,
     deadline: Duration,
     waits: Waits,
@@ -503,6 +514,7 @@ impl Http {
             .map_err(|_| "Impossible d’initialiser le client HTTPS.")?;
         Ok(Self {
             origin: url.origin(),
+            network,
             client,
             deadline: match network {
                 Network::Local => LOCAL_DEADLINE,
@@ -539,7 +551,7 @@ impl Http {
         kind: Kind,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Reply, Failure> {
-        let work = fetch(&self.client, url, kind);
+        let work = fetch(&self.client, url, kind, size_limit(kind, self.network));
         self.waits.run(self.deadline, cancelled, work)
     }
 
@@ -1079,6 +1091,10 @@ mod tests {
             assert_eq!(response.headers["content-encoding"], "gzip");
             assert_eq!(response.body, bytes);
         }
+        // Comme pour robots.txt, une page en cours de rendu reçoit ses scripts sans compression.
+        let (response, request) = exchange("a.js", Kind::Script, header, bytes.clone());
+        assert_eq!(response.unwrap_err(), Error::Body);
+        assert!(request.contains("accept-encoding: identity"));
         let double = format!("{header}\r\nContent-Encoding: gzip");
         assert_eq!(
             exchange("a", Kind::Sitemap, &double, bytes).0.unwrap_err(),
@@ -1139,6 +1155,7 @@ mod tests {
         });
         let args = serde_json::json!([url.as_str(), 10, {"javascript": false, "sitemap": "http://fixture.test/plan.xml"}]);
         let result = crate::crawl::simulate(
+            "/absent".as_ref(),
             None,
             Some(&args),
             &|| false,

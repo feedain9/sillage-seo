@@ -1,8 +1,10 @@
-import { BrowserWindow, session } from 'electron'
-import { setTimeout as sleep } from 'node:timers/promises'
+import { app, BrowserWindow, session } from 'electron'
+import { join } from 'node:path'
 import type { ReadResource, RenderBudget } from '../src/crawler.ts'
 
 const policy = [
+  // Ni boîte de dialogue, ni impression, ni téléchargement.
+  'sandbox allow-scripts allow-same-origin',
   "default-src 'none'",
   "script-src 'self' 'unsafe-inline'",
   "connect-src 'self'",
@@ -18,9 +20,34 @@ const maxOutput = 2 * 1024 * 1024
 // Un flux ouvert pour recharger la page pendant le développement. Il ne finit jamais et ne porte
 // aucun contenu. Vite et Next passent par WebSocket, déjà refusé.
 const live = /^\/(?:browser-sync|socket\.io|sockjs-node|__webpack_hmr|_next\/webpack-hmr)(?:\/|$)/
-// Au-delà, un chemin redemandé est une interrogation régulière. Elle ne retient plus la capture.
+// Au-delà, un chemin redemandé est une interrogation régulière, et un ralentissement revient tout seul,
+// comme celui d’un carrousel. Ils ne retiennent plus la capture.
 const maxRepeats = 3
+// Compte les images de la page en 400 ms. Un script qui l’occupe en fait perdre, ou retarde la réponse.
+const pulse = `new Promise((done) => {
+  let frames = 0
+  let late = false
+  let last = performance.now()
+  const end = last + 400
+  const check = () => {
+    late ||= performance.now() - last > 100
+    last = performance.now()
+  }
+  const beat = () => {
+    check()
+    if (last < end) frames++, requestAnimationFrame(beat)
+  }
+  requestAnimationFrame(beat)
+  // Un calcul ou un Mac chargé a tout retardé. Les demandes prévues entre-temps partent seulement.
+  setTimeout(() => (check(), done([frames, late])), 400)
+})`
+// Images d’une page au calme en 400 ms, soit 25 par seconde.
+const calm = 10
 const forbidden = () => new Response(null, { status: 403 })
+
+// Rien dans Sillage ne passe par le réseau de Chromium. Il ne cherche donc l’adresse d’aucun site, même
+// si une page le demande par WebRTC ou par une prélecture.
+app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND')
 
 // Only one render is active. Chromium receives the already-fetched document and
 // delegates optional scripts / data back to the crawler's restricted transport.
@@ -32,7 +59,10 @@ export async function renderPage(
   budget: RenderBudget,
 ) {
   signal.throwIfAborted()
-  const origin = new URL(url).origin
+  const { origin, pathname } = new URL(url)
+  // Chromium écrit %7C pour une barre verticale dans un chemin. Une fonction, car $& ou $$ auraient un
+  // sens dans un texte de remplacement.
+  const address = url.replace(origin + pathname, () => origin + pathname.replaceAll('|', '%7C'))
   const isolated = session.fromPartition('sillage-render', { cache: false })
   isolated.setPermissionCheckHandler(() => false)
   isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
@@ -48,6 +78,7 @@ export async function renderPage(
   let activity = 0
   const asked = new Map<string, number>()
   let blocked = false
+  let left = false
   let total = 0
   let tail = Promise.resolve()
   const serve = async (request: Request): Promise<Response> => {
@@ -61,7 +92,7 @@ export async function renderPage(
       request.method !== 'GET'
     )
       return forbidden()
-    if (!documentSent && request.url === url) {
+    if (!documentSent && request.url === address) {
       documentSent = true
       return new Response(html, {
         headers: {
@@ -75,7 +106,12 @@ export async function renderPage(
     }
     const destination = request.headers.get('sec-fetch-dest') ?? request.destination
     if (destination && !['script', 'empty'].includes(destination)) return forbidden()
-    if (live.test(target.pathname) || request.headers.get('accept') === 'text/event-stream')
+    if (
+      live.test(target.pathname) ||
+      request.headers.get('accept') === 'text/event-stream' ||
+      // Une prélecture prépare la page suivante. Elle ne change rien à celle-ci.
+      request.headers.has('sec-purpose')
+    )
       return forbidden()
     if (++count > budget.requests || total >= budget.bytes) {
       blocked = true
@@ -142,6 +178,7 @@ export async function renderPage(
     skipTaskbar: true,
     webPreferences: {
       session: isolated,
+      preload: join(__dirname, 'render-preload.cjs'),
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
@@ -157,33 +194,51 @@ export async function renderPage(
   })
   const contents = window.webContents
   contents.setAudioMuted(true)
+  // WebRTC ignore le mode hors ligne et enverrait ses paquets directement à une adresse.
+  contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-navigate', (event) => event.preventDefault())
-  contents.on('will-frame-navigate', (event) => event.preventDefault())
+  // Émis avant will-navigate, qui ne l’est plus une fois ce départ refusé.
+  contents.on('will-frame-navigate', (event) => {
+    event.preventDefault()
+    // Un courriel ou un appel laisse la page en place.
+    left ||= event.isMainFrame && /^https?:/.test(event.url)
+  })
   contents.on('will-redirect', (event) => event.preventDefault())
   contents.on('will-attach-webview', (event) => event.preventDefault())
   const destroy = () => {
     if (!window.isDestroyed()) window.destroy()
   }
   deadline.addEventListener('abort', destroy, { once: true })
+  // Une fenêtre détruite ne répond plus. Le délai doit alors rendre la main.
+  const expired = new Promise<never>((_, reject) =>
+    deadline.addEventListener('abort', () => reject(deadline.reason), { once: true }),
+  )
+  expired.catch(() => {})
+  const ask = (code: string): Promise<unknown> =>
+    Promise.race([contents.executeJavaScriptInIsolatedWorld(1001, [{ code }]), expired])
   try {
     isolated.protocol.handle('https', serve)
     isolated.protocol.handle('http', serve)
-    await window.loadURL(url)
+    await window.loadURL(address)
     // Laisser finir l’hydratation. Un module à peine lu en demande souvent d’autres, ou change la page.
-    // Une page qui charge sans fin est prise à la première pause, passé un quart du temps prévu.
+    // Une page qui charge ou calcule sans fin est prise à la première pause, passé un quart du temps
+    // prévu.
     const patience = performance.now() + budget.ms / 4
-    let seen
+    let busy
+    let stalls = 0
     do {
-      seen = activity
-      await sleep(400, undefined, { signal: deadline })
-    } while (inflight > 0 || (activity !== seen && performance.now() < patience))
-    if (!documentSent || blocked || contents.getURL() !== url) throw new Error('Rendu incomplet.')
-    const result: unknown = await contents.executeJavaScriptInIsolatedWorld(1001, [
-      {
-        code: '(() => { const s = document.documentElement.outerHTML; return s.length > 2097152 ? null : s })()',
-      },
-    ])
+      const seen = activity
+      const [frames, late] = (await ask(pulse)) as [number, boolean]
+      stalls = activity !== seen ? 0 : stalls + Number(late)
+      busy = activity !== seen || frames < calm || (late && stalls <= maxRepeats)
+    } while (inflight > 0 || (busy && performance.now() < patience))
+    // Une page qui mène ailleurs n’est plus celle demandée. Une ancre reste sur place.
+    const [current] = contents.getURL().split('#')
+    if (!documentSent || blocked || left || current !== address) throw new Error('Rendu incomplet.')
+    const result = await ask(
+      '(() => { const s = document.documentElement.outerHTML; return s.length > 2097152 ? null : s })()',
+    )
     if (typeof result !== 'string' || Buffer.byteLength(result) > maxOutput)
       throw new Error('DOM trop volumineux.')
     return result

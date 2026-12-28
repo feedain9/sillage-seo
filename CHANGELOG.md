@@ -1,5 +1,16 @@
 # Historique des versions
 
+## Sillage Native 0.5.0-beta.7 · 28 décembre 2026
+
+- **Rendu JavaScript.** Sillage Native peut exécuter les scripts d’une page avant de l’analyser, comme la version classique. L’option se trouve dans **Options du crawl**. Elle fonctionne aussi sur un serveur de développement, après une pause et dans **Comparer**. Les pages s’affichent dans WebKit, le moteur de Safari, alors que Google utilise Chromium. Une page qui dépend du navigateur peut donc différer. L’[architecture](docs/architecture.md#rendu-javascript) détaille les règles et les limites.
+- **Comparer depuis le premier audit d’un site.** Quand un agent a revérifié le site après cet audit, **Comparer** oppose directement les deux. S’il existe d’autres audits plus récents, Sillage propose d’en choisir un au lieu de demander un deuxième crawl.
+- Correction d’un audit dont l’assistant, la comparaison et les exports ne répondaient plus. Il suffisait qu’un texte de la page contienne un séparateur de ligne invisible (U+2028).
+- Depuis les sources, le rendu JavaScript de Sillage classique attend aussi une page encore occupée à calculer. Il ne signale plus comme incomplète une page dont l’adresse contient une barre verticale, qui range sa route après `#` ou qui précharge la suivante. Une page ne peut plus demander une impression, comme dans Sillage Native.
+
+## 0.4.7 · 28 décembre 2026
+
+- **Sécurité du rendu JavaScript.** Une page ne peut plus contacter un autre serveur en dehors des contrôles de Sillage. Toutes les versions précédentes qui proposent cette option sont concernées. La mise à jour est conseillée à qui l’utilise.
+
 ## Sillage Native 0.5.0-beta.6 · 28 décembre 2026
 
 - **Les crawls des agents dans l’historique.** Un crawl demandé à Claude Code, à Codex ou à un autre agent apparaît dans la fenêtre en quelques secondes, avec le nom de l’agent. Il s’ouvre, se compare et se supprime comme les autres. À partir de trois visites d’agents de suite sur un même site, seule la dernière reste dépliée. Le [guide](docs/mcp.md#retrouver-ses-crawls) précise ce qui est enregistré.

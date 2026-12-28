@@ -16,10 +16,11 @@ Depuis la racine du dépôt, avec `V=.claude/skills/verify`.
 | `desktop/` | `node $V/fenetre.mjs` | 1 s + le scénario |
 | `native/`, `desktop/native-*` | `node $V/fenetre.mjs --native` | 30 s après un changement, 3 min la première fois : lui donner un délai de 10 min |
 | Crawl, lecture du HTML, robots, sitemap, réseau, en TypeScript ou en Rust | `node $V/moteurs.mjs` | 10 s |
+| Rendu JavaScript, `desktop/render.ts`, `native/render/`, `native/src/crawl_render.rs` | `node $V/moteurs.mjs --rendu`, puis `node tooling/render-smoke.mjs` et `node tooling/native-render-smoke.mjs` | 15 s, 30 s et 15 s |
 | `src/mcp*`, règles de l’audit | `node $V/agent.mjs` | 4 s |
 | `src/cli.ts`, comparaison, export | `node $V/site.mjs`, puis `node src/cli.ts` | 4 s par visite |
 
-Toucher à un seul des deux moteurs de crawl est presque toujours un oubli. `moteurs.mjs` compare leurs audits et leurs requêtes sur le même serveur. Les règles de l’audit n’existent qu’en TypeScript.
+Toucher à un seul des deux moteurs de crawl est presque toujours un oubli. `moteurs.mjs` compare leurs audits et leurs requêtes sur le même serveur. Avec `--rendu`, les deux confient leurs pages à WebKit. Chromium se vérifie dans la fenêtre classique. Les règles de l’audit n’existent qu’en TypeScript.
 
 `fenetre.mjs` et `agent.mjs` lisent un scénario sur l’entrée standard. Sans scénario, ils affichent leurs commandes.
 
@@ -59,7 +60,7 @@ Regarder les photos, elles montrent ce que le texte ne dit pas. Pour une correct
 
 Le site fictif compte 18 URL. 11 pages répondent 200 et 3 redirigent, dont une boucle. `/supprimee` répond 404, avec un lien depuis `/guide` et un depuis `/catalogue`. `/panne` répond 500, `/brouillon` est en noindex, robots.txt interdit `/prive` et `/lourde` dépasse 2 Mio. Un autre compte est un bug, ou un changement voulu à expliquer.
 
-Prendre les cas du changement. `site …` est une étape de scénario. `moteurs.mjs` reçoit la même commande en argument, sans le mot `site`. Il dit OK quand le site doit être lu en entier et l’a été. Dans les autres états, il affiche un bilan à comparer à ce tableau. Avec `http://localhost:3000` en argument, il lit un autre serveur.
+Prendre les cas du changement. `site …` est une étape de scénario. `moteurs.mjs` reçoit la même commande en argument, entre guillemets et sans le mot `site`, comme `node $V/moteurs.mjs --rendu 'quand /app.js arrete'`. Il dit OK quand le site doit être lu en entier et l’a été. Dans les autres états, il affiche un bilan à comparer à ce tableau. Avec `http://localhost:3000` en argument, il lit un autre serveur.
 
 | Changement | Cas à jouer | Ce qui doit se passer |
 |---|---|---|
@@ -71,7 +72,8 @@ Prendre les cas du changement. `site …` est une étape de scénario. `moteurs.
 | Robots, noindex | `site ferme` | 18 URL lues quand même, avec un avertissement. Ce serveur est à la personne |
 | Audit, comparaison | Deux visites avec `site corrige` entre elles, puis **Comparer** | 17 URL à la deuxième visite, 2 liens résolus. Le lien vers `/lourde`, jamais lue, reste « non vérifié » |
 | Adresses | `http://169.254.169.254/` | Refus, dans la fenêtre comme pour un agent |
-| Rendu JavaScript | Options du crawl, **Rendu JavaScript**, limite de 50 | 19 URL et « Titre créé par le script », malgré une page qui interroge son serveur sans fin |
+| Rendu JavaScript, dans les deux fenêtres | Options du crawl, **Rendu JavaScript**, limite de 50 | 19 URL et « Titre créé par le script », malgré une page qui interroge son serveur sans fin |
+| | Le même, avec `site quand /app.js arrete` avant la visite | Message « ne répond plus depuis /app.js ». Après `site demarre`, **Reprendre** finit la visite, toujours avec le rendu |
 | Agents | `refuser`, puis `accepter` et chaque outil modifié | Aucune visite sans accord. L’outil échoue si le `jeton` de `/compte` apparaît |
 | Visites d’agents | Avec `--native`, `agent claude-code` trois fois, `agent codex-mcp-client {"limit":3}`, `agent codex-mcp-client {"url":"http://SITE/panne"}`, un crawl depuis la fenêtre, puis **Comparer** | Chaque visite s’affiche sous le nom de l’agent. Dès la troisième, seule la dernière est dépliée. Celle de `/panne` n’entre pas dans l’historique. La référence proposée est #3, pas celle de 3 pages |
 | Interface | `taille 1080x680`, les deux thèmes, `/hostile`, le long chemin d’`/archives`, `touche Entrée` et `Échap` | Le titre hostile reste du texte. Échap ferme un niveau par appui, puis Entrée rouvre le même écran. `photo` échoue si un contenu dépasse en largeur |

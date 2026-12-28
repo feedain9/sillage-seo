@@ -1,10 +1,10 @@
 // One isolated process per request. stdin/stdout are private pipes to the Rust parent.
 import { homedir } from 'node:os'
-import { createInterface } from 'node:readline'
 import { answerQuestion } from '../src/chat.ts'
 import { modelCatalog, providers } from '../src/providers.ts'
 import { ollamaModels } from '../src/ollama.ts'
 import { compare } from '../src/compare.ts'
+import { lines } from '../src/lines.ts'
 import { checks, parseRule, type Check } from '../src/contracts.ts'
 import { exportComparison } from '../src/exports.ts'
 import { reportHtml } from '../src/report.ts'
@@ -19,7 +19,6 @@ type Request = {
   report: ReturnType<typeof insights>
 }
 
-const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })
 const controller = new AbortController()
 const { signal } = controller
 let waiting: ((value: unknown) => void) | undefined
@@ -91,8 +90,7 @@ async function run(input: Request) {
   }
 }
 
-lines.on('close', () => controller.abort())
-lines.on('line', (line) => {
+function receive(line: string) {
   let message
   try {
     message = JSON.parse(line)
@@ -114,10 +112,15 @@ lines.on('line', (line) => {
           send('error', error)
         },
       )
-      .finally(() => {
-        lines.close()
-        process.stdin.destroy()
-      })
+      .finally(() => process.stdin.destroy())
   } else if (message.cancel) controller.abort()
   else if (waiting) waiting(message.value)
-})
+}
+
+async function listen() {
+  for await (const line of lines(process.stdin)) receive(line)
+}
+// La fenêtre a fermé le tube, ou la réponse est partie.
+void listen()
+  .catch(() => {})
+  .finally(() => controller.abort())

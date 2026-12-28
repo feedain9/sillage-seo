@@ -14,6 +14,7 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { Resvg } from '@resvg/resvg-js'
+import { minimumSystem } from './build-render.mjs'
 
 if (process.platform !== 'darwin' || process.arch !== 'arm64') {
   throw new Error('Cet assemblage nécessite macOS et Node.js pour Apple Silicon.')
@@ -28,7 +29,7 @@ const config = await json(join(desktop, 'tauri.conf.json'))
 const name = 'Sillage Native'
 const appName = name + '.app'
 const executable = 'sillage-native'
-const expected = '0.5.0-beta.6'
+const expected = '0.5.0-beta.7'
 if (
   config.productName !== name ||
   config.identifier !== 'org.sillage.native' ||
@@ -149,6 +150,8 @@ async function copyResources(from, to) {
 }
 
 const personalPaths = [root, homedir() + '/']
+// Le même dossier, une fois le début de son chemin remplacé par build-native.mjs.
+if (root.startsWith(homedir() + '/')) personalPaths.push(root.replace(homedir(), '/build'))
 if (tmpdir().includes('/var/folders/')) personalPaths.push(tmpdir() + '/')
 async function checkPaths(dir) {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -178,14 +181,14 @@ try {
   const resources = join(contents, 'Resources')
   const licenses = join(resources, 'Licenses')
   const binary = join(macOS, executable)
-  const node = join(resources, 'node')
+  const helpers = ['node', 'sillage-render'].map((file) => join(resources, file))
   const plist = join(contents, 'Info.plist')
   await mkdir(macOS, { recursive: true })
   await copyFile(join(desktop, 'target/release', executable), binary)
   if ((await readFile(binary)).includes('SILLAGE_TEST_OK'))
     throw new Error('Binaire de test détecté. Relancer npm run package:native.')
   await copyResources(join(desktop, 'resources'), resources)
-  for (const file of [binary, node]) {
+  for (const file of [binary, ...helpers]) {
     await chmod(file, 0o755)
     // Apple lipo consumes every argument after -verify_arch as an architecture.
     run('/usr/bin/lipo', file, '-verify_arch', 'arm64')
@@ -205,9 +208,9 @@ try {
   <key>CFBundleName</key><string>${name}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.5.0</string>
-  <key>CFBundleVersion</key><string>5006</string>
+  <key>CFBundleVersion</key><string>5007</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
-  <key>LSMinimumSystemVersion</key><string>14.5</string>
+  <key>LSMinimumSystemVersion</key><string>${minimumSystem}</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>Sillage explore le serveur de ton réseau dont tu as saisi l’adresse.</string>
 </dict>
@@ -220,8 +223,10 @@ try {
   await copyFile(join(root, 'LICENSE'), join(licenses, 'Sillage.txt'))
   await writeFile(join(licenses, 'Dependencies.txt'), await npmNotices())
   await writeFile(join(licenses, 'Rust.txt'), await rustNotices())
-  sign(node)
-  verify(node)
+  for (const file of helpers) {
+    sign(file)
+    verify(file)
+  }
   sign(app)
   verify(app)
   await checkPaths(contents)

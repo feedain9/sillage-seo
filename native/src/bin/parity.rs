@@ -11,6 +11,11 @@ use sillage_core::{
 };
 use std::cell::Cell;
 
+/// Programme de rendu, donné quand la visite demande le JavaScript.
+fn program(r: &Value) -> &Path {
+    Path::new(r["program"].as_str().unwrap_or_default())
+}
+
 fn offline(path: &Path, r: &Value) -> Result<Value, String> {
     let checkpoint = path.with_extension("pending.sqlite");
     let store = r["checkpoint"]
@@ -20,6 +25,7 @@ fn offline(path: &Path, r: &Value) -> Result<Value, String> {
     let cutoff = r["pause"].as_u64().unwrap_or_default() as usize;
     let paused = Cell::new(false);
     let result = crawl::simulate(
+        program(r),
         store,
         r.get("args"),
         &|| paused.get(),
@@ -89,7 +95,8 @@ fn run(path: &Path, frontier: &mut Frontier, r: &mut Value) -> Result<Value, Str
         // Seule commande qui ouvre des sockets. Voir .claude/skills/verify/moteurs.mjs.
         Some("visit") => {
             let checkpoint = path.with_extension("visit.sqlite");
-            crawl::scan(&checkpoint, r.get("args"), &|| false, &mut |_, _| {})
+            let progress = &mut |_, _: &str| {};
+            crawl::scan(program(r), &checkpoint, r.get("args"), &|| false, progress)
         }
         Some("insights") => insights::insights(&r["data"]),
         Some("frontier") => frontier.handle(r["data"].take()),

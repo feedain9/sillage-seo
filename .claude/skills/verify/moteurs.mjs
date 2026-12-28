@@ -1,5 +1,6 @@
 // Fait lire le même serveur aux deux moteurs, TypeScript et Rust, puis compare audits et requêtes.
 // node .claude/skills/verify/moteurs.mjs ['commande de site.mjs' …] | http://localhost:3000 [limite]
+// Avec --rendu en premier, les deux moteurs confient les pages à WebKit.
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -18,6 +19,8 @@ const { audit } = await import(join(root, 'src/audit.ts'))
 const { typedUrl } = await import(join(root, 'src/urls.ts'))
 
 const args = process.argv.slice(2)
+const javascript = args[0] === '--rendu'
+if (javascript) args.shift()
 const address = /^https?:/.test(args[0] ?? '') ? args[0] : undefined
 const limit = Number((address && args[1]) ?? 50)
 if (address) args.length = 0
@@ -28,6 +31,7 @@ execFileSync('cargo', [...cargo.split(' '), '--quiet'], { cwd: root, env, stdio:
 
 // Une commande trop longue est souvent arrêtée de l’extérieur. Rien ne doit rester derrière elle.
 const folder = mkdtempSync(join(tmpdir(), 'sillage-moteurs-'))
+process.env.TMPDIR = folder
 let engine
 process.on('exit', () => {
   engine?.kill('SIGKILL')
@@ -35,17 +39,24 @@ process.on('exit', () => {
 })
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => process.exit(130))
 
+const { buildRenderer } = await import(join(root, 'tooling/build-render.mjs'))
+const { nativeRenderer } = await import(join(root, 'tooling/native-render.ts'))
+const program = javascript ? buildRenderer() : undefined
+
 const engines = {
   async TypeScript(url) {
     const { seed, server } = await target(typedUrl(url))
-    return crawl(seed, { server, limit, resources: true })
+    const webkit = program && nativeRenderer(program)
+    try {
+      return await crawl(seed, { server, limit, resources: true, render: webkit?.render })
+    } finally {
+      await webkit?.close()
+    }
   },
   async Rust(url) {
-    engine = spawn(join(root, 'native/target/release/parity'), [join(folder, 'base.sqlite')], {
-      env: { ...process.env, TMPDIR: folder },
-    })
-    const request = [url, limit, { javascript: false, resources: true }]
-    engine.stdin.end(JSON.stringify({ op: 'visit', args: request }) + '\n')
+    engine = spawn(join(root, 'native/target/release/parity'), [join(folder, 'base.sqlite')])
+    const request = [url, limit, { javascript, resources: true }]
+    engine.stdin.end(JSON.stringify({ op: 'visit', args: request, program }) + '\n')
     const reply = JSON.parse(await text(engine.stdout))
     if (reply.error) throw new Error(reply.error)
     return reply.ok
@@ -62,7 +73,10 @@ async function visit(read) {
     if (site?.problems().length) throw new Error(site.problems().join('\n'))
     // Un ensemble. Chaque moteur le range à sa façon.
     result.reasons?.sort()
-    const plain = JSON.stringify({ result, demandes: site?.requests() }, (key, value) =>
+    // Une page interroge son serveur sans fin. Le nombre de ces demandes dépend du temps passé.
+    let polls = 0
+    const demandes = site?.requests().filter((path) => path !== '/api/etat.json' || !polls++)
+    const plain = JSON.stringify({ result, demandes }, (key, value) =>
       key === 'created' || key === 'ms' ? undefined : value,
     )
     return JSON.parse(site ? plain.replaceAll(new URL(url).host, 'SITE') : plain)
@@ -90,8 +104,11 @@ function compare(path, a, b, names = ['TypeScript', 'Rust']) {
   }
 }
 
-const left = await visit(engines.TypeScript)
-const right = await visit(engines.Rust)
+// Un serveur déjà lancé n’en reçoit qu’une à la fois.
+const { TypeScript, Rust } = engines
+const [left, right] = address
+  ? [await visit(TypeScript), await visit(Rust)]
+  : await Promise.all([visit(TypeScript), visit(Rust)])
 compare('', left, right)
 
 const { refus, pages = [], reasons = [] } = left.result
@@ -111,7 +128,8 @@ else if (whole) {
   const files = pages.flatMap((page) => page.resources?.checked ?? [])
   // Ce que contient le site, compté à la main. Deux moteurs d’accord peuvent se tromper ensemble.
   const known = {
-    pages: 18,
+    pages: javascript ? 19 : 18,
+    application: javascript ? 'Titre créé par le script' : 'Chargement',
     erreurs: '/panne /supprimee',
     redirections: '/ancienne /boucle/a /boucle/b',
     noindex: '/brouillon',
@@ -121,6 +139,7 @@ else if (whole) {
   }
   const found = {
     pages: pages.length,
+    application: pages.find((page) => page.url.endsWith('/application'))?.title,
     erreurs: paths(groups.broken),
     redirections: paths(groups.redirects),
     noindex: paths(groups.noindex),

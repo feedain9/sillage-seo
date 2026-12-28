@@ -46,7 +46,7 @@ export async function answerQuestion(
       return {
         ...result,
         focus,
-        text: 'Il manque un crawl antérieur pour cette adresse et ce mode de rendu. Relance le crawl depuis la même URL, puis compare les résultats.',
+        text: 'Il manque un crawl antérieur pour cette adresse et ce mode de rendu. Relance le crawl depuis la même URL, ou ouvre un audit plus récent s’il y en a un.',
       }
     comparison = compare(prior.data, data, focus.check)
     result = comparisonAnswer(comparison, { ...focus, baseline: prior.id }, result)

@@ -7,27 +7,28 @@ import executable from 'electron'
 
 const profile = await mkdtemp(join(tmpdir(), 'sillage-dom-'))
 try {
-  const script = join(profile, 'test.cjs')
   await build({
-    entryPoints: ['tooling/test-render.ts'],
+    entryPoints: ['tooling/test-render.ts', 'desktop/render-preload.ts'],
+    entryNames: '[name]',
     bundle: true,
     external: ['electron'],
     platform: 'node',
     format: 'cjs',
-    outfile: script,
+    outdir: profile,
+    outExtension: { '.js': '.cjs' },
   })
   const result = spawnSync(
     executable,
     [
       '-r',
       resolve('tooling/discret.cjs'),
-      script,
+      join(profile, 'test-render.cjs'),
       '--user-data-dir=' + profile,
       '--disable-background-networking',
     ],
     {
       stdio: 'inherit',
-      timeout: 45000,
+      timeout: 180_000,
       env: { HOME: profile, TMPDIR: profile, PATH: '/usr/bin:/bin' },
     },
   )

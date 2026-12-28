@@ -19,7 +19,7 @@ await Promise.all([
   }),
   build({
     ...shared,
-    entryPoints: ['desktop/main.ts', 'desktop/preload.ts', 'desktop/worker.ts'],
+    entryPoints: ['main', 'preload', 'render-preload', 'worker'].map((name) => `desktop/${name}.ts`),
     format: 'cjs',
     target: 'node24',
     platform: 'node',

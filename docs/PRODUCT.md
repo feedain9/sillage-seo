@@ -42,4 +42,4 @@ Les agents de code sont le second public. Ils lisent l’audit depuis le dépôt
 
 ## Où va Sillage
 
-- **Une seule application.** Sillage Native remplacera la version classique quand elle aura le rendu JavaScript, les mesures Google, le PDF et les visites planifiées. D’ici là, les deux restent publiées.
+- **Une seule application.** Sillage Native remplacera la version classique quand elle aura les mesures Google, le PDF et les visites planifiées. D’ici là, les deux restent publiées.

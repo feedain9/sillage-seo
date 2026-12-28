@@ -48,3 +48,22 @@ jobs:
       - run: cargo fmt --manifest-path native/desktop/Cargo.toml --check
       - run: npm run test:native
       - run: npm run package:native
+  webkit:
+    name: WebKit · macOS 15
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+          architecture: arm64
+          package-manager-cache: false
+      - run: node tooling/native-render-smoke.mjs
+      # Une longue visite continue écran éteint. La dernière ligne dit si celui-ci l’était vraiment.
+      - run: |
+          pmset displaysleepnow && sleep 5
+          node tooling/native-render-smoke.mjs
+          pmset -g log | grep 'Display is turned' | tail -1

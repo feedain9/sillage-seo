@@ -4,7 +4,7 @@ pub use crate::checkpoint::pending;
 use crate::checkpoint::{Checkpoint, Restore, Settings, MAX_BYTES, VERSION};
 use crate::frontier::{Job, State};
 use crate::http::{
-    inflate, lookup, start_url, web_address, Error, Http, Kind, Network, Reply,
+    inflate, lookup, size_limit, start_url, web_address, Error, Http, Kind, Network, Reply,
     MAX_BYTES as MAX_BODY,
 };
 use crate::robots::{self, Access, Rules};
@@ -22,10 +22,13 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use url::Url;
 
+#[path = "crawl_render.rs"]
+mod render;
 #[path = "crawl_resources.rs"]
 mod resources;
 #[path = "crawl_server.rs"]
 mod start;
+use render::Renderer;
 use resources::Resources;
 
 const PAUSED: &str = "Crawl suspendu.";
@@ -53,8 +56,7 @@ fn config(
 ) -> Result<(Settings, Url, Option<Links>), String> {
     let mut opts = if let Some(args) = args {
         let given = |key: &str| args[2].get(key).filter(|v| !v.is_null());
-        if args[2]["javascript"] != false
-            || given("sitemap").is_some_and(|s| !s.is_string())
+        if given("sitemap").is_some_and(|s| !s.is_string())
             || given("resources").is_some_and(|s| !s.is_boolean())
         {
             return Err(INVALID.into());
@@ -63,7 +65,7 @@ fn config(
         Settings {
             seed: args[0].as_str().ok_or(INVALID)?.into(),
             limit: args[1].as_u64().ok_or(INVALID)? as usize,
-            javascript: false,
+            javascript: args[2]["javascript"].as_bool().ok_or(INVALID)?,
             sitemap: args[2]["sitemap"].as_str().map(String::from),
             resources: args[2]["resources"] == true,
             server: server.map_err(|_| INVALID)?,
@@ -101,6 +103,7 @@ struct Transport<'a> {
     last: Option<Instant>,
     delay: Duration,
     live: bool,
+    network: Network,
     stop: Option<&'static str>,
     /// Adresse à laquelle le serveur a disparu. Aucune autre requête ne partira.
     gone: Option<Url>,
@@ -144,6 +147,7 @@ impl<'a> Transport<'a> {
             last: None,
             delay: Duration::from_millis(delay),
             live,
+            network,
             stop: None,
             gone: None,
             links: None,
@@ -193,7 +197,7 @@ impl<'a> Transport<'a> {
             503 if kind != Kind::File => Some("unavailable"),
             _ => None,
         };
-        if reply.body.len() > MAX_BODY {
+        if reply.body.len() > size_limit(kind, self.network) {
             return Err(Error::Size);
         }
         Ok(reply)
@@ -366,13 +370,8 @@ fn signals(reply: &Reply, bytes: usize, gzip: bool) -> Value {
     http
 }
 
-fn fill(
-    page: &mut Value,
-    url: &Url,
-    r: Reply,
-    reasons: &mut BTreeSet<String>,
-    links: Option<&Links>,
-) -> Result<Option<Found>, Error> {
+/// Statut et en-têtes utiles à l’audit, puis le texte d’un document HTML.
+fn receive(page: &mut Value, url: &Url, r: &Reply) -> Result<Option<String>, Error> {
     let raw = r
         .headers
         .get("content-type")
@@ -386,9 +385,9 @@ fn fill(
         .to_ascii_lowercase();
     let html = (200..300).contains(&r.status)
         && matches!(mime.as_str(), "text/html" | "application/xhtml+xml");
-    let document = html.then(|| unzipped(&r)).transpose()?;
+    let document = html.then(|| unzipped(r)).transpose()?;
     let body = match &document {
-        Some((bytes, _)) => Some(decode(bytes, raw)?),
+        Some((bytes, _)) => Some(decode(bytes, raw)?.into_owned()),
         None => None,
     };
     page["status"] = r.status.into();
@@ -399,15 +398,25 @@ fn fill(
         .is_some_and(|v| html::header_directive(v, "noindex"))
         .into();
     if let Some((bytes, gzip)) = &document {
-        page["http"] = signals(&r, bytes.len(), *gzip);
+        page["http"] = signals(r, bytes.len(), *gzip);
     }
     if redirect(r.status) {
-        if let Some(target) = location(url, &r) {
+        if let Some(target) = location(url, r) {
             page["redirect"] = target.to_string().into()
         }
-        return Ok(None);
     }
-    body.map(|text| html::extract_at(page, &text, reasons, url, links))
+    Ok(body)
+}
+
+/// Contenu de la page, lu dans son HTML. Un autre document n’en a pas.
+fn fill(
+    page: &mut Value,
+    url: &Url,
+    html: Option<String>,
+    reasons: &mut BTreeSet<String>,
+    links: Option<&Links>,
+) -> Result<Option<Found>, Error> {
+    html.map(|html| html::extract_at(page, &html, reasons, url, links))
         .transpose()
         .map_err(|_| Error::Body)
 }
@@ -416,6 +425,7 @@ fn visit(
     job: &Job,
     robots: &Robots,
     client: &mut Transport,
+    renderer: Option<&mut Renderer>,
     reasons: &mut BTreeSet<String>,
     first: bool,
 ) -> Result<(Value, Option<Found>), String> {
@@ -440,27 +450,34 @@ fn visit(
     }
     let links = client.links;
     let origin = links.map(|links| links.server.origin().ascii_serialization());
-    let error = match client
+    let read = client
         .get(&url, Kind::Html)
-        .and_then(|r| fill(&mut page, &url, r, reasons, links))
-    {
-        // Vers HTTPS ou vers le site en ligne, cette redirection désigne ici la même page.
-        Ok(_) if first && links.is_some() && page["redirect"] == job.url => {
-            return Err(format!(
-                "{} redirige vers HTTPS ou vers le site en ligne. Indique son adresse finale.",
-                origin.unwrap_or_default()
-            ));
+        .and_then(|r| receive(&mut page, &url, &r));
+    // Vers HTTPS ou vers le site en ligne, cette redirection désigne ici la même page.
+    if first && links.is_some() && page["redirect"] == job.url {
+        return Err(format!(
+            "{} redirige vers HTTPS ou vers le site en ligne. Indique son adresse finale.",
+            origin.unwrap_or_default()
+        ));
+    }
+    let renderer = renderer.filter(|_| page["status"] == 200);
+    let scripted = renderer.is_some();
+    let html = match (read, renderer) {
+        (Ok(Some(html)), Some(renderer)) => {
+            let rendered = renderer.render(&url, &html, robots, client)?;
+            rendered.map(Some).ok_or(Error::Body)
         }
+        (read, _) => read,
+    };
+    let reason = match html.and_then(|html| fill(&mut page, &url, html, reasons, links)) {
         Ok(found) => return Ok((page, found)),
         Err(Error::Cancelled) => return Err(PAUSED.into()),
-        Err(error) => error,
+        Err(_) if scripted => "render",
+        Err(Error::Tls) => "tls",
+        Err(Error::Size) => "size",
+        Err(_) => "fetch",
     };
-    let reason = match error {
-        Error::Tls => "tls",
-        Error::Size => "size",
-        _ => "fetch",
-    };
-    if first {
+    if first && reason != "render" {
         return Err(failure(reason, origin.as_deref()));
     }
     page["error"] = reason.into();
@@ -473,7 +490,9 @@ fn connect(server: &Server) -> Result<Http, String> {
     Http::new(&links.server, server.network)
 }
 
+/// program affiche les pages quand le rendu JavaScript est demandé.
 pub fn scan(
+    program: &Path,
     path: &Path,
     args: Option<&Value>,
     cancelled: &dyn Fn() -> bool,
@@ -502,6 +521,7 @@ pub fn scan(
             opts,
             start,
             links,
+            program,
             path: Some(path),
             resume: args.is_none(),
         },
@@ -514,6 +534,7 @@ pub fn scan(
 
 #[cfg(any(test, feature = "simulation"))]
 pub fn simulate(
+    program: &Path,
     path: Option<&Path>,
     args: Option<&Value>,
     cancelled: &dyn Fn() -> bool,
@@ -536,6 +557,7 @@ pub fn simulate(
             opts,
             start,
             links,
+            program,
             path,
             resume: args.is_none(),
         },
@@ -550,6 +572,7 @@ struct JobConfig<'a> {
     opts: Settings,
     start: Url,
     links: Option<Links>,
+    program: &'a Path,
     path: Option<&'a Path>,
     resume: bool,
 }
@@ -568,9 +591,13 @@ fn run(
         opts,
         start,
         links,
+        program,
         path,
         resume,
     } = config;
+    let render = || Renderer::start(program, cancelled);
+    // Avant le point de reprise. Une visite neuve refusée n’en laisse pas.
+    let mut renderer = (opts.javascript && !resume).then(render).transpose()?;
     let (mut db, saved) = if let Some(path) = path {
         let (db, saved) = Checkpoint::open(path, &opts, resume)?;
         (Some(db), saved)
@@ -610,6 +637,10 @@ fn run(
         && !reasons.contains("rate-limit")
         && !reasons.contains("unavailable")
     {
+        // Une visite reprise peut n’avoir plus rien à lire.
+        if opts.javascript && resume {
+            renderer = Some(render()?);
+        }
         let robots = client.robots(&start, server)?;
         let scope = sitemap::Scope {
             rules: &robots.rules,
@@ -648,7 +679,8 @@ fn run(
                 continue;
             };
             let first = pages.is_empty();
-            let visited = visit(job, &robots, &mut client, &mut reasons, first);
+            let renderer = renderer.as_mut();
+            let visited = visit(job, &robots, &mut client, renderer, &mut reasons, first);
             client.check_presence(server)?;
             let (mut page, found) = visited?;
             if let Some((resources, found)) = resources.as_mut().zip(found) {
@@ -701,7 +733,7 @@ fn run(
     }
     let mut data = json!({
         "seed": opts.seed, "limit": opts.limit, "rulesVersion": VERSION,
-        "javascript": false, "truncated": !reasons.is_empty(), "reasons": reasons, "created": created
+        "javascript": opts.javascript, "truncated": !reasons.is_empty(), "reasons": reasons, "created": created
     });
     data["pages"] = Value::Array(pages);
     if let Some(xml) = sitemap {
@@ -720,11 +752,21 @@ mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const SEED: &str = "https://site.test/";
+    pub(super) const SEED: &str = "https://site.test/";
     fn args() -> Value {
         json!([SEED,30,{"javascript":false}])
     }
-    fn reply(status: u16, text: &str) -> Reply {
+    /// Une visite sans rendu JavaScript.
+    pub(super) fn simulate(
+        path: Option<&Path>,
+        args: Option<&Value>,
+        cancelled: &dyn Fn() -> bool,
+        progress: &mut dyn FnMut(usize, &str),
+        read: &mut Fetch,
+    ) -> Result<Value, String> {
+        super::simulate(Path::new("/absent"), path, args, cancelled, progress, read)
+    }
+    pub(super) fn reply(status: u16, text: &str) -> Reply {
         Reply {
             status,
             body: text.as_bytes().to_vec(),
@@ -732,7 +774,7 @@ mod tests {
             ..Default::default()
         }
     }
-    fn temp(task: impl FnOnce(&Path)) {
+    pub(super) fn temp(task: impl FnOnce(&Path)) {
         static ID: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "sillage-crawl-{}-{}-{}",
@@ -750,7 +792,8 @@ mod tests {
             for bad in [
                 json!([SEED,0,{"javascript":false}]),
                 json!([SEED,10001,{"javascript":false}]),
-                json!([SEED,3,{"javascript":true}]),
+                json!([SEED,3,{"javascript":"oui"}]),
+                json!([SEED, 3, {}]),
                 json!([SEED,3,{"javascript":false,"sitemap":"https://else.test/map.xml"}]),
                 json!([SEED,3,{"javascript":false,"resources":"oui"}]),
                 json!(["http://169.254.169.254/",10,{"javascript":false}]),
@@ -1306,6 +1349,21 @@ mod tests {
                 },
             );
             assert_eq!(result.unwrap_err(), failure("robots-unavailable", None));
+        }
+    }
+
+    #[test]
+    fn only_a_script_of_the_person_s_own_server_may_exceed_the_page_limit() {
+        let start = Url::parse(SEED).unwrap();
+        for (network, accepted) in [
+            (Network::Public, false),
+            (Network::Private, true),
+            (Network::Local, true),
+        ] {
+            let mut read = |_: &Url, _| Ok(reply(200, &" ".repeat(MAX_BODY + 1)));
+            let mut client = Transport::new(&mut read, &|| false, false, network);
+            assert_eq!(client.get(&start, Kind::Script).is_ok(), accepted);
+            assert_eq!(client.get(&start, Kind::Html).unwrap_err(), Error::Size);
         }
     }
 

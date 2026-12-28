@@ -92,29 +92,21 @@ export function ScanOptions({
           plus. L’audit signale ceux qui manquent, pèsent trop lourd ou se chargent mal. La visite dure
           plus longtemps.
         </p>
-        {window.sillage.native ? (
-          <p>
-            Cette bêta analyse le HTML initial. Le rendu JavaScript reste disponible dans Sillage
-            classique.
-          </p>
-        ) : (
-          <>
-            <label htmlFor="js">
-              <CodeXml size={17} />
-              Rendu JavaScript
-              <input
-                id="js"
-                type="checkbox"
-                checked={javascript}
-                onChange={(e) => setJavascript(e.target.checked)}
-              />
-            </label>
-            <p>
-              Chromium exécute les scripts dans une session isolée. Les scripts et données du même site
-              peuvent entraîner des requêtes supplémentaires. Les ressources tierces sont bloquées.
-            </p>
-          </>
-        )}
+        <label htmlFor="js">
+          <CodeXml size={17} />
+          Rendu JavaScript
+          <input
+            id="js"
+            type="checkbox"
+            checked={javascript}
+            onChange={(e) => setJavascript(e.target.checked)}
+          />
+        </label>
+        <p>
+          {window.sillage.native ? 'WebKit, le moteur de Safari,' : 'Chromium'} exécute les scripts dans
+          une session isolée. Les scripts et données du même site ajoutent des requêtes. Les ressources
+          tierces sont bloquées.
+        </p>
         <div>
           <button type="button" className="export" onClick={close}>
             Annuler

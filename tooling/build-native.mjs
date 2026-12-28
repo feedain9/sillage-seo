@@ -5,6 +5,7 @@ import { tmpdir, homedir } from 'node:os'
 import { build } from 'esbuild'
 import { Resvg } from '@resvg/resvg-js'
 import { demo, demoBefore } from '../src/demo.ts'
+import { buildRenderer } from './build-render.mjs'
 
 if (process.platform !== 'darwin' || process.arch !== 'arm64')
   throw new Error('Mac Apple Silicon requis.')
@@ -17,7 +18,13 @@ const base = resolve('native/desktop')
 const web = join(base, 'web')
 const resources = join(base, 'resources')
 const runtime = resolve('native/node_modules/node-bin-darwin-arm64')
-const env = { ...process.env, RUSTFLAGS: '--remap-path-prefix=' + homedir() + '=/build' }
+// Le programme garde le chemin de ses fichiers source. Le nom du dossier de travail n’a pas à devenir
+// public. Quand deux préfixes conviennent, rustc applique le dernier.
+const remap = [homedir() + '=/build', root + '=/sillage']
+const env = {
+  ...process.env,
+  CARGO_ENCODED_RUSTFLAGS: remap.map((paths) => '--remap-path-prefix=' + paths).join('\x1f'),
+}
 const run = (bin, args) => execFileSync(bin, args, { env, stdio: 'inherit' })
 run('npm', ['ci', '--prefix', 'native', '--ignore-scripts', '--no-fund', '--no-audit'])
 for (const dir of [web, resources]) {
@@ -62,6 +69,8 @@ await build({
 })
 await copyFile(join(runtime, 'bin/node'), join(resources, 'node'))
 await copyFile(join(runtime, 'LICENSE'), join(resources, 'Licenses/Node.txt'))
+// Le paquet part d’une compilation neuve. Une fenêtre d’essai reprend le programme déjà compilé.
+await copyFile(buildRenderer({ fresh: !test }), join(resources, 'sillage-render'))
 await writeFile(join(resources, 'demo.json'), JSON.stringify(await demo()))
 await writeFile(join(resources, 'previous.json'), JSON.stringify(await demoBefore()))
 run('cargo', [
@@ -79,9 +88,8 @@ if (smoke) {
   try {
     // The Rust test executable injects its own offline transport. Use the actual Node service.
     await copyFile(join(runtime, 'bin/node'), join(temp, 'node'))
-    for (const file of ['demo.json', 'previous.json'])
+    for (const file of ['demo.json', 'previous.json', 'service.cjs', 'sillage-render'])
       await copyFile(join(resources, file), join(temp, file))
-    await copyFile(join(resources, 'service.cjs'), join(temp, 'service.cjs'))
     const output = execFileSync(join(base, 'target/release/sillage-native'), [], {
       timeout: 90000,
       killSignal: 'SIGKILL',
@@ -99,7 +107,7 @@ if (smoke) {
     if (!output.includes('SILLAGE_TEST_OK'))
       throw new Error('La fenêtre Tauri ne confirme pas le parcours de test.')
     console.log(
-      'OK · WKWebView, démo, chat, crawl simulé, file Rust, historique, comparaison et analyse',
+      'OK · WKWebView, démo, chat, crawl simulé, rendu JavaScript, historique, comparaison et analyse',
     )
   } finally {
     await rm(temp, { recursive: true, force: true })

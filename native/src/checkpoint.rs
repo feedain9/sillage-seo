@@ -65,8 +65,7 @@ fn settings(db: &Connection) -> Result<(Settings, usize, bool), String> {
     let total = total as usize;
     let opts: Settings = serde_json::from_str(&body).map_err(|_| INVALID)?;
     let origin = canonical_origin(&opts.seed).ok_or(INVALID)?;
-    if opts.javascript
-        || !(1..=10000).contains(&opts.limit)
+    if !(1..=10000).contains(&opts.limit)
         || total > opts.limit
         || opts
             .sitemap

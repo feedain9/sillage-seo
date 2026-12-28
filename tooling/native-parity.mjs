@@ -6,7 +6,6 @@ import { once } from 'node:events'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
 import { DatabaseSync } from 'node:sqlite'
 import { pending } from '../src/checkpoint.ts'
 import { failure } from '../src/coverage.ts'
@@ -15,6 +14,9 @@ import { demo, demoBefore, fixture, previousFixture } from '../src/demo.ts'
 import { nativeFrontier } from '../src/frontier.ts'
 import { History } from '../src/history.ts'
 import { insights } from '../src/insights.ts'
+import { lines } from '../src/lines.ts'
+import { buildRenderer } from './build-render.mjs'
+import { nativeRenderer } from './native-render.ts'
 
 const binary = resolve(import.meta.dirname, '../native/target/release/parity')
 const seed = 'https://parite.test/'
@@ -37,8 +39,7 @@ async function withRust(path, task) {
   const child = spawn(binary, [path], { stdio: ['pipe', 'pipe', 'inherit'], timeout: 180_000 })
   await once(child, 'spawn')
   const done = once(child, 'close')
-  const stream = createInterface({ input: child.stdout, crlfDelay: Infinity })
-  const replies = stream[Symbol.asyncIterator]()
+  const replies = lines(child.stdout)
   async function send(op, args = {}) {
     const line = JSON.stringify({ op, ...args }) + '\n'
     if (!child.stdin.write(line)) await once(child.stdin, 'drain')
@@ -56,7 +57,6 @@ async function withRust(path, task) {
   } finally {
     child.stdin.end()
     const [code] = await done
-    stream.close()
     assert.equal(code, 0)
   }
 }
@@ -440,6 +440,121 @@ async function resumeResources(checkpoint, send, server) {
   assert.deepEqual({ ...rust, created: reference.created }, reference)
 }
 
+// Un site dont le contenu vient de ses scripts. Chaque moteur confie ses pages à son propre programme
+// WebKit et lui fournit les scripts. Les pages refusées diffèrent selon le serveur.
+const program = buildRenderer()
+const scripted = {
+  '': '<script type="module" src="/app.js"></script>',
+  ancre: "<script>location.hash = '/accueil'; document.title = location.hash</script>",
+  noindex:
+    '<script>document.head.insertAdjacentHTML("beforeend", "<meta name=robots content=noindex>")</script>',
+  lourde: '<script src="/lourd.js"></script>',
+  gourmande: Array.from({ length: 13 }, (_, i) => `<script src="/petit.js?${i}"></script>`).join(''),
+  interdite: '<script src="/prive/app.js"></script>',
+  'sans-script': '<script src="/absent.js"></script>',
+  ailleurs: '<script>location.href = "/connexion"</script>',
+}
+const plain = '<title>Sans rendu</title><script>document.title = "Rendu"</script>'
+const js = (body) => ({ status: 200, headers: { 'content-type': 'text/javascript' }, body })
+const menu = [...Object.keys(scripted), 'relais', 'supprimee', 'notice.pdf']
+  .map((path) => `<a href="/${path}">Suite</a>`)
+  .join('')
+const answers = {
+  'robots.txt': { status: 200, body: 'User-agent: *\nDisallow: /prive/' },
+  'app.js': js(`import { menu } from './menu.js'
+    const { titre } = await (await fetch('/produits.json?page=1')).json()
+    document.title = titre
+    document.body.innerHTML = '<h1>' + titre + '</h1><img src="/absente.png">' + menu`),
+  'menu.js': js('\ufeffexport const menu = ' + JSON.stringify(menu)),
+  'produits.json?page=1': {
+    status: 200,
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+    body: JSON.stringify({ titre: 'Été 🌊 « à "bord" » \\ \u2028 fin' }),
+  },
+  'lourd.js': js('document.title = "Lourde"//' + '.'.repeat(3 * 2 ** 20)),
+  ...Object.fromEntries(scripted.gourmande.match(/petit[^"]+/g).map((path) => [path, js('')])),
+  'absent.js': { status: 404 },
+  relais: { status: 203, body: plain },
+  supprimee: { status: 404, body: plain },
+  'notice.pdf': { status: 200, headers: { 'content-type': 'application/pdf' }, body: plain },
+}
+
+async function rendering(dir, server, i) {
+  const from = server ? server.origin + '/' : home
+  const site = {}
+  for (const [path, html] of Object.entries(scripted))
+    site[from + path] = { status: 200, body: '<title>Vide</title>' + html }
+  for (const [path, reply] of Object.entries(answers)) site[from + path] = reply
+  const get = async (url) => {
+    if (!site[url]) throw new Error('Aucune réponse')
+    return site[url]
+  }
+  const engine = nativeRenderer(program)
+  const node = (options) =>
+    crawlWithTransport(home, get, { resources: true, server, render: engine.render, ...options })
+  const args = [home, 20, { javascript: true, resources: true, server }]
+  const file = join(dir, `rendu-${i}.sqlite`)
+  const checkpoint = join(dir, `rendu-${i}.pending.sqlite`)
+  try {
+    await withRust(file, async (send) => {
+      const [expected, actual] = await Promise.all([node(), send('scan', { args, site, program })])
+      assert.deepEqual({ ...actual, created: expected.created }, expected)
+      const own = server && server.network !== 'public'
+      assert.deepEqual(
+        Object.fromEntries(expected.pages.map((page) => [page.url.slice(home.length), page.error])),
+        {
+          ...Object.fromEntries(menu.match(/(?<=href="\/)[^"]*/g).map((path) => [path, ''])),
+          ...(own ? {} : { lourde: 'render', gourmande: 'render' }),
+          interdite: 'render',
+          'sans-script': 'render',
+          ailleurs: 'render',
+        },
+      )
+      const [first] = expected.pages
+      assert.equal(first.h1[0], 'Été 🌊 « à "bord" » \\ fin')
+      assert.equal(first.resources.checked.length, 2)
+      assert.deepEqual(
+        expected.pages.filter((page) => page.title === 'Rendu'),
+        [],
+      )
+      // Suspendue par un moteur, la visite est finie par l’autre, avec le même rendu. La quatrième page,
+      // trop lourde pour un site en ligne, n’est pas rendue.
+      if (i) return
+      const limit = 4
+      const same = (data) => {
+        assert.deepEqual(data.pages, expected.pages.slice(0, limit))
+        assert.deepEqual([data.javascript, data.reasons], [true, ['limit', 'render']])
+      }
+      const partial = await send('scan', {
+        args: [home, limit, args[2]],
+        site,
+        program,
+        checkpoint: true,
+        pause: 2,
+      })
+      assert.deepEqual([partial.total, partial.javascript], [2, true])
+      assert.deepEqual(pending(checkpoint), partial)
+      same(await node({ checkpoint, limit }))
+      for (const suffix of ['', '-wal', '-shm']) await rm(checkpoint + suffix, { force: true })
+      const controller = new AbortController()
+      const { signal } = controller
+      await assert.rejects(node({ checkpoint, limit, signal, onPage: () => controller.abort() }))
+      assert.equal(pending(checkpoint).total, 1)
+      const finished = await send('scan', { site, program, checkpoint: true })
+      same(finished)
+      const id = await send('archive', { data: finished })
+      assert.deepEqual(
+        withHistory(file, (h) => h.read(id)),
+        finished,
+      )
+      assert.equal(await send('baseline', { seed: home, before: id + 1, javascript: true }), id)
+      assert.equal(await send('baseline', { seed: home, before: id + 1 }), null)
+    })
+  } finally {
+    await engine.close()
+  }
+}
+
 async function volume(file, send) {
   const node = await measure('crawlNode', () => crawlWithTransport(seed, transport, { limit }))
   const rust = await measure('crawlRustFrontier', () =>
@@ -497,6 +612,8 @@ try {
     await servedHistory(dir, send, served)
     return servers(send)
   })
+  // Avant les mesures. WebKit attend surtout que les pages se calment.
+  await Promise.all([undefined, ...places].map((server, i) => rendering(dir, server, i)))
   const totals = await withRust(volumeFile, (send) => volume(volumeFile, send))
   console.log(
     JSON.stringify(
@@ -508,6 +625,7 @@ try {
         demoPages: 24,
         sharedDocuments: documents,
         servedVisits,
+        renderedPages: Object.keys(scripted).length,
         resumedAt: 7,
         ...totals,
         millisecondsIncludingIPC: timings,

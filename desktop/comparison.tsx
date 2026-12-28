@@ -30,7 +30,7 @@ import {
 } from '../src/contracts.ts'
 import { evaluate } from '../src/compare.ts'
 import type { Entry } from '../src/history.ts'
-import { pickReference } from '../src/reference.ts'
+import { followers, latest, pickReference } from '../src/reference.ts'
 import { servedBy } from '../src/technical-server.ts'
 import type { Snapshot } from './bridge.ts'
 import { useEscape, useEscapeDetail } from './use-escape.ts'
@@ -78,8 +78,15 @@ const errorText = (e: unknown) =>
 
 type Props = { active: Snapshot; entries: Entry[]; focus: Focus; close: () => void }
 export function ComparisonScreen({ active, entries, focus, close }: Props) {
-  const [b, setB] = useState(active.id)
-  const [a, setA] = useState<number | undefined>(focus.baseline)
+  // Le premier audit d’un site n’a pas de référence. Il en sert alors à la visite d’un agent, qui lit
+  // toujours le HTML. La liste ne dit pas si les autres audits ont rendu le JavaScript.
+  const [start] = useState(() => {
+    const visits = active.data.javascript ? [] : followers(entries, active.id).filter((e) => e.agent)
+    const next = focus.baseline === undefined && latest(visits)
+    return next ? { a: active.id, b: next.id } : { a: focus.baseline, b: active.id }
+  })
+  const [b, setB] = useState(start.b)
+  const [a, setA] = useState(start.a)
   const [rule, setRule] = useState(() => makeRule(focus.check))
   const [threshold, setThreshold] = useState(String(rule.threshold))
   const [loaded, setLoaded] = useState<{ a: number; b: number; data: Comparison }>()
@@ -101,6 +108,7 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
   // Un audit d’un autre serveur n’est jamais choisi d’office.
   const reference = pickReference(older, { total, server })
   const before = isDemo ? -1 : (a ?? reference?.id)
+  const later = before === undefined && followers(entries, b).length > 0
   // Never render an earlier response with the columns or verdict of a new selection.
   const report =
     loaded && loaded.a === before && loaded.b === b && loaded.data.check === rule.check
@@ -126,7 +134,7 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
   useEffect(() => {
     let cancelled = false
     reset()
-    if (b === active.id && before === focus.baseline && rule.check === focus.check && focus.change)
+    if (b === start.b && before === start.a && rule.check === focus.check && focus.change)
       setSelected(focus.change)
     setLoaded(undefined)
     if (before !== undefined)
@@ -302,17 +310,21 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
                 ? 'Cet audit n’est plus dans l’historique'
                 : older.length
                   ? 'Choisis l’audit de référence'
-                  : 'Un deuxième crawl est nécessaire'}
+                  : later
+                    ? 'Aucun audit plus ancien'
+                    : 'Un deuxième crawl est nécessaire'}
             </h2>
             <p>
               {position < 0
                 ? 'Choisis-en un autre dans le menu « Après ».'
                 : older.length
                   ? 'Les audits précédents viennent d’un autre serveur. Pour comparer quand même, choisis-en un dans le menu « Avant ».'
-                  : (server
-                      ? 'Explore d’abord le site en ligne, puis relance le crawl de ce serveur. '
-                      : 'Relance le crawl depuis la même adresse de départ. ') +
-                    'Choisis ensuite l’audit le plus récent dans le menu « Après ».'}
+                  : later
+                    ? 'Choisis un audit plus récent dans le menu « Après », ou relance le crawl depuis la même adresse de départ.'
+                    : (server
+                        ? 'Explore d’abord le site en ligne, puis relance le crawl de ce serveur. '
+                        : 'Relance le crawl depuis la même adresse de départ. ') +
+                      'Choisis ensuite l’audit le plus récent dans le menu « Après ».'}
             </p>
             <code>{seed}</code>
             <div>

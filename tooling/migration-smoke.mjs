@@ -148,7 +148,7 @@ try {
 
   // The oldest audit has no earlier reference. A stale verdict must not remain visible.
   await after.selectOption('7')
-  await win.getByRole('heading', { name: 'Un deuxième crawl est nécessaire' }).waitFor()
+  await win.getByRole('heading', { name: 'Aucun audit plus ancien' }).waitFor()
   assert.equal(await before.isDisabled(), true)
   assert.equal(await before.inputValue(), '')
   assert.equal(await win.getByRole('status').count(), 0)

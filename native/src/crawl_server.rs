@@ -1,7 +1,7 @@
 //! Préparer la visite d’un serveur de développement ou d’une préproduction, à partir des adresses
 //! saisies. Les pages prennent l’adresse publique du site dès qu’elle est connue, pour que l’audit
 //! se compare à celui du site en ligne. Même contrat que src/server.ts.
-use super::{fill, location, redirect, Fetch, Transport, INVALID, PAUSED};
+use super::{fill, location, receive, redirect, Fetch, Transport, INVALID, PAUSED};
 use crate::http::{start_url, web_address, Error, Kind, INVALID as ADDRESS};
 use crate::server::{self, served, Links, Server};
 use serde_json::{json, Value};
@@ -42,7 +42,9 @@ fn public_origin(
             continue;
         }
         let mut page = json!({});
-        if status != 200 || fill(&mut page, &url, reply, &mut BTreeSet::new(), None).is_err() {
+        let html = receive(&mut page, &url, &reply);
+        let read = html.and_then(|html| fill(&mut page, &url, html, &mut BTreeSet::new(), None));
+        if status != 200 || read.is_err() {
             return Ok(None);
         }
         let path = |url: &Url| {
@@ -141,16 +143,27 @@ pub(super) fn prepare(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{pending, scan, simulate, MAX_BODY};
+    use super::super::{pending, tests::simulate, MAX_BODY};
     use super::*;
     use crate::http::{Network, Reply};
     use std::cell::{Cell, RefCell};
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+    use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     const SITE: &str = "https://exemple.test/";
+
+    /// Une visite réelle, sans rendu JavaScript.
+    fn scan(
+        path: &Path,
+        args: Option<&Value>,
+        cancelled: &dyn Fn() -> bool,
+        progress: &mut dyn FnMut(usize, &str),
+    ) -> Result<Value, String> {
+        super::super::scan(Path::new("/absent"), path, args, cancelled, progress)
+    }
 
     fn server(origin: &str, network: Network) -> Server {
         Server {
@@ -175,7 +188,7 @@ mod tests {
         reply
     }
 
-    fn temp(name: &str, task: impl FnOnce(&std::path::Path)) {
+    fn temp(name: &str, task: impl FnOnce(&Path)) {
         let id = std::process::id();
         let dir = std::env::temp_dir().join(format!("sillage-server-{id}-{name}"));
         std::fs::create_dir(&dir).unwrap();

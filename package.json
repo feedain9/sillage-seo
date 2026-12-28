@@ -1,6 +1,6 @@
 {
   "name": "sillage-seo",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "private": true,
   "description": "Exploration SEO locale et réponses vérifiables à partir des URL du crawl",
   "type": "module",
@@ -19,7 +19,7 @@
     "format": "prettier --write src tests desktop tooling '.claude/skills/**/*.{cjs,mjs}'",
     "benchmark": "node tooling/benchmark.mjs",
     "benchmark:native": "cargo build --manifest-path native/Cargo.toml --release --locked --features simulation --bin parity && node tooling/native-parity.mjs",
-    "test:native": "cargo fmt --manifest-path native/Cargo.toml --check && cargo fmt --manifest-path native/desktop/Cargo.toml --check && cargo test --manifest-path native/Cargo.toml --locked && npm run benchmark:native && node tooling/build-native.mjs --smoke",
+    "test:native": "cargo fmt --manifest-path native/Cargo.toml --check && cargo fmt --manifest-path native/desktop/Cargo.toml --check && cargo test --manifest-path native/Cargo.toml --locked && node tooling/native-render-smoke.mjs && npm run benchmark:native && node tooling/build-native.mjs --smoke",
     "package:native": "node tooling/build-native.mjs && node tooling/package-native.mjs"
   },
   "dependencies": {
