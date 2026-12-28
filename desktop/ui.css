@@ -123,6 +123,7 @@ select:disabled {
   cursor: default;
 }
 button:focus-visible,
+summary:focus-visible,
 input:focus-visible,
 select:focus-visible {
   outline: 2px solid var(--focus);
@@ -439,6 +440,31 @@ h4 {
 }
 .saved button:last-child {
   color: var(--mute);
+}
+.earlier {
+  margin-bottom: 2px;
+}
+.earlier summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  color: var(--mute);
+  font-size: 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.earlier summary::-webkit-details-marker {
+  display: none;
+}
+.earlier summary:hover {
+  background: var(--hover);
+  color: var(--body);
+}
+.earlier[open] summary svg {
+  transform: rotate(90deg);
 }
 .local {
   padding: 16px 21px;

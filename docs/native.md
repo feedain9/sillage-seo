@@ -1,6 +1,6 @@
-# Sillage Native 0.5.0-beta.5 sur Mac
+# Sillage Native 0.5.0-beta.6 sur Mac
 
-**Sillage Native s’installe à côté de Sillage classique 0.4.6.** La bêta permet de visiter un site à partir du HTML envoyé par le serveur, d’examiner les résultats et d’interroger le crawl. Les deux applications ont des historiques distincts. Sillage Native remplacera la version classique quand elle aura le rendu JavaScript, les mesures Google, le PDF et les visites planifiées. **Une visite mise en pause avant la bêta 4 ne peut plus être reprise.** La terminer avant la mise à jour. Les audits enregistrés restent lisibles.
+**Sillage Native s’installe à côté de Sillage classique 0.4.6.** La bêta permet de visiter un site à partir du HTML envoyé par le serveur, d’examiner les résultats et d’interroger le crawl. Les deux applications ont des historiques distincts. Les [crawls des agents](mcp.md#retrouver-ses-crawls) rejoignent celui de Sillage Native. Sillage Native remplacera la version classique quand elle aura le rendu JavaScript, les mesures Google, le PDF et les visites planifiées. **Une visite mise en pause avant la bêta 4 ne peut plus être reprise.** La terminer avant la mise à jour. Les audits enregistrés restent lisibles.
 
 | Besoin | Application à utiliser |
 |---|---|
@@ -13,7 +13,7 @@
 
 ## Installer la bêta
 
-Sur un Mac Apple Silicon (arm64) sous macOS 14.5 ou version ultérieure, télécharger `Sillage-Native-0.5.0-beta.5-arm64.dmg` depuis la [liste des versions](https://github.com/feedain9/sillage-seo/releases). Ouvrir le DMG, faire glisser **Sillage Native.app** dans **Applications**, éjecter l’image puis ouvrir **Sillage Native**. Le repère **Rust · Bêta locale** se trouve en bas de la barre latérale.
+Sur un Mac Apple Silicon (arm64) sous macOS 14.5 ou version ultérieure, télécharger `Sillage-Native-0.5.0-beta.6-arm64.dmg` depuis la [liste des versions](https://github.com/feedain9/sillage-seo/releases). Ouvrir le DMG, faire glisser **Sillage Native.app** dans **Applications**, éjecter l’image puis ouvrir **Sillage Native**. Le repère **Rust · Bêta locale** se trouve en bas de la barre latérale.
 
 La signature est locale et la bêta ne bénéficie pas de la notarisation Apple. Si macOS bloque l’ouverture de l’application téléchargée, la [compilation locale](#compiler-et-tester) permet de construire l’application depuis les sources.
 
@@ -40,6 +40,8 @@ L’import est volontaire et ponctuel. La copie exclut les réglages, les compte
 
 Supprimer un audit importé dans la bêta retire uniquement sa copie locale. L’original reste consultable dans Sillage classique. Pour revenir à la version classique, ouvrir **Sillage.app**. Les nouvelles visites effectuées dans la bêta restent dans son historique. Pour garder une copie indépendante, ouvrir un audit puis choisir **Exporter** pour enregistrer son fichier JSON.
 
+Dès qu’un crawl d’agent est enregistré, la bêta 5 ne peut plus ouvrir cet historique. Pour garder la possibilité d’y revenir, fermer Sillage Native et copier son dossier `~/Library/Application Support/org.sillage.native` avant la mise à jour.
+
 ## Fonctionnement du crawl
 
 La fenêtre React envoie une commande à Tauri. Le [moteur Rust](../native/src/crawl.rs) prend en charge toute la visite sur un fil de travail séparé. L’interface lit la progression toutes les 200 ms et reçoit l’audit complet à la fin. Les pages HTML restent en mémoire le temps de l’extraction.
@@ -51,7 +53,7 @@ La fenêtre React envoie une commande à Tauri. Le [moteur Rust](../native/src/c
 5. La [file](../native/src/frontier.rs) parcourt les liens du site par profondeur avant d’ajouter les adresses du [sitemap](../native/src/sitemap.rs). La taille maximale d’un document est de 2 Mio, y compris après décompression. Le lecteur XML refuse les DTD et la compression imbriquée. Il limite les index à 25 documents sur trois niveaux, avec 10 000 URL au maximum. Il borne aussi la profondeur du XML à 64 et le nombre de nœuds à 262 144.
 6. Le [point de reprise](../native/src/checkpoint.rs) conserve chaque page et ses nouvelles destinations dans une transaction SQLite avant de signaler la progression. Après enregistrement dans [l’historique](../native/src/history.rs), le moteur supprime le point de reprise et calcule les [analyses du maillage](../native/src/insights.rs).
 
-Le [service Node.js 24](../desktop/native-service.ts) fourni avec Sillage Native gère le chat, les assistants, les comparaisons de visites et les rapports. Il communique avec [Tauri](../native/desktop/src/service.rs) par des tubes privés. La fenêtre applique elle-même les [règles de l’audit technique](../src/technical-rules.ts) aux signaux relevés par Rust. Le [serveur MCP](mcp.md) est un programme Node distinct. Un crawl lancé par MCP ou par la CLI utilise le moteur TypeScript de Sillage classique, qui relève les mêmes signaux.
+Le [service Node.js 24](../desktop/native-service.ts) fourni avec Sillage Native gère le chat, les assistants, les comparaisons de visites et les rapports. Il communique avec [Tauri](../native/desktop/src/service.rs) par des tubes privés. La fenêtre applique elle-même les [règles de l’audit technique](../src/technical-rules.ts) aux signaux relevés par Rust. Le [serveur MCP](mcp.md) est un programme Node distinct. Un crawl lancé par MCP ou par la CLI utilise le moteur TypeScript de Sillage classique, qui relève les mêmes signaux. Celui d’un agent est ensuite enregistré dans la base de Sillage Native.
 
 ## Compiler et tester
 
@@ -63,7 +65,7 @@ npm run test:native
 npm run package:native
 ```
 
-Le paquet produit contient le programme Rust, l’interface React, le service Node et leurs licences. Le script écrit l’application dans `dist/native/Sillage Native.app` et l’image disque dans `dist/Sillage-Native-0.5.0-beta.5-arm64.dmg`.
+Le paquet produit contient le programme Rust, l’interface React, le service Node et leurs licences. Le script écrit l’application dans `dist/native/Sillage Native.app` et l’image disque dans `dist/Sillage-Native-0.5.0-beta.6-arm64.dmg`.
 
 ## Mesurer la parité et les performances
 
@@ -87,6 +89,8 @@ Les essais des deux bêtas alternent. Le Mac effectuait d’autres travaux penda
 Dans la bêta 4, le moteur Rust demande **38 %** de temps en moins que Node seul et **57 %** de moins que la file hybride. Les relevés de l’audit technique lui coûtent 76 ms pour 10 000 pages, soit moins d’un centième de milliseconde par page. L’audit enregistré passe de 7,0 à 15,1 Mo pour ces 10 000 petites pages, et de 3,6 à 4,6 Mo pour 1 000 pages de taille courante.
 
 La bêta 5 garde ces durées. En alternant six essais de chaque version, l’écart est de 4 ms pour Node et de 7 ms pour le traitement interne Rust, sur 10 000 pages.
+
+La bêta 6 ne modifie aucun des deux moteurs de crawl. Pour montrer les visites des agents, la fenêtre relit la liste de l’historique toutes les 5 secondes. Sur une base fictive de 50 audits et 762 Mo, cette lecture prend 0,2 ms, et 3,4 ms au pire sur 30 essais.
 
 **Un site réel conserve son rythme de visite.** La durée dépend notamment des attentes entre requêtes, de la latence, de la taille des pages et des écritures SQLite. Ces pourcentages mesurent le traitement hors réseau de ce jeu de données. Ils ne prédisent pas le temps gagné sur un site en production.
 

@@ -1,14 +1,14 @@
 # Utiliser Sillage depuis un agent
 
-**Une seule installation rend Sillage disponible dans Codex, Claude Code et Paradev, pour tous tes projets et leurs worktrees.** L’agent peut auditer le site du projet, lire les audits déjà enregistrés et vérifier une correction, même sur ton serveur local avant la mise en ligne. Tout autre client compatible [MCP](https://modelcontextprotocol.io/specification/2025-11-25) peut s’y connecter.
+**Une seule installation rend Sillage disponible dans Codex, Claude Code et Paradev, pour tous tes projets et leurs worktrees.** L’agent peut auditer le site du projet, lire les audits déjà enregistrés et vérifier une correction, même sur ton serveur local avant la mise en ligne. Ses crawls rejoignent ton historique. Tout autre client compatible [MCP](https://modelcontextprotocol.io/specification/2025-11-25) peut s’y connecter.
 
 Tant que tu n’as autorisé aucun site, l’agent ne voit que la démonstration. Le serveur tourne sur ton Mac et n’appelle aucun modèle.
 
-[Installer](#installer-une-fois) · [Autoriser un site](#autoriser-le-site-dun-projet) · [Demander un audit](#demander-un-audit) · [Outils](#outils) · [Autres clients](#autres-clients) · [Sans MCP](#agents-sans-mcp) · [Confidentialité](#confidentialité)
+[Installer](#installer-une-fois) · [Autoriser un site](#autoriser-le-site-dun-projet) · [Demander un audit](#demander-un-audit) · [Retrouver ses crawls](#retrouver-ses-crawls) · [Outils](#outils) · [Autres clients](#autres-clients) · [Sans MCP](#agents-sans-mcp) · [Confidentialité](#confidentialité)
 
 ## Installer une fois
 
-Il faut [Sillage Native](native.md) 0.5.0-beta.5 ou plus récent dans Applications. La commande exacte s’affiche dans **Outils → Serveur MCP**. Pour l’application installée dans ton dossier personnel :
+Il faut [Sillage Native](native.md) 0.5.0-beta.6 ou plus récent dans Applications. La commande exacte s’affiche dans **Outils → Serveur MCP**. Pour l’application installée dans ton dossier personnel :
 
 ```sh
 RES="$HOME/Applications/Sillage Native.app/Contents/Resources"
@@ -49,7 +49,7 @@ Si ton terminal ne trouve pas `sillage-mcp`, utilise le chemin complet `~/.local
 - **Le choix vaut pour le dépôt entier.** Tous ses worktrees le partagent et il s’applique sans reconnexion.
 - **L’agent ne peut pas se l’accorder par ses outils.** Le choix est enregistré dans `~/.config/sillage/projects/`, hors du dépôt. Un fichier du projet n’a aucun effet dessus.
 - **L’accès couvre deux choses.** L’agent peut explorer cette origine et lire ses audits enregistrés dans les deux applications Sillage. Les autres sites restent invisibles.
-- **Un serveur demande son propre accord.** Celui de ce Mac vaut pour tous les ports, car chaque worktree a le sien. L’agent pourra donc interroger n’importe quel service web ouvert sur ce Mac. Une préproduction ou une adresse du réseau privé s’autorise une par une.
+- **Un serveur demande son propre accord.** Celui de ce Mac vaut pour tous les ports, car chaque worktree a le sien. L’agent pourra donc interroger n’importe quel service web ouvert sur ce Mac. Une préproduction ou une adresse du réseau privé s’autorise une par une. Les audits que des agents y ont faits se lisent avec ce même accord.
 - **Un vrai nom de domaine s’autorise toujours seul, même s’il mène à ce Mac.** C’est le cas avec DDEV (`monsite.ddev.site`) ou Lando. L’accord de ce Mac couvre `localhost`, ses adresses IP et les noms sans propriétaire sur Internet, comme `monsite.test`.
 
 Un agent qui a accès au terminal peut exécuter lui-même ces commandes. Garde l’approbation des commandes active dans ton client si tu veux décider seul.
@@ -64,7 +64,16 @@ Un agent qui a accès au terminal peut exécuter lui-même ces commandes. Garde 
 
 Dans Claude Code, `/sillage:audit` et `/sillage:verifier` contiennent ces deux parcours. Les [124 contrôles](audit.md) viennent du même moteur que l’application.
 
-Si Sillage a déjà un audit du site, l’agent ouvre le plus récent et le compare au précédent. Sinon, il propose un crawl. Un crawl demandé par un agent reste en mémoire. Il disparaît à la fin de sa session et n’entre pas dans l’historique de l’application.
+Si Sillage a déjà un audit du site, l’agent ouvre le plus récent et le compare au précédent. Sinon, il propose un crawl.
+
+## Retrouver ses crawls
+
+Chaque crawl fini d’un agent s’ajoute à l’historique de Sillage Native, même si l’application est fermée. Si elle est ouverte, il y apparaît en quelques secondes, avec le nom de l’agent, comme « via Claude Code ». Tu peux l’ouvrir, le comparer et le supprimer comme les tiens. L’historique de Sillage classique n’est jamais modifié.
+
+- **Sillage garde les 20 derniers crawls d’agents de chaque site en ligne**, et les 20 derniers sur l’ensemble des serveurs. Il efface les plus anciens, mais garde l’audit complet que seules de petites vérifications ont suivi. Ceux que tu lances toi-même restent jusqu’à ce que tu les supprimes.
+- **Une petite vérification ne remplace pas un audit complet.** Un crawl qui compte moins de la moitié des pages à comparer ne sert de référence qu’à défaut d’un autre. L’application et une nouvelle session d’agent s’ouvrent aussi sur l’audit complet, tant que tu n’en choisis pas un autre.
+- **Un crawl arrêté en route n’est pas enregistré**, ni celui d’un site en panne, où aucune page ne répond 200. L’agent les garde jusqu’à la fin de sa session. Il en va de même si l’historique est occupé ou illisible. L’agent en est averti. Si tu retires l’accord avant la fin, le crawl est abandonné.
+- **L’historique garde les adresses entières**, paramètres compris, comme pour tes propres crawls. L’agent les reçoit masquées.
 
 ## Outils
 
@@ -81,9 +90,9 @@ Si Sillage a déjà un audit du site, l’agent ouvre le plus récent et le comp
 | `list_issues` | Groupes de pages utilisables dans `list_pages`. |
 | `site_insights` | Chaînes, boucles, doublons, sitemap et fichiers. `{"section":"resources"}`. |
 | `compare_runs` | Règle de non-régression avec seuil. `{"check":"links404","threshold":0}`. |
-| `list_audits` | Audits du site autorisé enregistrés sur ce Mac. |
+| `list_audits` | Audits du site autorisé enregistrés sur ce Mac, avec le nom de l’agent qui les a lancés. |
 | `open_audit` | Ouvre l’un d’eux, avec une référence au choix. |
-| `crawl_site` | Explore le site autorisé. `{"limit":50,"resources":true}`. `{"server":"http://localhost:3000"}` lit le [serveur local](serveurs.md) à sa place. |
+| `crawl_site` | Explore le site autorisé et enregistre l’audit. `{"limit":50,"resources":true}`. `{"server":"http://localhost:3000"}` lit le [serveur local](serveurs.md) à sa place. |
 | `crawl_status` | Suit le crawl. `{"stop":true}` l’arrête et garde les pages lues. |
 
 - `list_audits` et `open_audit` n’existent qu’avec `--workspace`, le mode installé par défaut.
@@ -130,7 +139,7 @@ sillage-mcp call audit_overview --crawl --resources
 sillage-mcp call audit_changes --crawl --server localhost:3000
 ```
 
-`--crawl` explore d’abord le site autorisé, puis répond. `--resources` y ajoute les images, CSS et JavaScript. `--server` lit un serveur local ou une préproduction à la place du site. Chaque commande repart de l’audit enregistré le plus récent. Le code de sortie est 3 en cas d’erreur.
+`--crawl` explore d’abord le site autorisé, puis répond. L’audit rejoint l’historique, « via Terminal ». `--resources` y ajoute les images, CSS et JavaScript. `--server` lit un serveur local ou une préproduction à la place du site. Chaque commande repart de l’audit qu’ouvrirait une nouvelle session. Si le crawl n’a pas pu s’ajouter à l’historique, un message le dit sur la sortie d’erreur. Le code de sortie est 3 en cas d’erreur.
 
 ### Connexion HTTP locale
 
@@ -152,7 +161,7 @@ Ces options remplacent `--workspace`. L’agent ne voit alors que les fichiers c
 | Aucune ou `--demo` | Démonstration avec sa référence |
 | `--snapshot apres.json --before avant.json` | Un ou deux audits exportés |
 | `--history sillage.sqlite --id 12 --before-id 9` | Un ou deux audits d’une base Sillage |
-| `--allow-origin https://example.org --max-pages 20` | Ajoute `crawl_site` pour cette origine, 100 URL au plus |
+| `--allow-origin https://example.org --max-pages 20` | Ajoute `crawl_site` pour cette origine, 100 URL au plus. Rien n’est enregistré. |
 | `--include-query` | Rétablit les paramètres des URL, masqués par défaut |
 
 Utilise des chemins absolus. Chaque capture est limitée à 128 Mio et 10 000 URL. Les bases sont ouvertes en lecture seule.

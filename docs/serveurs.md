@@ -27,7 +27,7 @@ Deux audits se comparent seulement si leurs pages portent les mêmes adresses. S
 2. **La canonique de la page de départ**, si elle désigne cette même page sur un domaine public. L’audit précise que cette adresse n’a pas d’autre preuve.
 3. **L’adresse du serveur**, à défaut. L’audit se compare alors à la visite précédente du même serveur.
 
-La référence proposée est toujours le dernier audit du site en ligne, s’il existe. À l’inverse, un audit de serveur n’est jamais proposé comme référence du site en ligne. Tu peux toujours en choisir une autre dans la comparaison. Le tableau, l’historique et les rapports indiquent quel serveur a répondu.
+La référence proposée est toujours un audit du site en ligne, s’il en existe un. Sillage prend le dernier. S’il compte moins de la moitié des pages à comparer, un audit plus large passe devant. À l’inverse, un audit de serveur n’est jamais proposé comme référence du site en ligne. Tu peux toujours en choisir une autre dans la comparaison. Le tableau, l’historique et les rapports indiquent quel serveur a répondu.
 
 ## Trois sortes de serveurs
 

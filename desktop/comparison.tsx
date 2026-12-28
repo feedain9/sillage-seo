@@ -30,6 +30,7 @@ import {
 } from '../src/contracts.ts'
 import { evaluate } from '../src/compare.ts'
 import type { Entry } from '../src/history.ts'
+import { pickReference } from '../src/reference.ts'
 import { servedBy } from '../src/technical-server.ts'
 import type { Snapshot } from './bridge.ts'
 import { useEscape, useEscapeDetail } from './use-escape.ts'
@@ -60,7 +61,10 @@ const path = (v: string) => {
   const u = new URL(v)
   return u.pathname + u.search
 }
-const stamp = (e: Entry) => '#' + e.id + ' · ' + date(e.created) + ' · ' + e.total + ' URL'
+const stamp = (e: Entry) =>
+  ['#' + e.id, date(e.created), e.total + ' URL', e.agent && 'via ' + e.agent]
+    .filter(Boolean)
+    .join(' · ')
 // Le serveur vient avant la date. À la fin, le menu fermé le couperait.
 const named = (e: Entry) =>
   [new URL(e.seed).host, servedBy(e.seed, e.server)].filter(Boolean).join(' sur ')
@@ -93,10 +97,9 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
   const older = entries.filter(
     (e, index) => e.seed === seed && (api.native ? position >= 0 && index > position : e.id < b),
   )
-  const { server } = entries[position] ?? {}
-  // Le site en ligne sert de référence à toutes ses versions, puis la visite précédente du serveur.
+  const { server, total = 0 } = entries[position] ?? {}
   // Un audit d’un autre serveur n’est jamais choisi d’office.
-  const reference = older.find((e) => !e.server) ?? older.find((e) => e.server === server)
+  const reference = pickReference(older, { total, server })
   const before = isDemo ? -1 : (a ?? reference?.id)
   // Never render an earlier response with the columns or verdict of a new selection.
   const report =
@@ -295,15 +298,21 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
           <div className="needsPair">
             <GitCompareArrows size={33} />
             <h2>
-              {older.length ? 'Choisis l’audit de référence' : 'Un deuxième crawl est nécessaire'}
+              {position < 0
+                ? 'Cet audit n’est plus dans l’historique'
+                : older.length
+                  ? 'Choisis l’audit de référence'
+                  : 'Un deuxième crawl est nécessaire'}
             </h2>
             <p>
-              {older.length
-                ? 'Les audits précédents viennent d’un autre serveur. Pour comparer quand même, choisis-en un dans le menu « Avant ».'
-                : (server
-                    ? 'Explore d’abord le site en ligne, puis relance le crawl de ce serveur. '
-                    : 'Relance le crawl depuis la même adresse de départ. ') +
-                  'Choisis ensuite l’audit le plus récent dans le menu « Après ».'}
+              {position < 0
+                ? 'Choisis-en un autre dans le menu « Après ».'
+                : older.length
+                  ? 'Les audits précédents viennent d’un autre serveur. Pour comparer quand même, choisis-en un dans le menu « Avant ».'
+                  : (server
+                      ? 'Explore d’abord le site en ligne, puis relance le crawl de ce serveur. '
+                      : 'Relance le crawl depuis la même adresse de départ. ') +
+                    'Choisis ensuite l’audit le plus récent dans le menu « Après ».'}
             </p>
             <code>{seed}</code>
             <div>

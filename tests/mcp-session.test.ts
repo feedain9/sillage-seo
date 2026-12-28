@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { crawlWithTransport, type CrawlOptions } from '../src/crawler.ts'
 import { demo, demoBefore, demoSeed } from '../src/demo.ts'
@@ -283,6 +284,191 @@ test('Le contrôle des fichiers se demande par crawl, s’annonce et se consulte
   assert.deepEqual(changes, { new: 0, persistent: 0, resolved: 0, unknown: 2 })
 })
 
+test('Une visite finie entre dans l’historique de Sillage Native sous le nom de l’agent', async (t) => {
+  const p = project(t)
+  const path = join(p.home, 'Library/Application Support/org.sillage.native/sillage.sqlite')
+  p.site(origin)
+  const dates = ['2026-12-27T10:00:00.000Z', '2026-12-27T11:00:00.000Z', '2026-12-27T12:00:00.000Z']
+  let visits = 0
+  const run: Run = async (_, { finish }) => {
+    const data = { ...(await demo()), created: dates[visits++] }
+    if (visits < 3) return data
+    // La troisième visite s’arrête d’elle-même au bout du temps permis.
+    assert.equal(finish?.aborted, false)
+    return { ...data, truncated: true, reasons: ['stopped'] }
+  }
+  const client = await memory(t, await p.start(run, 5000))
+  const first = await call(client, 'crawl_site')
+  // L’application n’a jamais servi. Son historique arrive avec cette visite, fermé aux autres comptes.
+  assert.deepEqual(
+    [first.audit, first.agent, first.savedAudits, first.notice, first.before],
+    ['native-1', 'sillage-test', 1, undefined, null],
+  )
+  assert.deepEqual(
+    [path, dirname(path)].map((place) => statSync(place).mode & 0o777),
+    [0o600, 0o700],
+  )
+  // Une autre session la retrouve, puis s’y compare.
+  const next = await memory(t, await p.start(run, 5000))
+  assert.equal((await call(next, 'audit_summary')).audit, 'native-1')
+  const second = await call(next, 'crawl_site')
+  assert.deepEqual([second.audit, second.before], ['native-2', dates[0]])
+  const third = await call(next, 'crawl_site')
+  assert.deepEqual([third.audit, third.before, third.partial], ['native-3', dates[1], true])
+  const { rows } = await call(next, 'list_audits')
+  assert.deepEqual(
+    (rows as { id: string; agent: string; app: string }[]).map((row) => [row.id, row.agent, row.app]),
+    [3, 2, 1].map((id) => ['native-' + id, 'sillage-test', 'native']),
+  )
+  // Rouvrir la précédente garde la référence qu’elle avait.
+  assert.equal((await call(next, 'open_audit', { id: 'native-2' })).before, dates[0])
+
+  // Une source fixée au lancement n’écrit rien.
+  const bytes = readFileSync(path)
+  const { createMcpServer } = await import('../src/mcp.ts')
+  const fixed = await createMcpServer(['--allow-origin', origin], () => demo(), 5000)
+  const alone = await call(await memory(t, fixed), 'crawl_site')
+  assert.deepEqual([alone.source, alone.audit, alone.agent], ['crawl', undefined, 'sillage-test'])
+  assert.deepEqual(readFileSync(path), bytes)
+})
+
+test('Une visite arrêtée en route ou en échec n’entre pas dans l’historique', async (t) => {
+  const p = project(t)
+  p.site(origin)
+  const site = controlled()
+  const client = await memory(t, await p.start(site.run))
+  await call(client, 'crawl_site')
+  const stopped = await call(client, 'crawl_status', { stop: true })
+  assert.deepEqual([stopped.pages, stopped.audit, stopped.savedAudits], [3, undefined, 0])
+  assert.match(String(stopped.notice), /arrêtée en route.*pas dans l’historique/)
+  // Arrêtée trop tard, elle est complète.
+  await call(client, 'crawl_site')
+  site.finish()
+  await new Promise((done) => setImmediate(done))
+  const late = await call(client, 'crawl_status', { stop: true })
+  assert.deepEqual([late.pages, late.audit, late.notice], [24, 'native-1', undefined])
+  const failing = await memory(
+    t,
+    await p.start(async () => {
+      throw new Error('ENOTFOUND')
+    }, 5000),
+  )
+  await reject(failing, 'crawl_site', {}, /interrompu ou site inaccessible/)
+  assert.equal((await call(failing, 'audit_summary')).savedAudits, 1)
+  assert.ok(!existsSync(join(p.home, 'Library/Application Support/Sillage')))
+})
+
+test('La visite d’un site en panne reste hors de l’historique et sert de référence à défaut d’une autre', async (t) => {
+  const data = await demo()
+  const at = (day: number) => `2026-12-1${day}T10:00:00.000Z`
+  const errors = data.pages.map((page) => ({ ...page, status: 502, links: [] }))
+  // Un sitemap encore servi pendant la panne donne autant d’erreurs que de pages.
+  for (const [pages, known] of [
+    [1, true],
+    [1, false],
+    [24, true],
+    [24, false],
+  ] as const) {
+    const p = project(t)
+    p.site(origin, 40)
+    if (known) p.save('org.sillage.native', { ...data, created: at(1) })
+    const visits = [
+      { ...data, created: at(2), pages: errors.slice(0, pages) },
+      { ...data, created: at(3) },
+    ]
+    const client = await memory(t, await p.start(async () => visits.shift()!, 5000))
+    const failed = await call(client, 'crawl_site')
+    assert.deepEqual(
+      [failed.pages, failed.audit, failed.savedAudits],
+      [pages, undefined, Number(known)],
+    )
+    assert.match(String(failed.notice), /Aucune page n’a répondu HTTP 200.*pas dans l’historique/)
+    // Le site revenu se compare au dernier audit complet, sinon à la panne.
+    const back = await call(client, 'crawl_site')
+    assert.deepEqual([back.pages, back.before, back.notice], [24, at(known ? 1 : 2), undefined])
+  }
+})
+
+test('Un accord retiré avant la fin d’une visite empêche son enregistrement', async (t) => {
+  const p = project(t)
+  p.site(origin)
+  // Le sitemap se lit après la dernière page, sans que la session en soit avertie.
+  const run: Run = async () => {
+    p.reset()
+    return demo()
+  }
+  const client = await memory(t, await p.start(run, 5000))
+  await reject(client, 'crawl_site', {}, /a changé entre-temps/)
+  p.site(origin)
+  const summary = await call(client, 'audit_summary')
+  assert.deepEqual([summary.source, summary.savedAudits], ['demo', 0])
+})
+
+test('L’audit fait par un agent sur un serveur se lit avec l’accord de ce serveur', async (t) => {
+  const p = project(t)
+  const data = await demo()
+  const server = { origin: 'https://preprod.test', network: 'public' } as const
+  const at = (day: number) => `2026-12-1${day}T10:00:00.000Z`
+  p.save(
+    'org.sillage.native',
+    { ...data, created: at(1), server },
+    { ...data, created: at(2), server, agent: 'Codex' },
+    { ...data, created: at(3), server },
+  )
+  p.site(origin)
+  const client = await memory(t, await p.start())
+  const listed = async () =>
+    ((await call(client, 'list_audits')).rows as { id: string }[]).map((row) => row.id)
+  // L’accord du site suffit pour les visites de la personne. La référence vient de celles-là.
+  assert.deepEqual(await listed(), ['native-3', 'native-1'])
+  assert.equal((await call(client, 'open_audit', { id: 'native-3' })).before, at(1))
+  await reject(client, 'open_audit', { id: 'native-2' }, /introuvable/)
+  await reject(client, 'open_audit', { id: 'native-3', before: 'native-2' }, /introuvable/)
+  p.serve(server)
+  assert.deepEqual(await listed(), ['native-3', 'native-2', 'native-1'])
+  // Sans cet accord, il se ferme même si le site est de nouveau autorisé.
+  const withdraw = () => {
+    p.reset()
+    p.site(origin)
+  }
+  assert.equal((await call(client, 'open_audit', { id: 'native-2' })).before, at(1))
+  withdraw()
+  assert.equal((await call(client, 'audit_summary')).audit, 'native-3')
+  // Il ne sert plus de référence non plus.
+  p.serve(server)
+  assert.equal((await call(client, 'open_audit', { id: 'native-3' })).before, at(2))
+  withdraw()
+  await reject(client, 'compare_runs', {}, /Aucune référence/)
+  assert.equal((await call(client, 'audit_summary')).audit, 'native-3')
+})
+
+test('La vérification d’un agent ne passe ni pour l’état du site, ni pour sa référence', async (t) => {
+  const p = project(t)
+  p.site(origin, 40)
+  const data = await demo()
+  const server = { origin: 'http://localhost:3000', network: 'local' } as const
+  const at = (day: number) => `2026-12-1${day}T10:00:00.000Z`
+  const short = { pages: data.pages.slice(0, 3), truncated: true }
+  p.save(
+    'org.sillage.native',
+    { ...data, created: at(1) },
+    { ...data, ...short, created: at(2), agent: 'Codex' },
+    { ...data, created: at(3), agent: 'Codex', server },
+  )
+  const client = await memory(t, await p.start(async () => ({ ...data, created: at(9) }), 5000))
+  assert.equal((await call(client, 'audit_summary')).audit, 'native-1')
+  assert.equal((await call(client, 'crawl_site')).before, at(1))
+  // La visite complète d’un agent vaut celle de la personne.
+  const next = await memory(t, await p.start())
+  assert.equal((await call(next, 'audit_summary')).audit, 'native-4')
+  // Une vérification s’ouvre quand rien d’autre n’existe.
+  const q = project(t)
+  q.site(origin, 40)
+  q.save('org.sillage.native', { ...data, ...short, created: at(2), agent: 'Codex' })
+  const alone = await call(await memory(t, await q.start()), 'audit_summary')
+  assert.deepEqual([alone.audit, alone.agent, alone.partial], ['native-1', 'Codex', true])
+})
+
 test('Seuls les audits enregistrés du site autorisé sont listés, ouverts et comparés', async (t) => {
   const p = project(t)
   const after = await demo()
@@ -437,13 +623,18 @@ test('Fermer la connexion abandonne le crawl. Un historique illisible n’empêc
   await call(client, 'crawl_site')
   await client.close()
   assert.equal(site.calls[0].options.signal?.aborted, true)
-  // L’avertissement reste tant que l’historique est illisible, puis disparaît avec la cause.
+  // L’avertissement reste tant que l’historique est illisible, puis la visite suivante y entre.
   site.finish()
   const next = await memory(t, await p.start(site.run, 5000))
-  assert.match(String((await call(next, 'crawl_site')).notice), /Historique/)
+  const { notice, audit, pages } = await call(next, 'crawl_site')
+  assert.match(String(notice), /n’a pas pu s’ajouter .* Il reste ouvert/)
+  assert.deepEqual([audit, pages], [undefined, 24])
+  assert.equal(readFileSync(path, 'utf8'), 'pas une base')
   rmSync(path)
-  const { notice, savedAudits, source } = await call(next, 'audit_summary')
-  assert.deepEqual([notice, savedAudits, source], [undefined, 0, 'crawl'])
+  const { savedAudits, source } = await call(next, 'audit_summary')
+  assert.deepEqual([savedAudits, source], [0, 'crawl'])
+  const saved = await call(next, 'crawl_site')
+  assert.deepEqual([saved.notice, saved.audit, saved.savedAudits], [undefined, 'native-1', 1])
 })
 
 test('Un seul historique illisible est signalé sans cacher les audits de l’autre', async (t) => {
@@ -483,10 +674,12 @@ test('En ligne de commande, --crawl attend la fin de la visite avant de répondr
   const p = project(t)
   p.site(origin)
   const asked: (boolean | undefined)[] = []
+  let status = 200
   const run: Run = async (_, options) => {
     asked.push(options.resources)
     await new Promise((done) => setTimeout(done, 60))
-    return demo()
+    const data = await demo()
+    return status === 200 ? data : { ...data, pages: [{ ...data.pages[0], status, links: [] }] }
   }
   const lines = t.mock.method(console, 'error', () => {})
   const cli = async (...args: string[]) => localCall(await p.start(run), args)
@@ -504,4 +697,9 @@ test('En ligne de commande, --crawl attend la fin de la visite avant de répondr
     /--crawl \[--server \S+\] \[--resources\]/,
   )
   assert.equal(asked.length, 3)
+  assert.doesNotMatch(JSON.stringify(lines.mock.calls.map((line) => line.arguments)), /historique/)
+  // Absente de l’historique, une visite ne se retrouve plus après la commande.
+  status = 502
+  await cli('call', 'audit_overview', '--crawl')
+  assert.match(String(lines.mock.calls.at(-1)!.arguments), /HTTP 200.*pas dans l’historique/)
 })

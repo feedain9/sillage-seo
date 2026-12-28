@@ -21,6 +21,9 @@ export function partialReasons(crawl: Crawl) {
   return [...new Set(crawl.reasons?.map((code) => reasons.get(code)).filter(Boolean))].join(', ')
 }
 
+/** Faux quand chaque page a répondu par une erreur, comme pendant une panne. */
+export const answered = ({ pages }: Pick<Crawl, 'pages'>) => pages.some((page) => page.status === 200)
+
 /** Pourquoi la visite n’a rien pu lire. Absent dès qu’une page a répondu. */
 export function failure({ pages, server }: Pick<Crawl, 'pages' | 'server'>) {
   if (pages.some((page) => page.status !== null)) return

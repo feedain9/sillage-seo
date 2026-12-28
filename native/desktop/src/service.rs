@@ -138,6 +138,7 @@ pub fn call(
                 data["seed"].as_str().ok_or(INVALID)?.to_string(),
                 data["javascript"].as_bool().unwrap_or(false),
                 data["server"]["origin"].as_str().map(String::from),
+                data["pages"].as_array().ok_or(INVALID)?.len() as i64,
             ))
         } else {
             None
@@ -156,11 +157,12 @@ pub fn call(
             let value = msg["value"].take();
             match msg["event"].as_str() {
                 Some("previous") if op == "ask" => {
-                    let (seed, javascript, server) = baseline.as_ref().ok_or(INVALID)?;
+                    let (seed, javascript, server, total) = baseline.as_ref().ok_or(INVALID)?;
                     let series = Series {
                         seed,
                         javascript: *javascript,
                         server: server.as_deref(),
+                        total: *total,
                     };
                     let previous = paths.previous(id.ok_or(INVALID)?, &series)?;
                     job.send(&json!({"value":previous}))?;

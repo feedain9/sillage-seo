@@ -104,6 +104,7 @@ fn run(path: &Path, frontier: &mut Frontier, r: &mut Value) -> Result<Value, Str
                 seed: r["seed"].as_str().unwrap_or_default(),
                 javascript: r["javascript"].as_bool().unwrap_or(false),
                 server: r["server"].as_str(),
+                total: r["total"].as_i64().unwrap_or_default(),
             };
             let before = r["before"].as_i64().unwrap_or(i64::MAX);
             Ok(json!(history::baseline(path, &series, before)?))

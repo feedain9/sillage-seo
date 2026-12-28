@@ -73,16 +73,16 @@ Livrée en bêta dans [Sillage Native](native.md). La version classique la recev
 | Images, CSS et JavaScript | Sur la démonstration, ouvrir **Images** et retrouver l’image introuvable et la photo de 1,8 Mio. Un test suspend la visite pendant un fichier et la reprend sans redemander les autres. |
 | [Agents par projet](mcp.md) | Installer une fois, autoriser un site dans un worktree, le retrouver dans un autre et retirer l’accès sans reconnexion. |
 | [Serveur local ou préproduction](serveurs.md) | Corriger un lien cassé sur un serveur local, l’explorer, puis retrouver le lien dans les problèmes résolus par rapport au site en ligne. |
+| [Crawls des agents dans l’historique](mcp.md#retrouver-ses-crawls) | Fenêtre ouverte, demander un crawl à un agent. L’audit apparaît avec le nom de l’agent, s’ouvre et se compare au dernier audit complet du site. |
 
 ## Pistes pour la suite
 
 1. **Une seule application.** Porter dans Sillage Native le rendu JavaScript, les mesures Google, le PDF et les visites planifiées. Elle remplacera alors la version classique.
-2. **Les crawls des agents dans l’historique.** Retrouver dans la fenêtre l’audit lancé par un agent, avec son origine, et le comparer aux autres.
-3. **Préproductions protégées.** Explorer une préproduction derrière un mot de passe, la protection de Vercel ou Cloudflare Access, sans enregistrer l’identifiant dans un audit ni le montrer à un agent.
-4. **Du constat au correctif.** Un agent peut déjà relier un constat au code du dépôt. Mesurer la justesse de ce lien sur plusieurs gabarits, puis proposer une demande de fusion vérifiée par un nouveau crawl.
-5. **Qualité des mesures.** Confronter les rapprochements à des propriétés Google autorisées et étudier CrUX en distinguant données de terrain et tests de laboratoire.
-6. **Surveillance.** Étudier un service macOS facultatif pour les visites lorsque la fenêtre est fermée, la rétention des historiques et les notifications de régression.
-7. **Assistant.** Mesurer les erreurs d’interprétation du français. Proposer le partage de passages choisis avec aperçu et vérifier la résistance aux consignes insérées dans les pages.
+2. **Préproductions protégées.** Explorer une préproduction derrière un mot de passe, la protection de Vercel ou Cloudflare Access, sans enregistrer l’identifiant dans un audit ni le montrer à un agent.
+3. **Du constat au correctif.** Un agent peut déjà relier un constat au code du dépôt. Mesurer la justesse de ce lien sur plusieurs gabarits, puis proposer une demande de fusion vérifiée par un nouveau crawl.
+4. **Qualité des mesures.** Confronter les rapprochements à des propriétés Google autorisées et étudier CrUX en distinguant données de terrain et tests de laboratoire.
+5. **Surveillance.** Étudier un service macOS facultatif pour les visites lorsque la fenêtre est fermée, et les notifications de régression.
+6. **Assistant.** Mesurer les erreurs d’interprétation du français. Proposer le partage de passages choisis avec aperçu et vérifier la résistance aux consignes insérées dans les pages.
 
 ## Distribution et maintenance
 

@@ -422,6 +422,8 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
       onPage?.(page)
       signal?.throwIfAborted()
     }
+    // Les fichiers de la dernière page n’ont pas tous été contrôlés.
+    if (finish?.aborted && pages.at(-1)?.resources?.unchecked) reasons.add('stopped')
     const created = new Date().toISOString()
     checkpoint?.finish(created, reasons)
     return result(created)

@@ -1,14 +1,16 @@
-import { failure } from './coverage.ts'
+import { answered, failure } from './coverage.ts'
 import type { crawl } from './crawler.ts'
 import { auditView } from './mcp-audit.ts'
-import { savedHistory } from './mcp-history.ts'
+import { savedHistory, saveVisit } from './mcp-history.ts'
 import type { Grant, Project } from './mcp-workspace.ts'
 import { createQuery } from './query-engine.ts'
+import { closest, latest } from './reference.ts'
 import { open as openServer, ServerError, type Start } from './server.ts'
 import type { Crawl, Server } from './types.ts'
 
 export type Capture = {
   source: 'demo' | 'snapshot' | 'history' | 'crawl'
+  /** Identifiant dans l’historique de Sillage. Absent si l’audit n’y est pas. */
   id?: string
   current: Crawl
   before?: Crawl
@@ -42,6 +44,8 @@ export type CrawlRequest = {
   limit: number
   sitemap?: string
   resources?: boolean
+  /** Nom du client qui demande la visite. */
+  agent?: string
 }
 
 const maxDuration = 30 * 60 * 1000
@@ -49,7 +53,10 @@ const maxDuration = 30 * 60 * 1000
 // permet de suivre un long crawl depuis n’importe quel client.
 export const waitMs = 45_000
 
-/** Une capture active par connexion. Elle reste en mémoire et suit les choix du projet. */
+/**
+ * Une capture active par connexion. Elle suit les choix du projet, et chaque visite finie s’ajoute à
+ * l’historique de Sillage Native.
+ */
 export function createSession(options: Options, run: typeof crawl, open = openServer) {
   const { includeQuery, project } = options
   let active = options.capture
@@ -68,7 +75,11 @@ export function createSession(options: Options, run: typeof crawl, open = openSe
   }
   const query = () => (index ??= createQuery(active.current, includeQuery))
   const view = () => (report ??= auditView(active.current, active.before, query(), active.source))
-  const history = (origin: string) => savedHistory(origin, project?.home)
+  // L’accord du site donne la lecture de ses audits. Celui qu’un agent a fait sur un serveur demande
+  // aussi l’accord de ce serveur.
+  const readable = ({ agent, server }: Pick<Crawl, 'agent' | 'server'>) =>
+    !agent || !server || project?.allows(server) !== undefined
+  const history = (origin: string) => savedHistory(origin, project?.home, readable)
 
   // Un seul crawl à la fois. Changer de site ou d’audit abandonnerait celui qui tourne.
   function idle() {
@@ -97,9 +108,10 @@ export function createSession(options: Options, run: typeof crawl, open = openSe
       job = undefined
     }
     const { source, current, before } = active
-    if (!expired(source === 'crawl' ? current.server : undefined)) {
-      // La référence d’un serveur vient souvent du site en ligne, qui a son propre accord.
-      if (moved && before && new URL(before.seed).origin !== bound)
+    const lost = source === 'crawl' ? expired(current.server) : moved || !readable(current)
+    if (!lost) {
+      // La référence a son propre accord. Celle d’un serveur vient souvent du site en ligne.
+      if (before && (!readable(before) || (moved && new URL(before.seed).origin !== bound)))
         use({ ...active, before: undefined })
       return grant
     }
@@ -107,7 +119,13 @@ export function createSession(options: Options, run: typeof crawl, open = openSe
     if (grant) {
       try {
         const { audits, notice: missing } = history(grant.origin).list()
-        if (audits.length) load(grant.origin, audits[0].id)
+        const visits = audits.map((audit) => ({
+          ...audit,
+          total: audit.pages,
+          partial: !!audit.truncated,
+        }))
+        const opened = latest(visits, grant.maxPages)
+        if (opened) load(grant.origin, opened.id)
         notice = missing
       } catch (error) {
         notice = (error as Error).message
@@ -117,22 +135,42 @@ export function createSession(options: Options, run: typeof crawl, open = openSe
   }
 
   // Le site en ligne sert de référence à toutes ses versions. À défaut, un serveur se compare à
-  // sa visite précédente.
+  // sa visite précédente. Entre deux audits qui conviennent autant, celui de la session passe avant.
+  // Une visite faite pendant une panne ne sert qu’à défaut d’une autre, quel que soit son nombre de pages.
   function reference(data: Crawl) {
-    const { seed, server } = data
     const recent = active.source === 'demo' ? [] : [active.current, active.before]
-    const known = recent.filter((c) => c?.seed === seed && !c.javascript)
-    const online = known.find((c) => !c?.server)
-    if (online) return online
-    const grant = project?.read()
+    const known = recent.flatMap((c) => (c?.seed === data.seed && !c.javascript ? [c] : []))
     // Le port d’un serveur sert à plusieurs projets. Seul l’historique du site est consulté.
-    const saved =
-      grant && seed.startsWith(grant.origin + '/') ? history(grant.origin).reference(data) : undefined
-    if (saved && !saved.server) return saved
-    return server && (known.find((c) => c?.server?.origin === server.origin) ?? saved)
+    const site = project?.read()?.origin
+    const saved = site && data.seed.startsWith(site + '/') ? history(site).reference(data) : undefined
+    const others = saved ? [...known, saved] : known
+    return closest(data, others.filter(answered)) ?? closest(data, others)
   }
 
-  function start({ url, server, limit, sitemap, resources = false }: CrawlRequest) {
+  // L’historique est facultatif. Un échec ne retire pas à l’agent la visite qu’il vient de faire.
+  function record(data: Crawl, halted: boolean): { id?: string; missing?: string } {
+    if (!project) return {}
+    if (halted && data.reasons?.includes('stopped'))
+      return {
+        missing: 'Visite arrêtée en route. Elle reste dans cette session, pas dans l’historique.',
+      }
+    // Un agent peut relancer sa visite pendant toute une panne. Elle effacerait les audits utiles.
+    if (!answered(data))
+      return {
+        missing:
+          'Aucune page n’a répondu HTTP 200. Cette visite reste dans cette session, pas dans l’historique.',
+      }
+    try {
+      return { id: saveVisit(data, project.home) }
+    } catch {
+      return {
+        missing:
+          'Cet audit n’a pas pu s’ajouter à l’historique de Sillage Native, occupé ou illisible. Il reste ouvert dans cette session.',
+      }
+    }
+  }
+
+  function start({ url, server, limit, sitemap, resources = false, agent }: CrawlRequest) {
     idle()
     const abort = new AbortController()
     const stop = new AbortController()
@@ -153,7 +191,7 @@ export function createSession(options: Options, run: typeof crawl, open = openSe
         // Un serveur local compile parfois sa première page. Cette lecture fait partie du crawl.
         const from: Start = server ? await open(server, url, abort.signal) : { seed: url }
         next.url = from.seed
-        const data = await run(from.seed, {
+        const crawled = await run(from.seed, {
           server: from.server,
           limit,
           signal: abort.signal,
@@ -171,11 +209,18 @@ export function createSession(options: Options, run: typeof crawl, open = openSe
             sync()
           },
         })
+        // L’accord a pu être retiré depuis la dernière page, pendant la lecture du sitemap.
+        sync()
         abort.signal.throwIfAborted()
-        next.error = failure(data)
+        next.error = failure(crawled)
         if (next.error) throw new Error(next.error)
-        use({ source: 'crawl', current: data, before: reference(data) })
-        next.pages = data.pages.length
+        const current = agent ? { ...crawled, agent } : crawled
+        // Après l’enregistrement, cette visite serait sa propre référence.
+        const before = reference(current)
+        const { id, missing } = record(current, stop.signal.aborted)
+        use({ source: 'crawl', id, current, before })
+        notice = missing
+        next.pages = current.pages.length
         next.state = 'done'
       } catch (error) {
         next.state = 'failed'

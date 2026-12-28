@@ -42,7 +42,7 @@ export async function localCall(server: McpServer, [command, ...args]: string[])
       }
       return response.structuredContent as Record<string, unknown>
     }
-    // La capture disparaît avec ce processus. Attendre ici la fin de la visite.
+    // La visite s’arrêterait avec ce processus. Attendre ici sa fin.
     const complete = async (tool: string, values: Record<string, unknown>) => {
       let state = await call(tool, values)
       while (state.state === 'running') {
@@ -58,7 +58,9 @@ export async function localCall(server: McpServer, [command, ...args]: string[])
       const { allowedOrigin } = await call('audit_summary', {})
       if (!allowedOrigin && !served)
         throw new Error('Aucun site autorisé. Choisis une origine avec sillage-mcp site.')
-      await complete('crawl_site', { server: served, resources })
+      // Une visite absente de l’historique disparaît avec ce processus. Sa réponse le dit.
+      const { notice } = await complete('crawl_site', { server: served, resources })
+      if (notice) console.error(notice)
     }
     return await complete(name, params as Record<string, unknown>)
   } finally {

@@ -1,4 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
+import { agentVisits } from './agents.ts'
+import { latest } from './reference.ts'
 import type { Crawl } from './types.ts'
 
 export type Entry = {
@@ -8,6 +10,10 @@ export type Entry = {
   total: number
   /** Origine du serveur exploré à la place du site en ligne. */
   server?: string
+  /** Agent qui a demandé la visite. */
+  agent?: string
+  /** La visite s’est arrêtée avant d’avoir tout lu. */
+  partial?: true
 }
 
 export class History {
@@ -36,14 +42,14 @@ export class History {
     }
   }
 
-  /** 3 dès qu’un audit porte sur un serveur. Une version antérieure de Sillage s’arrête à 2. */
+  /** 2 au départ, 3 dès qu’un audit porte sur un serveur, 4 dès qu’un audit vient d’un agent. */
   private get version() {
     return Number(this.db.prepare('PRAGMA user_version').get()?.user_version)
   }
 
   private migrate() {
     const { version } = this
-    if (version > 3) throw new Error('Cet historique nécessite une version plus récente de Sillage.')
+    if (version > 4) throw new Error('Cet historique nécessite une version plus récente de Sillage.')
     // Keep the 0.1 snapshots and their original identifiers byte-for-byte.
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS audits (
@@ -74,12 +80,16 @@ export class History {
     if (version < 2) this.db.exec('PRAGMA user_version = 2')
   }
 
-  // La colonne arrive avec le premier audit qui en a besoin. Les autres historiques restent
-  // lisibles par une version antérieure, qui prendrait sinon ce serveur pour le site en ligne.
-  private tag(id: number, server: string) {
-    if (this.version < 3)
-      this.db.exec('ALTER TABLE audit_metadata ADD COLUMN server TEXT; PRAGMA user_version = 3')
-    this.db.prepare('UPDATE audit_metadata SET server = ? WHERE audit_id = ?').run(server, id)
+  // Chaque colonne arrive avec le premier audit qui en a besoin, toujours dans cet ordre. Les autres
+  // historiques restent lisibles par une version antérieure de Sillage.
+  private tag(id: number, column: 'server' | 'agent', value: string) {
+    const add = (name: string, version: number) =>
+      this.db.exec(
+        `ALTER TABLE audit_metadata ADD COLUMN ${name} TEXT; PRAGMA user_version = ${version}`,
+      )
+    if (this.version < 3) add('server', 3)
+    if (column === 'agent' && this.version < 4) add('agent', 4)
+    this.db.prepare(`UPDATE audit_metadata SET ${column} = ? WHERE audit_id = ?`).run(value, id)
   }
 
   private index(id: number, crawl: Crawl) {
@@ -94,7 +104,11 @@ export class History {
       Number(crawl.truncated),
       crawl.reasons === undefined ? null : JSON.stringify(crawl.reasons),
     )
-    if (crawl.server) this.tag(id, crawl.server.origin)
+    if (crawl.server) this.tag(id, 'server', crawl.server.origin)
+    if (crawl.agent) this.tag(id, 'agent', crawl.agent)
+    // Les liens font les quatre cinquièmes du poids d’un audit et aucun écran ne lit cette table.
+    // Un agent peut relancer une visite à chaque correction. Les siennes s’en passent.
+    if (crawl.agent) return
     const link = this.db.prepare(`
       INSERT INTO audit_links(audit_id,source,target,kind) VALUES(?,?,?,?)
       ON CONFLICT DO NOTHING
@@ -123,8 +137,30 @@ export class History {
       const created = crawl.created ?? new Date().toISOString()
       const id = Number(insert.run(crawl.seed, created, crawl.pages.length, snapshot).lastInsertRowid)
       this.index(id, crawl)
+      if (crawl.agent) this.forget(crawl)
       return id
     })
+  }
+
+  // Seules les plus anciennes visites d’agents s’effacent. Celles de la personne restent toujours. Un site
+  // encore présent garde aussi l’audit sur lequel Sillage l’ouvre et le plus parlant de ceux des agents.
+  // Vingt petites vérifications suffiraient sinon à les chasser.
+  private forget(crawl: Crawl) {
+    const site = ({ seed }: { seed: string }) => new URL(seed).origin
+    const rows = this.db.prepare(`
+      SELECT id, seed, total, truncated AS partial, server, agent
+      FROM audits JOIN audit_metadata ON audit_id = id ORDER BY created DESC, id DESC
+    `)
+    const visits = rows.all() as unknown as Entry[]
+    const alike = visits.filter(
+      ({ agent, server, seed }) =>
+        agent && (crawl.server ? server : !server && site({ seed }) === site(crawl)),
+    )
+    const recent = alike.slice(0, agentVisits)
+    const best = [...new Set(recent.map(site))].flatMap((origin) =>
+      [visits, alike].map((list) => latest(list.filter((visit) => site(visit) === origin))),
+    )
+    for (const visit of alike.slice(agentVisits)) if (!best.includes(visit)) this.remove(visit.id)
   }
 
   private get server() {
@@ -133,18 +169,26 @@ export class History {
 
   list(): Entry[] {
     const rows = this.db.prepare(`
-      SELECT id, seed, created, total, ${this.server} AS server FROM audits
-      LEFT JOIN audit_metadata ON audit_id = audits.id ORDER BY id DESC
+      SELECT id, seed, created, total, truncated, ${this.server} AS server,
+        ${this.version < 4 ? 'NULL' : 'agent'} AS agent
+      FROM audits LEFT JOIN audit_metadata ON audit_id = audits.id ORDER BY id DESC
     `)
-    return rows.all().map(({ server, ...entry }) => (server ? { ...entry, server } : entry) as Entry)
+    const entries = rows.all().map(({ server, agent, truncated, ...entry }) => ({
+      ...entry,
+      ...(server ? { server } : {}),
+      ...(agent ? { agent } : {}),
+      ...(truncated ? { partial: true } : {}),
+    }))
+    return entries as unknown as Entry[]
   }
 
-  /** Dernier audit du site en ligne. À défaut, l’audit précédent du même serveur. */
+  /** Audit auquel comparer une visite de total pages. Même choix que pickReference. */
   baseline(
     seed: string,
     javascript: boolean,
     before = Number.MAX_SAFE_INTEGER,
     server: string | null = null,
+    total = 0,
   ): number | undefined {
     const row = this.db
       .prepare(
@@ -153,10 +197,10 @@ export class History {
       LEFT JOIN audit_metadata ON audit_id = audits.id
       WHERE id < ? AND seed = ? AND COALESCE(json_extract(snapshot, '$.javascript'), 0) = ?
       AND (server IS NULL OR server = ?)
-      ORDER BY server IS NOT NULL, id DESC LIMIT 1
+      ORDER BY server IS NOT NULL, total * 2 < ?, id DESC LIMIT 1
     `,
       )
-      .get(before, seed, Number(javascript), server)
+      .get(before, seed, Number(javascript), server, total)
     return row ? Number(row.id) : undefined
   }
 

@@ -144,6 +144,8 @@ export type Crawl = {
   seed: string
   /** Absent quand la visite porte sur le site en ligne. */
   server?: Server
+  /** Agent qui a demandé la visite. Absent quand la personne l’a lancée elle-même. */
+  agent?: string
   pages: Page[]
   truncated: boolean
   created?: string

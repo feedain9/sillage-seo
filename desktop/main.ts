@@ -110,7 +110,6 @@ function register() {
       const auto = join(app.getPath('userData'), 'automatique.sqlite')
       try {
         await clearCheckpoint(auto)
-        const before = history.baseline(job.seed, job.javascript)
         const current = await runScan(
           {
             seed: job.seed,
@@ -125,11 +124,13 @@ function register() {
           () => {},
         )
         if (exiting) return
+        const { id: saved, data } = current
+        const before = history.baseline(job.seed, job.javascript, saved, undefined, data.pages.length)
         let info = 'Première mesure dans ce mode de rendu'
         if (before) {
           try {
             const verdict = evaluate(
-              compare(history.read(before), current.data, defaultRule.check),
+              compare(history.read(before), data, defaultRule.check),
               defaultRule,
             )
             info =
@@ -142,12 +143,8 @@ function register() {
         }
         schedules.finish(
           id,
-          current.data.pages.length +
-            ' URL' +
-            (current.data.truncated ? ' · partiel' : '') +
-            ' · ' +
-            info,
-          current.id,
+          data.pages.length + ' URL' + (data.truncated ? ' · partiel' : '') + ' · ' + info,
+          saved,
         )
       } catch (error) {
         if (!exiting)
@@ -278,8 +275,9 @@ function register() {
             data,
             signal,
             previous: async () => {
+              const { seed, javascript, server, pages } = data
               const prior =
-                id === 0 ? -1 : history.baseline(data.seed, !!data.javascript, id, data.server?.origin)
+                id === 0 ? -1 : history.baseline(seed, !!javascript, id, server?.origin, pages.length)
               if (prior === undefined) return
               return { id: prior, data: prior === -1 ? await previous : history.read(prior) }
             },

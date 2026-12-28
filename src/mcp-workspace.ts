@@ -239,7 +239,7 @@ export async function projectCommand([command, ...args]: string[]) {
     localServers: local,
     servers: others,
     message: open.length
-      ? `Les agents lancés dans ce projet et ses worktrees peuvent explorer ${open.join(' · ')}. Aucune reconnexion n’est nécessaire. Retrait avec ${commandName()} reset.`
+      ? `Les agents lancés dans ce projet et ses worktrees peuvent explorer ${open.join(' · ')}. Chaque crawl s’ajoute à l’historique de Sillage Native. Aucune reconnexion n’est nécessaire. Retrait avec ${commandName()} reset.`
       : `Aucun site autorisé pour ce projet. Les agents ne voient que la démonstration. Autorisation avec ${commandName()} site https://example.org, ou ${commandName()} server localhost pour les serveurs de ce Mac.`,
   }
 }

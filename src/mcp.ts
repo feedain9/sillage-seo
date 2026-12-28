@@ -123,7 +123,7 @@ export async function createMcpServer(
 
   function summary() {
     const grant = session.sync()
-    const { source, id, before } = session.capture()
+    const { source, id, current, before } = session.capture()
     const servers = project?.access().servers
     let saved: number | null = null
     let notice = session.notice()
@@ -134,12 +134,13 @@ export async function createMcpServer(
         notice ??= missing
       } catch (error) {
         // L’historique est facultatif. L’agent peut toujours explorer le site.
-        notice = (error as Error).message
+        notice ??= (error as Error).message
       }
     }
     return {
       source,
       ...(id ? { audit: id } : {}),
+      ...(current.agent ? { agent: current.agent } : {}),
       ...session.query().summary(),
       workspace: !!project,
       ...(project ? { project: project.name, savedAudits: saved } : {}),
@@ -273,7 +274,7 @@ export async function createMcpServer(
     }
     consult(
       'list_audits',
-      'Audits du site autorisé déjà enregistrés dans Sillage, du plus récent au plus ancien.',
+      'Audits du site autorisé enregistrés dans Sillage, du plus récent au plus ancien. agent nomme celui qui a lancé la visite, sinon elle vient de la personne.',
       pagination,
       (q) => {
         const origin = granted()

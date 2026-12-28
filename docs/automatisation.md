@@ -6,7 +6,7 @@ Le planificateur fonctionne dans Sillage. La fenêtre doit rester ouverte, éven
 
 ## Lire les résultats
 
-Chaque visite terminée rejoint l’historique. **Ouvrir l’audit** mène au tableau. La comparaison automatique porte sur les nouveaux liens internes vers des 404, par rapport à la visite antérieure la plus récente de la même URL initiale et du même mode de rendu. Une référence manquante ou un résultat incomplet est signalé. Pour choisir une autre référence ou un autre contrôle, ouvrir **Comparer**.
+Chaque visite terminée rejoint l’historique. **Ouvrir l’audit** mène au tableau. La comparaison automatique porte sur les nouveaux liens internes vers des 404, par rapport à la dernière visite antérieure de la même URL initiale et du même mode de rendu, ou à une plus large si elle compte moins de la moitié des pages. Une référence manquante ou un résultat incomplet est signalé. Pour choisir une autre référence ou un autre contrôle, ouvrir **Comparer**.
 
 **Mettre en pause** suspend les prochaines échéances. **Réactiver** repart de la prochaine date future. **Supprimer** demande une confirmation et conserve les audits terminés. Pour effacer les audits, utiliser l’historique. Inversement, supprimer un audit n’arrête pas les futures visites du site.
 

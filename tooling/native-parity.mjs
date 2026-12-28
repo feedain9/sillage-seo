@@ -212,17 +212,31 @@ async function servers(send) {
   return visits
 }
 
-// Le premier audit d’un serveur ajoute une colonne à l’historique. Chaque moteur relit l’autre.
+// Le premier audit d’un serveur, puis celui d’un agent, ajoutent une colonne à l’historique. Chaque
+// moteur relit l’autre. L’application ne lit que des visites d’agents écrites par Node.
 async function servedHistory(dir, send, file) {
   const [local, other] = places
   const get = async (url) =>
-    url.endsWith('/robots.txt') ? { status: 404 } : { status: 200, body: '<title>Page</title>' }
+    url.endsWith('/robots.txt')
+      ? { status: 404 }
+      : { status: 200, body: '<title>Page</title><a href="/suite">Suite</a>' }
   const node = join(dir, 'serveurs-node.sqlite')
   const rows = (path) => withHistory(path, (h) => h.list().map((row) => ({ ...row })))
   const audits = []
-  for (const [minute, server] of [undefined, local, other, undefined, local].entries()) {
-    const data = await crawlWithTransport(home, get, { server })
-    audits.push({ ...data, created: `2026-12-26T10:0${minute}:00.000Z` })
+  const visits = [
+    [undefined],
+    [local],
+    [other],
+    [undefined],
+    [local],
+    [undefined, 'Claude Code'],
+    [local, 'Codex'],
+  ]
+  for (const [minute, [server, agent]] of visits.entries()) {
+    // Celles des agents s’arrêtent à une page sur deux.
+    const data = await crawlWithTransport(home, get, { server, limit: agent ? 1 : 20 })
+    const created = `2026-12-26T10:0${minute}:00.000Z`
+    audits.push({ ...data, created, ...(agent ? { agent } : {}) })
   }
   for (const data of audits) {
     const id = await send('archive', { data })
@@ -234,21 +248,37 @@ async function servedHistory(dir, send, file) {
       withHistory(file, (h) => h.read(id)),
       data,
     )
+    const links = linkCounts(node, id)
+    assert.deepEqual(links, data.agent ? {} : { navigation: 2 })
+    assert.deepEqual(linkCounts(file, id), links)
   }
+  const late = { ...audits.at(-1), created: '2026-12-26T10:07:00.000Z' }
+  audits.push(late)
+  for (const path of [node, file])
+    assert.equal(
+      withHistory(path, (h) => h.save(late)),
+      audits.length,
+    )
+  assert.deepEqual(await send('read', { id: audits.length }), late)
   const expected = rows(node)
   assert.deepEqual(
     expected.map((row) => row.server),
     audits.map((data) => data.server?.origin).reverse(),
   )
+  assert.deepEqual(
+    expected.map(({ agent, partial }) => [agent, partial]),
+    audits.map(({ agent }) => [agent, agent && true]).reverse(),
+  )
   assert.deepEqual(rows(file), expected)
   assert.deepEqual(await send('list'), expected)
   assert.deepEqual(await send('importList'), expected)
   for (const server of [undefined, local.origin, other.origin, 'http://localhost:4000'])
-    for (const before of [1, 2, 3, 4, 5, 6])
-      assert.equal(
-        await send('baseline', { seed: home, before, server }),
-        withHistory(node, (h) => h.baseline(home, false, before, server)) ?? null,
-      )
+    for (const before of [1, 2, 3, 4, 5, 6, 7, 8, 9])
+      for (const total of [2, 3])
+        assert.equal(
+          await send('baseline', { seed: home, before, server, total }),
+          withHistory(node, (h) => h.baseline(home, false, before, server, total)) ?? null,
+        )
 }
 
 async function sample(file, send) {

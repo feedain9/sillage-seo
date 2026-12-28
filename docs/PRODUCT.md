@@ -17,8 +17,8 @@ Les agents de code sont le second public. Ils lisent l’audit depuis le dépôt
 3. **Chaque constat montre sa preuve.** Une URL et une mesure que la personne peut ouvrir, jamais le texte du site.
 4. **Tout marche sans IA et sans compte.** Un modèle explique un résultat, il n’en est pas la source.
 5. **Les données restent sur le Mac.** Quand quelque chose part, la fenêtre dit vers qui. Voir [SECURITY.md](SECURITY.md).
-6. **Le même résultat partout.** La fenêtre, la ligne de commande, les agents et les rapports partagent les règles de `src/`. Les moteurs TypeScript et Rust relèvent les mêmes signaux. Une fonction absente d’un côté est annoncée dans le [guide des deux applications](native.md).
-7. **Un audit enregistré reste lisible.** Une nouvelle version ouvre les anciens historiques sans changer leurs identifiants, leurs dates ni leurs captures.
+6. **Le même résultat partout.** La fenêtre, la ligne de commande, les agents et les rapports partagent les règles de `src/`. Les moteurs TypeScript et Rust relèvent les mêmes signaux. Une fonction absente d’un côté est annoncée dans le [guide des deux applications](native.md). Un crawl demandé par un agent rejoint le même historique que les autres, sous le nom de l’agent.
+7. **Un audit enregistré reste lisible.** Une nouvelle version ouvre les anciens historiques sans changer leurs identifiants, leurs dates ni leurs captures. Sillage n’efface jamais de lui-même un audit lancé par la personne.
 8. **Le chemin court.** Lancer un crawl ou envoyer une question part sans confirmation. Seuls en demandent une la suppression, l’import de l’historique, l’envoi à Google et le premier accès d’un agent à un site ou à un serveur.
 
 ## Ce que Sillage ne fait pas
@@ -43,4 +43,3 @@ Les agents de code sont le second public. Ils lisent l’audit depuis le dépôt
 ## Où va Sillage
 
 - **Une seule application.** Sillage Native remplacera la version classique quand elle aura le rendu JavaScript, les mesures Google, le PDF et les visites planifiées. D’ici là, les deux restent publiées.
-- **Un seul historique.** Un crawl lancé par un agent y entrera, avec la mention de son origine. Aujourd’hui, il disparaît avec sa session.

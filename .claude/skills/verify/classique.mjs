@@ -182,6 +182,9 @@ export async function open(profile, shots) {
       )
       await sleep(200)
     },
+    agentHome() {
+      throw new Error('Les visites d’agents n’apparaissent que dans Sillage Native. Ajoute --native.')
+    },
     reply: (button) => prepare('answer', button),
     pick: (path) => prepare('file', resolve(path)),
     async events() {

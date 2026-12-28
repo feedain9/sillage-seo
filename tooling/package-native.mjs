@@ -28,7 +28,7 @@ const config = await json(join(desktop, 'tauri.conf.json'))
 const name = 'Sillage Native'
 const appName = name + '.app'
 const executable = 'sillage-native'
-const expected = '0.5.0-beta.5'
+const expected = '0.5.0-beta.6'
 if (
   config.productName !== name ||
   config.identifier !== 'org.sillage.native' ||
@@ -205,7 +205,7 @@ try {
   <key>CFBundleName</key><string>${name}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.5.0</string>
-  <key>CFBundleVersion</key><string>5005</string>
+  <key>CFBundleVersion</key><string>5006</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key><string>14.5</string>
   <key>NSHighResolutionCapable</key><true/>

@@ -73,6 +73,7 @@ Prendre les cas du changement. `site …` est une étape de scénario. `moteurs.
 | Adresses | `http://169.254.169.254/` | Refus, dans la fenêtre comme pour un agent |
 | Rendu JavaScript | Options du crawl, **Rendu JavaScript**, limite de 50 | 19 URL et « Titre créé par le script », malgré une page qui interroge son serveur sans fin |
 | Agents | `refuser`, puis `accepter` et chaque outil modifié | Aucune visite sans accord. L’outil échoue si le `jeton` de `/compte` apparaît |
+| Visites d’agents | Avec `--native`, `agent claude-code` trois fois, `agent codex-mcp-client {"limit":3}`, `agent codex-mcp-client {"url":"http://SITE/panne"}`, un crawl depuis la fenêtre, puis **Comparer** | Chaque visite s’affiche sous le nom de l’agent. Dès la troisième, seule la dernière est dépliée. Celle de `/panne` n’entre pas dans l’historique. La référence proposée est #3, pas celle de 3 pages |
 | Interface | `taille 1080x680`, les deux thèmes, `/hostile`, le long chemin d’`/archives`, `touche Entrée` et `Échap` | Le titre hostile reste du texte. Échap ferme un niveau par appui, puis Entrée rouvre le même écran. `photo` échoue si un contenu dépasse en largeur |
 | Suppression | Avec puis sans `répondre Supprimer` avant le clic | Sans réponse, rien n’est supprimé |
 | Format SQLite | `npm run build && node tooling/migration-smoke.mjs` | Un ancien profil s’ouvre sans perte |
@@ -89,7 +90,7 @@ Les outils ferment tout seuls ce qu’ils ont ouvert, même interrompus. Arrête
 
 ## Ce qui fait perdre du temps
 
-- `attendre` refuse un texte déjà affiché avant la dernière action. Prendre un texte plus précis, ou `voir`.
+- `attendre` refuse un texte déjà affiché avant la dernière action. Prendre un texte plus précis, ou `voir`. Les numéros d’audit, comme #5, ne s’affichent que dans **Comparer**.
 - Un compteur peut sauter des nombres. Écrire `attendre re=\b[3-9] / 20`, pas `attendre 5 / 20`.
 - La fenêtre native ne sait ni prendre de photo, ni changer de taille, ni répondre à une boîte de dialogue du système. Vérifier ces points dans la fenêtre classique, qui partage la même interface.
 - Deux `--native` lancés ensemble dans un même worktree se gênent pendant la construction.

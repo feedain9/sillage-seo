@@ -1,3 +1,4 @@
+import { validAgent } from './agents.ts'
 import { isGeo, searchEngines } from './geo.ts'
 import {
   htmlLanguage,
@@ -169,6 +170,7 @@ export function isCrawl(data: unknown): data is Crawl {
 
   if (data.javascript !== undefined && typeof data.javascript !== 'boolean') return false
   if (data.server !== undefined && !validServer(data.server)) return false
+  if (data.agent !== undefined && !validAgent(data.agent)) return false
   if (data.sitemap !== undefined) {
     const xml = data.sitemap
     if (

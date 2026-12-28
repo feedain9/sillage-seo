@@ -55,10 +55,13 @@ import { MapScreen } from './map.tsx'
 import type { Pending } from '../src/checkpoint.ts'
 import { mapLabels, type MapTab } from '../src/insight-chat.ts'
 import { ComparisonScreen } from './comparison.tsx'
+import { SavedAudits } from './history.tsx'
 import { checkByFilter, type Focus, type ChatReply } from '../src/comparison-chat.ts'
 import { failure as problemOf, partialReasons } from '../src/coverage.ts'
+import { opening } from '../src/reference.ts'
 import { accessNotes, servedBy } from '../src/technical-server.ts'
 import { mapping, typedUrl } from '../src/urls.ts'
+import { agentVisits } from '../src/agents.ts'
 import { audit, labels, keys, type Filter } from '../src/audit.ts'
 import type { Entry } from '../src/history.ts'
 import type { Page } from '../src/types.ts'
@@ -157,6 +160,15 @@ function PageLinks({
 function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>()
   const [entries, setEntries] = useState<Entry[]>([])
+  // Un agent ajoute ses visites depuis un autre processus. La lecture commencée en dernier l’emporte.
+  const reading = useRef(0)
+  async function refresh(list = api.list()) {
+    const turn = ++reading.current
+    const items = await list
+    if (turn === reading.current)
+      setEntries((shown) => (JSON.stringify(shown) === JSON.stringify(items) ? shown : items))
+    return items
+  }
   const [address, setAddress] = useState('')
   const [limit, setLimit] = useState(20)
   const [tools, setTools] = useState(false)
@@ -249,7 +261,8 @@ function App() {
       server: served && server?.origin,
     })
     setServedSite(served && new URL(seed).origin)
-    if (s.id && s.data.limit) setLimit(s.data.limit)
+    // Un agent vérifie parfois trois pages. Son plafond ne vaut pas pour la personne.
+    if (s.id && s.data.limit && !s.data.agent) setLimit(s.data.limit)
     setAddress(s.id ? s.data.seed : '')
     if (first) return
     view('all')
@@ -285,10 +298,7 @@ function App() {
       setNotice(errorText(error))
     } finally {
       setBusy(null)
-      void api
-        .list()
-        .then(setEntries)
-        .catch((e) => setNotice(errorText(e)))
+      void refresh().catch((e) => setNotice(errorText(e)))
     }
   }
   useEffect(() => {
@@ -296,12 +306,10 @@ function App() {
       .pending()
       .then(setPaused)
       .catch((e) => setNotice(errorText(e)))
-    void api
-      .list()
+    void refresh()
       .then((items) => {
-        setEntries(items)
         // Un audit demandé entre-temps passe avant.
-        if (!latest.current) void load(items[0]?.id ?? 0, true)
+        if (!latest.current) void load(opening(items)?.id ?? 0, true)
       })
       .catch((e) => setNotice(errorText(e)))
     const onKey = (e: KeyboardEvent) => {
@@ -314,16 +322,27 @@ function App() {
       }
     }
     window.addEventListener('keydown', onKey)
+    // Un échec est déjà signalé au démarrage. La lecture suivante le corrige.
+    const reread = () => void refresh().catch(() => {})
     const updated = () => {
       void api.schedule().then((jobs) => setAutomatic(jobs.some((j) => j.state === 'running')))
-      void api.list().then(setEntries)
+      reread()
     }
     const unsubscribe = api.onSchedule(updated)
     updated()
+    // Seule Sillage Native reçoit les visites des agents.
+    const timer = api.native && setInterval(() => document.hidden || reread(), 5000)
+    if (api.native) {
+      window.addEventListener('focus', reread)
+      document.addEventListener('visibilitychange', reread)
+    }
     const off = api.progress((total, url) => setProgress({ total, url }))
     return () => {
       unsubscribe()
       off()
+      clearInterval(timer)
+      window.removeEventListener('focus', reread)
+      document.removeEventListener('visibilitychange', reread)
       window.removeEventListener('keydown', onKey)
     }
   }, [])
@@ -382,7 +401,7 @@ function App() {
         : await api.scan(seed, limit, { ...config, server, sitemap: xml?.href })
       show(next)
       setNotice(problemOf(next.data) ?? '')
-      setEntries(await api.list())
+      await refresh()
     } catch (e) {
       setNotice(errorText(e) === 'Crawl suspendu.' ? '' : errorText(e))
     } finally {
@@ -444,10 +463,20 @@ function App() {
     }
   }
   async function remove(id: number) {
-    const after = await api.remove(id)
-    setEntries(after)
-    if (id === snapshot?.id && !after.some((e) => e.id === id)) await load(after[0]?.id ?? 0)
+    try {
+      const after = await api.remove(id)
+      if (id === snapshot?.id && !after.some((e) => e.id === id)) await load(opening(after)?.id ?? 0)
+      await refresh()
+    } catch (e) {
+      setNotice(errorText(e))
+    }
   }
+  // Les visites d’agents en trop s’effacent, même celle qui est affichée. Une visite tout juste finie
+  // manque aussi à la liste, mais aucune n’est plus récente.
+  const erased =
+    !!snapshot?.id &&
+    !entries.some(({ id }) => id === snapshot.id) &&
+    entries.some(({ id }) => id > snapshot.id)
   const filters = ['all', 'broken', 'redirects', 'noindex', 'robots', 'failed'] as const
   const column = (f: Filter) => (
     <button key={f} className={'navitem ' + (f === filter ? 'chosen' : '')} onClick={() => view(f)}>
@@ -716,37 +745,13 @@ function App() {
               {busy === 'import' ? 'Import en cours…' : 'Importer les audits'}
             </button>
           )}
-          {entries.map((item) => (
-            <div key={item.id} className={'saved ' + (snapshot?.id === item.id ? 'chosen' : '')}>
-              <button
-                disabled={!!busy}
-                onClick={() => load(item.id)}
-                title={item.seed + (item.server ? ' · servi par ' + item.server : '')}
-              >
-                <strong>{new URL(item.seed).host}</strong>
-                <small>
-                  {new Date(item.created).toLocaleString('fr-FR', {
-                    month: 'short',
-                    day: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}{' '}
-                  · {item.total} URL
-                </small>
-                {servedBy(item.seed, item.server) && (
-                  <small>sur {servedBy(item.seed, item.server)}</small>
-                )}
-              </button>
-              <button
-                title="Supprimer l’audit"
-                aria-label="Supprimer l’audit"
-                disabled={!!busy}
-                onClick={() => remove(item.id)}
-              >
-                <Trash2 size={14} />
-              </button>
-            </div>
-          ))}
+          <SavedAudits
+            entries={entries}
+            current={snapshot?.id}
+            busy={!!busy}
+            open={(id) => void load(id)}
+            remove={(id) => void remove(id)}
+          />
         </div>
         <div className="local">
           <ShieldCheck size={16} />
@@ -832,6 +837,7 @@ function App() {
         <div className="subtitle">
           {snapshot?.id === 0 ? 'Site fictif · Données de démonstration' : data?.seed}
           {served ? ' · Servi par ' + data?.server?.origin : ''}
+          {data?.agent ? ' · Via ' + data.agent : ''}
           {data?.javascript ? ' · Rendu JavaScript' : ''}
           {data?.sitemap ? ' · Sitemap XML' : ''}
         </div>
@@ -839,6 +845,15 @@ function App() {
           <div className="partialReasons">
             <AlertCircle size={13} />
             <span>Analyse partielle{partialReasons(data) ? ' · ' + partialReasons(data) : ''}</span>
+          </div>
+        )}
+        {erased && (
+          <div className="partialReasons">
+            <AlertCircle size={13} />
+            <span>
+              Cet audit n’est plus dans l’historique. Sillage garde les {agentVisits} dernières visites
+              d’agents. Ouvres-en un autre pour poser une question, le comparer ou l’exporter.
+            </span>
           </div>
         )}
         {limits.length > 0 && (

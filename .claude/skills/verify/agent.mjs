@@ -1,11 +1,9 @@
 // Joue un agent relié au serveur MCP du code présent, dans un projet et un dossier personnel vides.
 // Les étapes se lisent sur l’entrée standard, une par ligne. Voir SKILL.md.
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { join } from 'node:path'
+import { connect } from './client.mjs'
 import { commands, secret, startSite } from './site.mjs'
 
 const help = `<outil> [arguments JSON]     ! <outil> [arguments JSON]   le serveur doit refuser
@@ -15,7 +13,6 @@ site <commande de site.mjs>
 SITE vaut l’adresse du site fictif, sans http. Après site, écrire :
 ${commands}`
 
-const cli = resolve(import.meta.dirname, '../../../src/cli.ts')
 const steps = readFileSync(0, 'utf8')
   .split('\n')
   .map((line) => line.trim())
@@ -24,23 +21,17 @@ const home = realpathSync(mkdtempSync(join(tmpdir(), 'sillage-agent-')))
 // Une commande trop longue est souvent arrêtée de l’extérieur. Rien ne doit rester derrière elle.
 process.on('exit', () => rmSync(home, { recursive: true, force: true }))
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => process.exit(130))
-const project = join(home, 'projet')
-mkdirSync(join(project, '.git'), { recursive: true })
 
 const site = await startSite()
-const client = new Client(
-  { name: 'essai', version: '1.0' },
-  { capabilities: { elicitation: { form: {} } } },
-)
 let answer
 let surprise
-client.setRequestHandler(ElicitRequestSchema, ({ params }) => {
+const client = await connect(home, 'essai', (message) => {
   const action = answer ?? 'decline'
   if (!answer) surprise = 'Cette autorisation n’était pas prévue. Ajoute accepter ou refuser avant.'
   answer = undefined
-  console.log(`  autorisation demandée → ${action}\n    ${params.message.replaceAll('\n', '\n    ')}`)
-  if (params.message.includes(secret)) surprise = 'Cette demande montre le jeton de /compte.'
-  return { action }
+  console.log(`  autorisation demandée → ${action}\n    ${message.replaceAll('\n', '\n    ')}`)
+  if (message.includes(secret)) surprise = 'Cette demande montre le jeton de /compte.'
+  return action
 })
 
 let last = ''
@@ -67,11 +58,6 @@ async function call(name, json, refused) {
 }
 
 try {
-  const env = { HOME: home, TMPDIR: home, PATH: '/usr/bin:/bin' }
-  const args = [cli, 'mcp', '--workspace']
-  await client.connect(
-    new StdioClientTransport({ command: process.execPath, args, env, cwd: project, stderr: 'inherit' }),
-  )
   if (!steps.length) {
     for (const { name, description } of (await client.listTools()).tools)
       console.log(`${name} · ${description}`)

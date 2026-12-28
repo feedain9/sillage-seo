@@ -18,6 +18,7 @@
 | Couleurs des deux thèmes, police, `--rail` | Le début de [`ui.css`](../desktop/ui.css) |
 | Boutons `.primary`, `.export` et `.toolbar`, champs, tableau, badges | [`ui.css`](../desktop/ui.css) |
 | Maillage, comparaison, GEO, audit technique, Google, rapports | Un `.tsx` et un `.css` du même nom dans `desktop/`, `map`, `comparison`, `geo`, `technical`, `google` et `report` |
+| Liste de l’historique, visites d’agents repliées | [`history.tsx`](../desktop/history.tsx), avec ses styles dans `ui.css` |
 | Écran **Outils**, ses onglets et la planification | [`workspace.tsx`](../desktop/workspace.tsx) |
 | Chat et menu des modèles | [`ui.tsx`](../desktop/ui.tsx), [`model-picker.tsx`](../desktop/model-picker.tsx), [`chat-menu.css`](../desktop/chat-menu.css) |
 | Échap dans un écran, saisie gardée après sa fermeture | [`use-escape.ts`](../desktop/use-escape.ts), [`use-draft.ts`](../desktop/use-draft.ts) |

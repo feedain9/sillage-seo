@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { agentVisits } from '../src/agents.ts'
 import { createMcpServer } from '../src/mcp.ts'
 import { auditRules, thresholds } from '../src/technical-rules.ts'
 import { directory, memory } from './mcp-client.ts'
@@ -27,6 +28,14 @@ test('Les documents annoncent le bon nombre de contrôles', () => {
     const found = [...read(path).matchAll(/(\d+) contrôles/g)].map(([, n]) => Number(n))
     assert.deepEqual([...new Set(found)], [count], path)
   }
+})
+
+test('docs/mcp.md annonce le bon nombre de crawls d’agents gardés', () => {
+  const kept = [...section(read('docs/mcp.md'), 'Retrouver ses crawls').matchAll(/(\d+) derniers/g)]
+  assert.deepEqual(
+    kept.map(([, n]) => Number(n)),
+    [agentVisits, agentVisits],
+  )
 })
 
 test('docs/audit.md donne les seuils du code', () => {

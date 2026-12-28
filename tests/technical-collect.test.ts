@@ -263,7 +263,7 @@ test('un fichier en panne n’arrête pas la visite. Le budget, un arrêt et des
   let files = 0
   const read = (
     reply: (n: number) => Awaited<ReturnType<Transport>>,
-    { finish, robots }: { finish?: AbortSignal; robots?: string } = {},
+    { finish, robots, limit }: { finish?: AbortSignal; robots?: string; limit?: number } = {},
   ) => {
     files = 0
     return crawlWithTransport(
@@ -274,7 +274,7 @@ test('un fichier en panne n’arrête pas la visite. Le budget, un arrêt et des
         if (key === 'robots.txt' && robots) return { status: 200, body: robots }
         return key.endsWith('.png') ? reply(++files) : { status: 404 }
       },
-      { resources: true, finish },
+      { resources: true, finish, limit },
     )
   }
   const counts = (data: Crawl) => data.pages.map(({ resources: r }) => [r!.used.length, r!.unchecked])
@@ -324,6 +324,17 @@ test('un fichier en panne n’arrête pas la visite. Le budget, un arrêt et des
   )
   assert.deepEqual(counts(stopped), [[7, 491]])
   assert.deepEqual(stopped.reasons, ['stopped'])
+  // Même sans page suivante, les fichiers qui manquent rendent la visite incomplète.
+  const last = new AbortController()
+  const cut = await read(
+    () => {
+      last.abort()
+      return { status: 200 }
+    },
+    { finish: last.signal, limit: 1 },
+  )
+  assert.deepEqual(counts(cut), [[1, 497]])
+  assert.deepEqual(cut.reasons, ['limit', 'stopped'])
 })
 
 test('un statut hors norme est gardé tel quel et l’audit reste enregistrable', async () => {

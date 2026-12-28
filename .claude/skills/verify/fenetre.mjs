@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
+import { connect } from './client.mjs'
 import { commands, startSite } from './site.mjs'
 
 const help = `cliquer <nom exact, ou css=sélecteur>     écrire <champ> = <valeur>
@@ -18,6 +19,8 @@ demandes [n]          ce que le site a reçu depuis la dernière fois. Plus de n
 taille <1080x680>                         relancer
 répondre <bouton de la prochaine boîte de dialogue du système>
 fichier <chemin à ouvrir dans le prochain sélecteur de fichier>
+agent <claude-code, codex-mcp-client…> [arguments JSON de crawl_site]
+                      visite demandée par un agent, dans un autre processus. Seulement avec --native
 SITE vaut l’adresse du site fictif, sans http. Après site, écrire :
 ${commands}`
 
@@ -122,6 +125,26 @@ const actions = {
   répondre: (value) => view.reply(value),
   fichier: (value) => view.pick(value),
   site: (value) => site.run(value),
+  async agent(value) {
+    const [, name, json = '{}'] = /^(\S+)(?: (\{.*\}))?$/.exec(value) ?? []
+    if (!name) throw new Error('Forme attendue · agent <client> [arguments JSON de crawl_site]')
+    const client = await connect(view.agentHome(), name, () => 'accept')
+    try {
+      const params = { url: site.url, ...JSON.parse(json) }
+      const { isError, content, structuredContent } = await client.callTool({
+        name: 'crawl_site',
+        arguments: params,
+      })
+      if (isError) throw new Error(content[0].text)
+      const { state, audit, pages, notice } = structuredContent
+      if (state !== 'done') throw new Error('Visite encore en cours. Réduis limit.')
+      return [`${pages} URL`, audit, notice].filter(Boolean).join(' · ')
+    } finally {
+      await client.close()
+      // La personne revient à Sillage. Cachée, la fenêtre d’essai ne relit pas l’historique seule.
+      await view.focus()
+    }
+  },
   async relancer() {
     await leave()
     view = await open(profile, shots)

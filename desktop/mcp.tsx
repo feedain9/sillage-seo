@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { agentVisits } from '../src/agents.ts'
 import { quote } from '../src/shell.ts'
 import type { Snapshot } from './bridge.ts'
 import { CopyAction } from './copy-action.tsx'
@@ -111,6 +112,11 @@ function ProjectSite({ paths, id }: { paths: Paths; id: number }) {
         L’agent peut alors explorer cette seule origine et lire ses audits enregistrés dans Sillage.
         Sans autorisation, il ne voit que la démonstration. Dans le même dossier, <code>status</code>{' '}
         affiche le choix et <code>reset</code> le retire. L’effet est immédiat.
+      </p>
+      <p>
+        {api.native
+          ? `Chaque crawl d’un agent s’ajoute à ton historique, sous son nom. Sillage garde les ${agentVisits} derniers de chaque site en ligne, et les ${agentVisits} derniers sur l’ensemble des serveurs.`
+          : 'Chaque crawl d’un agent s’ajoute à l’historique de Sillage Native. Cette version ne l’affiche pas.'}
       </p>
       <p>
         Un serveur local ou une préproduction demande un accord séparé, au premier crawl. Pour

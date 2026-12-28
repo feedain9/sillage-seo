@@ -34,9 +34,9 @@ const SCHEMA: &str = "
         PRIMARY KEY (audit_id, source, target, kind)) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS links_by_target ON audit_links(audit_id, target, kind);
     PRAGMA user_version=2;";
-// La colonne arrive avec le premier audit d’un serveur. Les autres historiques restent lisibles
-// par une version antérieure, qui prendrait sinon ce serveur pour le site en ligne.
-const SERVER: &str = "ALTER TABLE audit_metadata ADD COLUMN server TEXT; PRAGMA user_version=3;";
+// Chaque colonne arrive avec le premier audit qui en a besoin, toujours dans cet ordre. Les autres
+// historiques restent lisibles par une version antérieure de Sillage.
+const COLUMNS: [(&str, i64); 2] = [("server", 3), ("agent", 4)];
 
 fn database_error(error: rusqlite::Error) -> String {
     use rusqlite::ErrorCode::*;
@@ -106,7 +106,7 @@ fn version(db: &Connection) -> Result<i64> {
 // Refuse other SQLite documents (including the crawl queue) before creating any objects.
 fn schema(db: &Connection, import: bool) -> Result<i64> {
     let version = version(db)?;
-    if version > 3 {
+    if version > 4 {
         return Err(VERSION.into());
     }
     let mut objects = db
@@ -131,6 +131,9 @@ fn schema(db: &Connection, import: bool) -> Result<i64> {
             }
             ("table", "audit_metadata") if version == 3 => {
                 "audit_id:1,rules_version:0,url_limit:0,truncated:0,reasons:0,server:0"
+            }
+            ("table", "audit_metadata") if version == 4 => {
+                "audit_id:1,rules_version:0,url_limit:0,truncated:0,reasons:0,server:0,agent:0"
             }
             ("table", "audit_links") if version > 1 => "audit_id:1,source:2,target:3,kind:4",
             ("index", "links_by_target") if version > 1 => continue,
@@ -161,7 +164,7 @@ fn schema(db: &Connection, import: bool) -> Result<i64> {
         }
         tables += 1;
     }
-    if !matches!((version, tables), (0 | 1, 1) | (2 | 3, 3)) {
+    if !matches!((version, tables), (0 | 1, 1) | (2..=4, 3)) {
         return Err(INVALID.into());
     }
     Ok(version)
@@ -220,6 +223,13 @@ fn valid_server(value: &Value) -> bool {
         && value.get("declared").is_none_or(|v| v == true)
 }
 
+/// Agent qui a demandé la visite. Même règle que validAgent dans src/agents.ts.
+fn valid_agent(value: &Value) -> bool {
+    value.as_str().is_some_and(|name| {
+        (1..=64).contains(&name.encode_utf16().count()) && !name.contains(char::is_control)
+    })
+}
+
 // Ensure untrusted imports can be consumed by the page table, filters and link graph.
 fn validate(data: &Value) -> Result<(&str, &[Value])> {
     let seed = data["seed"].as_str().ok_or(INVALID)?;
@@ -234,6 +244,7 @@ fn validate(data: &Value) -> Result<(&str, &[Value])> {
         || data.get("created").is_some_and(|v| !v.is_string())
         || data.get("javascript").is_some_and(|v| !v.is_boolean())
         || data.get("server").is_some_and(|v| !valid_server(v))
+        || data.get("agent").is_some_and(|v| !valid_agent(v))
         || data
             .get("reasons")
             .is_some_and(|v| !v.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
@@ -303,6 +314,24 @@ fn validate(data: &Value) -> Result<(&str, &[Value])> {
     Ok((seed, pages))
 }
 
+fn tag(db: &Connection, id: i64, column: &str, value: &str) -> Result<()> {
+    for (name, added) in COLUMNS {
+        if version(db)? < added {
+            let add = format!(
+                "ALTER TABLE audit_metadata ADD COLUMN {name} TEXT; PRAGMA user_version={added};"
+            );
+            db.execute_batch(&add).map_err(database_error)?;
+        }
+        if name == column {
+            break;
+        }
+    }
+    let update = format!("UPDATE audit_metadata SET {column}=? WHERE audit_id=?");
+    db.execute(&update, params![value, id])
+        .map_err(database_error)?;
+    Ok(())
+}
+
 fn index(db: &Connection, id: i64, data: &Value) -> Result<()> {
     let metadata = "INSERT INTO audit_metadata(audit_id,rules_version,url_limit,truncated,reasons)
                     VALUES(?,?,?,?,?)";
@@ -318,12 +347,11 @@ fn index(db: &Connection, id: i64, data: &Value) -> Result<()> {
     )
     .map_err(database_error)?;
     if let Some(server) = data["server"]["origin"].as_str() {
-        if version(db)? < 3 {
-            db.execute_batch(SERVER).map_err(database_error)?;
-        }
-        let tag = "UPDATE audit_metadata SET server=? WHERE audit_id=?";
-        db.execute(tag, params![server, id])
-            .map_err(database_error)?;
+        tag(db, id, "server", server)?;
+    }
+    // Les visites d’agents se passent des liens, comme dans src/history.ts.
+    if let Some(agent) = data["agent"].as_str() {
+        return tag(db, id, "agent", agent);
     }
     let insert = "INSERT INTO audit_links(audit_id,source,target,kind)
                   VALUES(?,?,?,?) ON CONFLICT DO NOTHING";
@@ -376,13 +404,21 @@ pub fn archive(path: &Path, data: &Value) -> Result<i64> {
     })
 }
 
-/// Audits et serveur exploré, absent avant la version 3 du schéma.
-fn audits(db: &Connection) -> Result<&'static str> {
-    Ok(if version(db)? < 3 {
-        "(SELECT *,NULL AS server FROM audits)"
-    } else {
-        "(SELECT audits.*,server FROM audits LEFT JOIN audit_metadata ON audit_id=id)"
-    })
+/// Audits et ce que l’historique en sait. Une colonne encore absente vaut NULL.
+fn audits(db: &Connection) -> Result<String> {
+    let version = version(db)?;
+    if version < 2 {
+        let none = "NULL AS truncated,NULL AS server,NULL AS agent";
+        return Ok(format!("(SELECT *,{none} FROM audits)"));
+    }
+    let known = COLUMNS.map(|(name, added)| {
+        let absent = if version < added { "NULL AS " } else { "" };
+        format!("{absent}{name}")
+    });
+    Ok(format!(
+        "(SELECT audits.*,truncated,{} FROM audits LEFT JOIN audit_metadata ON audit_id=id)",
+        known.join(",")
+    ))
 }
 
 fn entries(db: &Connection, import: bool) -> Result<Value> {
@@ -390,7 +426,10 @@ fn entries(db: &Connection, import: bool) -> Result<Value> {
     // gets a fresh id even when the crawl predates the existing local audits.
     let order = if import { "" } else { "created DESC," };
     let source = audits(db)?;
-    let sql = format!("SELECT id,seed,created,total,server FROM {source} ORDER BY {order}id DESC");
+    let sql = format!(
+        "SELECT id,seed,created,total,server,agent,COALESCE(truncated,0) FROM {source}
+         ORDER BY {order}id DESC"
+    );
     let mut statement = db.prepare(&sql).map_err(database_error)?;
     let rows = statement
         .query_map([], |r| {
@@ -400,8 +439,13 @@ fn entries(db: &Connection, import: bool) -> Result<Value> {
                 "created":r.get::<_,String>(2)?,
                 "total":r.get::<_,i64>(3)?,
             });
-            if let Some(server) = r.get::<_, Option<String>>(4)? {
-                entry["server"] = server.into();
+            for (column, name) in [(4, "server"), (5, "agent")] {
+                if let Some(value) = r.get::<_, Option<String>>(column)? {
+                    entry[name] = value.into();
+                }
+            }
+            if r.get(6)? {
+                entry["partial"] = true.into();
             }
             Ok(entry)
         })
@@ -469,9 +513,12 @@ pub struct Series<'a> {
     pub javascript: bool,
     /// Serveur exploré à la place du site en ligne.
     pub server: Option<&'a str>,
+    /// Nombre de pages lues par la visite.
+    pub total: i64,
 }
 
-/// Dernier audit du site en ligne. À défaut, l’audit précédent du même serveur.
+/// Dernier audit du site en ligne. À défaut, l’audit précédent du même serveur. Un audit qui compte moins
+/// de la moitié des pages passe après les autres, comme dans src/reference.ts.
 pub fn baseline(path: &Path, series: &Series, before: i64) -> Result<Option<i64>> {
     local(path, |db| {
         let source = audits(db)?;
@@ -479,16 +526,19 @@ pub fn baseline(path: &Path, series: &Series, before: i64) -> Result<Option<i64>
             "SELECT id FROM {source} WHERE id < ? AND seed=?
              AND COALESCE(json_extract(snapshot,'$.javascript'),0)=?
              AND (server IS NULL OR server=?)
-             ORDER BY server IS NOT NULL,id DESC LIMIT 1"
+             ORDER BY server IS NOT NULL,total*2 < ?,id DESC LIMIT 1"
         );
         let Series {
             seed,
             javascript,
             server,
+            total,
         } = series;
-        db.query_row(&sql, params![before, seed, javascript, server], |r| {
-            r.get(0)
-        })
+        db.query_row(
+            &sql,
+            params![before, seed, javascript, server, total],
+            |r| r.get(0),
+        )
         .optional()
         .map_err(database_error)
     })
@@ -506,16 +556,19 @@ pub fn previous(path: &Path, series: &Series, before: i64) -> Result<Option<i64>
              )
              AND COALESCE(json_extract(snapshot,'$.javascript'),0)=?3
              AND (server IS NULL OR server=?4)
-             ORDER BY server IS NOT NULL,created DESC,id DESC LIMIT 1"
+             ORDER BY server IS NOT NULL,total*2 < ?5,created DESC,id DESC LIMIT 1"
         );
         let Series {
             seed,
             javascript,
             server,
+            total,
         } = series;
-        db.query_row(&sql, params![before, seed, javascript, server], |r| {
-            r.get(0)
-        })
+        db.query_row(
+            &sql,
+            params![before, seed, javascript, server, total],
+            |r| r.get(0),
+        )
         .optional()
         .map_err(database_error)
     })
@@ -577,6 +630,7 @@ mod tests {
             seed,
             javascript,
             server: None,
+            total: 0,
         }
     }
     const DATE: &str = "2026-03-08T10:20:30.000Z";
@@ -921,6 +975,77 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_visit_is_named_and_a_short_one_is_the_last_choice() {
+        let tmp = Temp::new();
+        let near = "http://localhost:3000";
+        // Le premier audit d’un agent peut suivre ceux du site seul, ou celui d’un serveur.
+        for (name, earlier) in [("site", None), ("serveur", Some(near))] {
+            let path = tmp.0.join(name);
+            let mut data = sample();
+            let two = data["pages"].clone();
+            let mut third = two[0].clone();
+            third["url"] = json!(format!("{SEED}nouveau"));
+            third["links"] = json!([]);
+            data["pages"].as_array_mut().unwrap().push(third);
+            data["created"] = json!("2026-03-01T10:20:30.000Z");
+            data["truncated"] = json!(false);
+            if let Some(origin) = earlier {
+                data["server"] = json!({"origin": origin, "network": "local"});
+            }
+            let own = archive(&path, &data).unwrap();
+            // Coupée ou allée au bout, une visite plus courte se choisit de la même façon.
+            let cut = earlier.is_none();
+            data["pages"] = two;
+            data["created"] = json!("2026-03-02T10:20:30.000Z");
+            data["truncated"] = json!(cut);
+            data["agent"] = json!("Claude Code");
+            let agent = archive(&path, &data).unwrap();
+            let db = Connection::open(&path).unwrap();
+            assert_eq!(version(&db).unwrap(), 4);
+            for entries in [list(&path).unwrap(), import_list(&path).unwrap()] {
+                assert_eq!(entries[0]["agent"], "Claude Code");
+                assert_eq!(entries[0].get("partial").is_some(), cut);
+                assert_eq!(entries[0]["server"], json!(earlier));
+                assert!(entries[1].get("agent").is_none() && entries[1].get("partial").is_none());
+            }
+            assert_eq!(read(&path, agent).unwrap()["agent"], "Claude Code");
+            let links = |id| {
+                let count = "SELECT count(*) FROM audit_links WHERE audit_id=?";
+                db.query_row(count, [id], |r| r.get::<_, i64>(0)).unwrap()
+            };
+            assert_eq!((links(own), links(agent)), (2, 0));
+            // Deux pages en couvrent la moitié de quatre, pas de cinq.
+            for (total, expected) in [(4, agent), (5, own)] {
+                data["created"] = json!(format!("2026-03-1{total}T10:20:30.000Z"));
+                let last = archive(&path, &data).unwrap();
+                let series = Series {
+                    server: earlier,
+                    total,
+                    ..online(SEED, false)
+                };
+                for search in [baseline, previous] {
+                    assert_eq!(search(&path, &series, last).unwrap(), Some(expected));
+                }
+                remove(&path, last).unwrap();
+            }
+        }
+        let path = tmp.0.join("noms");
+        let named = |agent: Value| {
+            let mut data = sample();
+            data["agent"] = agent;
+            archive(&path, &data)
+        };
+        for name in ["x", &"é".repeat(64), &"🐸".repeat(32)] {
+            assert!(named(json!(name)).is_ok(), "{name}");
+        }
+        let long = "🐸".repeat(33);
+        for name in ["", "a\nb", "a\u{85}b", &long] {
+            assert_eq!(named(json!(name)).unwrap_err(), INVALID, "{name}");
+        }
+        assert_eq!(named(Value::Null).unwrap_err(), INVALID);
+    }
+
+    #[test]
     fn rollback_and_refusal_of_unknown_files() {
         let tmp = Temp::new();
         let path = tmp.0.join("audit.sqlite");
@@ -933,7 +1058,7 @@ mod tests {
         assert!(fail.is_err());
         assert_eq!(list(&path).unwrap(), json!([]));
         let db = Connection::open(&path).unwrap();
-        db.execute_batch("PRAGMA user_version = 4;").unwrap();
+        db.execute_batch("PRAGMA user_version = 5;").unwrap();
         assert_eq!(archive(&path, &sample()).unwrap_err(), VERSION);
         assert_eq!(import_list(&path).unwrap_err(), VERSION);
         db.execute_batch("PRAGMA user_version = 2; CREATE TABLE foreign_data(id INTEGER);")

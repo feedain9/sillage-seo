@@ -1,5 +1,12 @@
 # Historique des versions
 
+## Sillage Native 0.5.0-beta.6 · 28 décembre 2026
+
+- **Les crawls des agents dans l’historique.** Un crawl demandé à Claude Code, à Codex ou à un autre agent apparaît dans la fenêtre en quelques secondes, avec le nom de l’agent. Il s’ouvre, se compare et se supprime comme les autres. À partir de trois visites d’agents de suite sur un même site, seule la dernière reste dépliée. Le [guide](docs/mcp.md#retrouver-ses-crawls) précise ce qui est enregistré.
+- **Un historique qui ne grossit pas sans fin.** Sillage garde les 20 dernières visites d’agents de chaque site en ligne, et les 20 dernières sur l’ensemble des serveurs. Il n’efface jamais de lui-même une visite lancée dans la fenêtre, ni un audit complet que seules de petites vérifications ont suivi.
+- **Une petite vérification ne sert plus de référence.** Un audit qui compte moins de la moitié des pages à comparer passe après les plus larges, dans la fenêtre, dans le chat et pour les agents. C’est aussi le cas d’un audit fait pendant une panne du site. À l’ouverture, Sillage affiche lui aussi l’audit complet plutôt que les trois pages vérifiées par un agent.
+- **Mise à niveau.** Un site déjà autorisé pour un projet le reste. Ses prochains crawls seront enregistrés. Dès le premier, la bêta 5 ne peut plus ouvrir l’historique. Une session d’agent déjà ouverte garde l’ancienne version. En ouvrir une nouvelle.
+
 ## Sillage Native 0.5.0-beta.5 · 27 décembre 2026
 
 - **Vérifier avant la mise en ligne.** Sillage explore un serveur de développement ou une préproduction, puis compare le résultat au site en ligne. Il suffit de saisir `localhost:3000` dans la fenêtre, de le demander à un agent ou d’ajouter `--server` en ligne de commande. Les pages gardent l’adresse du site. Les contrôles qui dépendent de l’hébergement passent en « inconnu ». Le [guide](docs/serveurs.md) détaille les règles et les limites.

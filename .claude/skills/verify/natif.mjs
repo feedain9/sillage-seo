@@ -2,7 +2,7 @@
 // sont donc rejoués dans la page, sur un élément visible, actif et que rien ne recouvre.
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { constants, existsSync, readFileSync } from 'node:fs'
+import { constants, existsSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs'
 import { cp, mkdir, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -230,6 +230,17 @@ export async function open(profile) {
     },
     photo: absent('Photo'),
     resize: absent('Taille'),
+    /** Dossier personnel d’un agent qui écrit dans l’historique de cette fenêtre. */
+    agentHome() {
+      const home = join(profile, 'agent')
+      const support = join(home, 'Library/Application Support')
+      if (!existsSync(support)) {
+        mkdirSync(support, { recursive: true })
+        symlinkSync(join(folder, 'db'), join(support, 'org.sillage.native'))
+      }
+      return home
+    },
+    focus: () => run(() => void dispatchEvent(new Event('focus'))),
     reply: absent('Boîte de dialogue du système'),
     pick: absent('Sélecteur de fichier'),
     async events() {

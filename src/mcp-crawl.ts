@@ -3,6 +3,7 @@ import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/proto
 import type { ServerNotification, ServerRequest } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { startUrl, type locate } from './address.ts'
+import { agentName } from './agents.ts'
 import { result } from './mcp-schema.ts'
 import type { Job, Session } from './mcp-session.ts'
 import { shell } from './shell.ts'
@@ -37,6 +38,7 @@ type Extra = RequestHandlerExtra<ServerRequest, ServerNotification>
 const answerTime = 10 * 60 * 1000
 const moved = 'L’autorisation de ce projet a changé entre-temps. Relis audit_summary, puis recommence.'
 const files = `plus ${maxResources} images, CSS et JavaScript si leur contrôle est demandé`
+const kept = 'Chaque crawl s’ajoutera à l’historique de Sillage Native.'
 const address = (description: string) => z.string().min(1).max(4096).optional().describe(description)
 
 /** Seuls outils qui touchent au réseau. La personne choisit le site et chaque serveur. */
@@ -71,7 +73,7 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
         ? ` Ce site remplacera ${current.origin}, qui ne sera plus autorisé.`
         : ''
     return ask(
-      `Autoriser Sillage à explorer ${origin} pour le projet ${project.name}, ${maxPages} URL au plus par crawl, ${files} ? Les agents de ce projet pourront aussi lire les audits de ce site enregistrés sur ce Mac.${replaced}`,
+      `Autoriser Sillage à explorer ${origin} pour le projet ${project.name}, ${maxPages} URL au plus par crawl, ${files} ? Les agents de ce projet pourront aussi lire les audits de ce site enregistrés sur ce Mac. ${kept}${replaced}`,
       `${origin} avec ${maxPages} URL`,
       `site ${shell(origin)} --max-pages ${maxPages}`,
       extra,
@@ -90,7 +92,7 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
   function askServer({ origin, network }: Server, maxPages: number, extra: Extra) {
     if (network === 'local' && unowned(new URL(origin)))
       return ask(
-        `Autoriser les agents du projet ${project?.name} à explorer les serveurs web de ce Mac avec Sillage ? L’accord vaut pour tous les ports, car chaque worktree a le sien. Ils pourront donc interroger n’importe quel service web ouvert sur ce Mac, ${maxProjectPages} URL au plus par crawl.`,
+        `Autoriser les agents du projet ${project?.name} à explorer les serveurs web de ce Mac avec Sillage ? L’accord vaut pour tous les ports, car chaque worktree a le sien. Ils pourront donc interroger n’importe quel service web ouvert sur ce Mac, ${maxProjectPages} URL au plus par crawl. ${kept}`,
         'les serveurs de ce Mac',
         'server localhost',
         extra,
@@ -101,7 +103,7 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
       public: `la préproduction ${origin}`,
     }[network]
     return ask(
-      `Autoriser Sillage à explorer ${place} pour le projet ${project?.name}, ${maxPages} URL au plus par crawl, ${files} ?`,
+      `Autoriser Sillage à explorer ${place} pour le projet ${project?.name}, ${maxPages} URL au plus par crawl, ${files} ? ${kept}`,
       `${origin} avec ${maxPages} URL`,
       `server ${shell(origin)} --max-pages ${maxPages}`,
       extra,
@@ -226,7 +228,7 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
   server.registerTool(
     'crawl_site',
     {
-      description: `Sur demande explicite, explore ${scope}. Une requête toutes les 500 ms au plus, sans délai sur ce Mac, HTML initial, robots.txt respecté. Rend la main avant une minute. Si state vaut running, continue avec crawl_status. Remplace l’audit actif en mémoire, sans l’enregistrer.`,
+      description: `Sur demande explicite, explore ${scope}. Une requête toutes les 500 ms au plus, sans délai sur ce Mac, HTML initial, robots.txt respecté. Rend la main avant une minute. Si state vaut running, continue avec crawl_status. ${project ? 'L’audit devient l’audit actif et s’ajoute à l’historique de Sillage Native, où la personne le retrouve.' : 'Remplace l’audit actif en mémoire, sans l’enregistrer.'}`,
       annotations,
       inputSchema: z.strictObject({
         url: address('Page de départ, sans paramètres. Par défaut, l’accueil du site autorisé.'),
@@ -252,8 +254,9 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
       const grant = session.sync()
       session.idle()
       const { origin, url, server: served, sitemap } = await target(input, grant)
+      const agent = agentName(server.server.getClientVersion())
       const visit = (limit: number, server?: Server) =>
-        follow(session.start({ url, server, sitemap, limit, resources }), extra)
+        follow(session.start({ url, server, sitemap, limit, resources, agent }), extra)
       const visitServer = async (origin: string, named?: boolean) => {
         const { server, pages } = await admit(origin, { url, limit }, extra, grant, named)
         return visit(pages, server)

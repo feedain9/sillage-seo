@@ -1,7 +1,9 @@
-import { existsSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { History } from './history.ts'
+import { closest } from './reference.ts'
 import { isCrawl } from './snapshot.ts'
 import type { Crawl } from './types.ts'
 
@@ -17,8 +19,12 @@ export type SavedAudit = {
   truncated: boolean | null
   /** Serveur exploré à la place du site en ligne. */
   server?: string
+  /** Agent qui a demandé la visite. Absent pour celles de la personne. */
+  agent?: string
   app: App
 }
+const store = (home: string, app: App) =>
+  join(home, 'Library', 'Application Support', folders[app], 'sillage.sqlite')
 
 // Ne pas ouvrir History ici. Son constructeur migre les anciennes bases.
 function readOnly<T>(path: string, work: (db: DatabaseSync) => T): T {
@@ -31,15 +37,17 @@ function readOnly<T>(path: string, work: (db: DatabaseSync) => T): T {
   }
 }
 
-// Les bases 0.1 n’ont pas de métadonnées. Le serveur n’y figure qu’à partir du premier concerné.
-function metadata(db: DatabaseSync) {
+// Audits et ce que l’historique en sait. Les bases 0.1 n’ont pas de métadonnées. Le serveur et l’agent
+// n’y figurent qu’à partir du premier audit concerné. visited est le serveur qu’un agent a exploré.
+function known(db: DatabaseSync) {
   const columns = db.prepare("SELECT name FROM pragma_table_info('audit_metadata')").all()
   const has = (name: string) => columns.some((column) => column.name === name)
   const read = (name: string) => (has(name) ? name : 'NULL AS ' + name)
-  return {
-    fields: ['url_limit', 'truncated', 'server'].map(read).join(', '),
-    join: columns.length ? 'LEFT JOIN audit_metadata ON audit_id = audits.id' : '',
-  }
+  const fields = ['url_limit', 'truncated', 'server', 'agent'].map(read).join(', ')
+  const join = columns.length ? 'LEFT JOIN audit_metadata ON audit_id = audits.id' : ''
+  return `(SELECT *, CASE WHEN agent IS NOT NULL AND server IS NOT NULL
+      THEN json_extract(snapshot, '$.server') END AS visited
+    FROM (SELECT audits.*, ${fields} FROM audits ${join}))`
 }
 
 // Avec root, un audit d’un autre site est traité comme absent, sans lire sa capture.
@@ -72,15 +80,41 @@ export function readHistory(path: string, id: number, beforeId?: number) {
   }
 }
 
-/** Audits enregistrés d’une seule origine, dans les deux applications. Aucune écriture. */
-export function savedHistory(origin: string, home = homedir()) {
+/**
+ * Ajoute la visite d’un agent à l’historique de Sillage Native, même si l’application est ouverte ou
+ * n’a jamais servi. Celui de Sillage classique n’est jamais modifié.
+ */
+export function saveVisit(crawl: Crawl, home = homedir()) {
+  const path = store(home, 'native')
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  // SQLite créerait un fichier lisible par les autres comptes du Mac.
+  closeSync(openSync(path, 'a', 0o600))
+  const history = new History(path)
+  try {
+    return 'native-' + history.save(crawl)
+  } finally {
+    history.close()
+  }
+}
+
+type Origin = Pick<Crawl, 'agent' | 'server'>
+
+/**
+ * Audits enregistrés d’une seule origine, dans les deux applications. Aucune écriture. Ceux que readable
+ * refuse passent pour absents.
+ */
+export function savedHistory(
+  origin: string,
+  home = homedir(),
+  readable: (audit: Origin) => boolean = () => true,
+) {
   const root = origin + '/'
   const stores = (Object.keys(folders) as App[])
-    .map((app) => ({
-      app,
-      path: join(home, 'Library', 'Application Support', folders[app], 'sillage.sqlite'),
-    }))
+    .map((app) => ({ app, path: store(home, app) }))
     .filter(({ path }) => existsSync(path))
+  type Row = Record<string, unknown>
+  const shown = ({ agent, visited }: Row) =>
+    !visited || readable({ agent: String(agent), server: JSON.parse(String(visited)) })
 
   /** notice nomme l’application dont l’historique n’a pas pu être lu. */
   function list(): { audits: SavedAudit[]; notice?: string } {
@@ -88,16 +122,16 @@ export function savedHistory(origin: string, home = homedir()) {
     const failed: App[] = []
     for (const { app, path } of stores) {
       try {
-        const rows = readOnly(path, (db) => {
-          const { fields, join } = metadata(db)
-          return db
+        const rows = readOnly(path, (db) =>
+          db
             .prepare(
-              `SELECT id, seed, created, total, ${fields} FROM audits ${join}
+              `SELECT id, seed, created, total, url_limit, truncated, server, agent, visited
+               FROM ${known(db)}
                WHERE substr(seed, 1, length(?1)) = ?1 ORDER BY created DESC, id DESC LIMIT 500`,
             )
-            .all(root)
-        })
-        for (const row of rows) {
+            .all(root),
+        )
+        for (const row of rows.filter(shown)) {
           // Un audit importé dans Sillage Native existe dans les deux bases.
           const key = JSON.stringify([row.seed, row.created, row.total, row.server])
           if (audits.has(key)) continue
@@ -109,6 +143,7 @@ export function savedHistory(origin: string, home = homedir()) {
             limit: row.url_limit === null ? null : Number(row.url_limit),
             truncated: row.truncated === null ? null : !!row.truncated,
             ...(row.server ? { server: String(row.server) } : {}),
+            ...(row.agent ? { agent: String(row.agent) } : {}),
             app,
           })
         }
@@ -128,6 +163,12 @@ export function savedHistory(origin: string, home = homedir()) {
     }
   }
 
+  function take(db: DatabaseSync, id: number) {
+    const crawl = load(db, id, root)
+    if (!readable(crawl)) throw new Error()
+    return crawl
+  }
+
   function open(id: string, beforeId?: string) {
     const locate = (value: string) => {
       const [, app, n] = /^(native|classic)-([1-9]\d{0,15})$/.exec(value) ?? []
@@ -138,7 +179,7 @@ export function savedHistory(origin: string, home = homedir()) {
     const read = (value: string) => {
       const { path, n } = locate(value)
       try {
-        return readOnly(path, (db) => load(db, n, root))
+        return readOnly(path, (db) => take(db, n))
       } catch {
         throw new Error('Audit introuvable. Reprends un identifiant de list_audits.')
       }
@@ -149,28 +190,28 @@ export function savedHistory(origin: string, home = homedir()) {
     return { current, before: previous(path, current, n) }
   }
 
-  // La référence automatique suit les mêmes règles que l’application. Le site en ligne passe
-  // avant tout. À défaut, un serveur se compare à son propre audit précédent.
+  // La référence automatique est choisie comme dans l’application. Voir pickReference.
   function previous(path: string, current: Crawl, n = Number.MAX_SAFE_INTEGER) {
     try {
       return readOnly(path, (db) => {
-        const { fields, join } = metadata(db)
-        const row = db
+        const rows = db
           .prepare(
-            `SELECT id FROM (SELECT id, seed, created, snapshot, ${fields} FROM audits ${join})
+            `SELECT id, agent, visited FROM ${known(db)}
              WHERE seed = ?1 AND (created < ?2 OR (created = ?2 AND id < ?3))
                AND COALESCE(json_extract(snapshot, '$.javascript'), 0) = ?4
                AND (server IS NULL OR server = ?5)
-             ORDER BY server IS NOT NULL, created DESC, id DESC LIMIT 1`,
+             ORDER BY server IS NOT NULL, total * 2 < ?6, created DESC, id DESC`,
           )
-          .get(
+          .all(
             current.seed,
             current.created ?? '',
             n,
             Number(!!current.javascript),
             current.server?.origin ?? null,
+            current.pages.length,
           )
-        return row ? load(db, Number(row.id), root) : undefined
+        const row = rows.find(shown)
+        return row ? take(db, Number(row.id)) : undefined
       })
     } catch {
       // Un ancien audit illisible ne doit pas empêcher d’ouvrir celui qui est demandé.
@@ -180,10 +221,8 @@ export function savedHistory(origin: string, home = homedir()) {
   /** Meilleure référence enregistrée pour un crawl qui vient de finir. */
   function reference(current: Crawl) {
     const found = stores.flatMap(({ path }) => previous(path, current) ?? [])
-    const online = (crawl: Crawl) => Number(!crawl.server)
-    return found.sort(
-      (a, b) => online(b) - online(a) || (b.created ?? '').localeCompare(a.created ?? ''),
-    )[0]
+    found.sort((a, b) => (b.created ?? '').localeCompare(a.created ?? ''))
+    return closest(current, found)
   }
   return { list, open, reference }
 }
