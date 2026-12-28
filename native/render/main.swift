@@ -26,10 +26,16 @@ struct Order: Decodable {
   let resource: Resource?
 }
 
+/// Demande d’une page. Le moteur choisit les en-têtes qu’il transmet au site.
+struct Ask: Encodable {
+  let url: String
+  let headers: [String: String]
+}
+
 /// Une seule valeur par ligne.
 struct Message: Encodable {
   var ready: Bool?
-  var ask: String?
+  var ask: Ask?
   var html: String?
   var failed: String?
 }
@@ -43,7 +49,8 @@ let policy = [
   // Ni boîte de dialogue, ni impression, ni téléchargement.
   "sandbox allow-scripts allow-same-origin",
   "default-src 'none'",
-  "script-src 'self' 'unsafe-inline'",
+  // Alpine et les gabarits de Vue fabriquent leur code avec eval. Il n’a pas plus de droits que le leur.
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
   "connect-src 'self'",
   "style-src 'unsafe-inline'",
   "img-src data:",
@@ -58,6 +65,8 @@ let maxOutput = 2 * 1024 * 1024
 let live = /^\/(?:browser-sync|socket\.io|sockjs-node|__webpack_hmr|_next\/webpack-hmr)(?:\/|$)/
 let readable =
   /^(?:text|application)\/(?:javascript|ecmascript|x-javascript|json|plain|[a-z0-9.+-]+\+json)$/
+/// Ces demandes préparent la page suivante. Elles ne changent rien à celle-ci.
+let prefetches = ["Sec-Purpose", "Purpose", "Next-Router-Prefetch"]
 /// Au-delà, un chemin redemandé est une interrogation régulière, et un ralentissement revient tout seul, comme
 /// celui d’un carrousel. Ils ne retiennent plus la lecture.
 let maxRepeats = 3
@@ -159,14 +168,15 @@ let refusal = imp_implementationWithBlock(refuse)
 @MainActor final class Rendering: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKUIDelegate {
   private struct Request {
     let task: WKURLSchemeTask
-    let url: URL
+    /// Un script lit des données, qui peuvent être un morceau de page. Sinon, la page charge un script.
+    let data: Bool
     /// Interrogation régulière du serveur. Elle ne retient pas la lecture.
     let poll: Bool
   }
 
   private let page: Page
   private let address: URL
-  private let read: (URL) async -> Resource
+  private let read: (URLRequest) async -> Resource
   private let web: WKWebView
   private let stage: Stage
   private var waiting: [Request] = []
@@ -187,7 +197,7 @@ let refusal = imp_implementationWithBlock(refuse)
   private var problem: String?
   private var loaded: CheckedContinuation<Void, Error>?
 
-  init(_ page: Page, rules: WKContentRuleList, read: @escaping (URL) async -> Resource) throws {
+  init(_ page: Page, rules: WKContentRuleList, read: @escaping (URLRequest) async -> Resource) throws {
     // URL(string:) réécrit certains caractères. La page verrait alors une autre adresse.
     guard
       let address = NSURL(absoluteURLWithDataRepresentation: Data(page.url.utf8), relativeTo: nil) as URL?,
@@ -291,11 +301,10 @@ let refusal = imp_implementationWithBlock(refuse)
 
   func webView(_ web: WKWebView, start task: any WKURLSchemeTask) {
     let header = { task.request.value(forHTTPHeaderField: $0) ?? "" }
+    let destination = header("Sec-Fetch-Dest")
     guard active, let url = task.request.url, task.request.httpMethod == "GET", sameOrigin(url),
-      ["", "script", "empty"].contains(header("Sec-Fetch-Dest")),
-      header("Accept") != "text/event-stream",
-      // Une prélecture prépare la page suivante. Elle ne change rien à celle-ci.
-      header("Sec-Purpose").isEmpty
+      ["", "script", "empty"].contains(destination), header("Accept") != "text/event-stream",
+      prefetches.allSatisfy({ header($0).isEmpty })
     else { return send(nil, to: task) }
     let path = url.path(percentEncoded: true)
     guard path.prefixMatch(of: live) == nil else { return send(nil, to: task) }
@@ -305,7 +314,7 @@ let refusal = imp_implementationWithBlock(refuse)
       return send(nil, to: task)
     }
     asked[path, default: 0] += 1
-    let request = Request(task: task, url: url, poll: asked[path]! > maxRepeats)
+    let request = Request(task: task, data: destination == "empty", poll: asked[path]! > maxRepeats)
     if !request.poll { touch() }
     waiting.append(request)
     next()
@@ -323,14 +332,15 @@ let refusal = imp_implementationWithBlock(refuse)
     current = request
     reading = true
     Task {
-      let resource = await read(request.url)
+      let resource = await read(request.task.request)
       reading = false
       if !request.poll { touch() }
       let body = resource.body ?? ""
       total += body.utf8.count
       let type = (resource.type ?? "").prefix { $0 != ";" }
         .trimmingCharacters(in: .whitespaces).lowercased()
-      let valid = resource.status == 200 && total <= page.bytes && type.wholeMatch(of: readable) != nil
+      let known = type.wholeMatch(of: readable) != nil || (request.data && type == "text/html")
+      let valid = resource.status == 200 && total <= page.bytes && known
       if !valid { fail("ressource") }
       if active, current?.task === request.task { send(valid ? (type, body) : nil, to: request.task) }
       current = nil
@@ -443,11 +453,11 @@ func listen() {
     }
   }
 
-  private func ask(_ url: URL) async -> Resource {
-    let address = String(url.absoluteString.prefix { $0 != "#" })
+  private func ask(_ request: URLRequest) async -> Resource {
+    let url = String(request.url!.absoluteString.prefix { $0 != "#" })
     return await withCheckedContinuation { continuation in
       answer = continuation
-      send(Message(ask: address))
+      send(Message(ask: Ask(url: url, headers: request.allHTTPHeaderFields ?? [:])))
     }
   }
 

@@ -1,5 +1,5 @@
-import type { Crawl, Page } from './types.ts'
 import type {
+  GoogleAudit,
   GoogleCommand,
   GoogleLab,
   GooglePeriod,
@@ -13,7 +13,7 @@ import type {
 export class GoogleError extends Error {}
 
 /** Un vrai serveur de développement porte souvent un nom en .test. Ses mesures seraient inventées. */
-export function isDemo({ seed, server }: Crawl) {
+export function isDemo({ seed, server }: GoogleAudit) {
   return !server && new URL(seed).hostname.replace(/\.$/, '').endsWith('.test')
 }
 
@@ -22,7 +22,7 @@ export function googlePeriod(today = Date.now()): GooglePeriod {
   return { start: day(30), end: day(3) }
 }
 
-export function eligiblePage(page: Page, seed: string) {
+export function eligiblePage(page: GoogleAudit['pages'][number], seed: string) {
   const url = URL.parse(page.url)
   return Boolean(
     url &&
@@ -113,7 +113,7 @@ export function parseGoogleCommand(value: unknown): GoogleCommand {
   throw new GoogleError('Commande Google invalide.')
 }
 
-export function validateGoogleRequest(data: Crawl, request: GoogleRequest) {
+export function validateGoogleRequest(data: GoogleAudit, request: GoogleRequest) {
   const seed = new URL(data.seed)
   if (request.gsc) {
     const prefix = URL.parse(request.gsc)
@@ -141,7 +141,7 @@ export function validateGoogleRequest(data: Crawl, request: GoogleRequest) {
   }
 }
 
-export function googlePreview(data: Crawl, req: GoogleRequest, service: boolean, key: boolean) {
+export function googlePreview(data: GoogleAudit, req: GoogleRequest, service: boolean, key: boolean) {
   const lines: string[] = []
   if (isDemo(data)) return 'Données fictives · Aucun envoi à Google.'
   if (req.gsc || req.ga4) {
@@ -178,7 +178,7 @@ export function googlePreview(data: Crawl, req: GoogleRequest, service: boolean,
   return lines.join('\n')
 }
 
-export function emptyGoogleReport(data: Crawl): GoogleReport {
+export function emptyGoogleReport(data: GoogleAudit): GoogleReport {
   return {
     demo: isDemo(data),
     rows: data.pages.map(({ url, status }, page) => ({ page, url, status })),
@@ -186,7 +186,7 @@ export function emptyGoogleReport(data: Crawl): GoogleReport {
   }
 }
 
-export function demoGoogleReport(data: Crawl, period = googlePeriod()): GoogleReport {
+export function demoGoogleReport(data: GoogleAudit, period = googlePeriod()): GoogleReport {
   if (!isDemo(data)) throw new GoogleError('Exemple disponible uniquement pour les domaines .test.')
   const report = emptyGoogleReport(data)
   let matched = 0

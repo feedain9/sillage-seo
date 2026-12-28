@@ -52,7 +52,7 @@ test('Sans site choisi, crawl_site demande l’accord de la personne et l’enre
   assert.equal(done.state, 'done')
   assert.equal(done.source, 'crawl')
   assert.equal(done.beforeAvailable, false)
-  assert.deepEqual(p.read(), { origin, maxPages: 100 })
+  assert.deepEqual(p.read(), { origin, maxPages: 100, scripts: true })
   assert.equal(messages.length, 3)
   assert.match(messages[2], /https:\/\/maison-orme\.test pour le projet site, 100 URL/)
   // L’accord suffit pour la suite. Un plafond plus haut demande une nouvelle réponse.
@@ -132,7 +132,7 @@ test('Changer de site attend la fin du crawl en cours et annonce le remplacement
   }
   await reject(client, 'crawl_site', other, /déjà en cours/)
   assert.match(messages[0], /Ce site remplacera https:\/\/maison-orme\.test, qui ne sera plus autorisé/)
-  assert.deepEqual(p.read(), { origin, maxPages: 40 })
+  assert.deepEqual(p.read(), { origin, maxPages: 40, scripts: true })
   assert.equal(site.calls[1].options.signal?.aborted, false)
   assert.equal((await call(client, 'crawl_status', { stop: true })).pages, 3)
 
@@ -141,7 +141,7 @@ test('Changer de site attend la fin du crawl en cours et annonce le remplacement
     p.site(origin, 1000)
   }
   await reject(client, 'crawl_site', other, /a changé entre-temps/)
-  assert.deepEqual(p.read(), { origin, maxPages: 1000 })
+  assert.deepEqual(p.read(), { origin, maxPages: 1000, scripts: true })
 
   answer = async () => {}
   assert.equal((await call(client, 'crawl_site', other)).state, 'running')
@@ -694,7 +694,7 @@ test('En ligne de commande, --crawl attend la fin de la visite avant de répondr
   await assert.rejects(cli('call', 'crawl_site', '--crawl'), /outil de consultation/)
   await assert.rejects(
     cli('call', 'audit_overview', '--resources'),
-    /--crawl \[--server \S+\] \[--resources\]/,
+    /--crawl \[--server \S+\] \[--javascript\] \[--resources\]/,
   )
   assert.equal(asked.length, 3)
   assert.doesNotMatch(JSON.stringify(lines.mock.calls.map((line) => line.arguments)), /historique/)

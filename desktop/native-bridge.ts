@@ -37,6 +37,7 @@ const native: Bridge = {
   native: true,
   importHistory: () => invoke('importHistory'),
   list: () => invoke('list'),
+  rendered: (seed) => invoke('rendered', seed),
   open: (id) => invoke('open', id),
   pending: () => invoke('pending'),
   scan,
@@ -73,9 +74,7 @@ const native: Bridge = {
     return []
   },
   onSchedule: () => () => {},
-  google: async () => {
-    throw new Error('Connecteurs Google disponibles dans Sillage classique.')
-  },
+  google: (...args) => invoke('google', ...args),
 }
 Object.defineProperty(window, 'sillage', { value: Object.freeze(native) })
 document.documentElement.dataset.runtime = 'tauri'

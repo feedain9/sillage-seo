@@ -66,7 +66,7 @@ env -u ELECTRON_RUN_AS_NODE node tooling/session-smoke.mjs dist/Sillage-darwin-a
 
 ## Vérifier les connecteurs
 
-`npm run test:desktop` utilise des profils jetables. Le parcours des sessions utilise deux exécutables fictifs. Il teste la sélection, l’absence de fenêtre de confirmation dans le chat, la reconnexion, le mode hors ligne et la persistance du choix. Le parcours Google simule l’import d’un jeton, l’annulation de la confirmation et les réponses des trois services. Le client MCP interroge le serveur compilé sur des données fictives. Les tests de routine ne demandent aucune génération à un modèle.
+`npm run test:desktop` utilise des profils jetables. Le parcours des sessions utilise deux exécutables fictifs. Il teste la sélection, l’absence de fenêtre de confirmation dans le chat, la reconnexion, le mode hors ligne et la persistance du choix. Le parcours Google simule l’import d’un jeton, l’annulation de la confirmation et les réponses des trois services. `npm run test:native` le rejoue dans la fenêtre native, avec un [Google simulé](tooling/google-fake.cjs). Le client MCP interroge le serveur compilé sur des données fictives. Les tests de routine ne demandent aucune génération à un modèle.
 
 Pour tester Ollama sur une machine disposant du modèle local `qwen2.5:0.5b`, lancer `SILLAGE_TEST_OLLAMA=1 node tooling/workspace-smoke.mjs` après la compilation. Ce test envoie une question fixe au modèle local sur les données de démonstration. Ne jamais utiliser un profil réel ni activer cette option sur un service non maîtrisé.
 
@@ -74,7 +74,7 @@ Pour tester Ollama sur une machine disposant du modèle local `qwen2.5:0.5b`, la
 
 Le script `npm run benchmark` reconstruit deux sites synthétiques de 1 000 et 10 000 URL. Il vérifie la reprise, l’intégrité du graphe et l’archivage. Comparer les résultats avec les [conditions de mesure](docs/performance.md). Un test de reprise après arrêt brutal utilise un processus enfant et une base jetable.
 
-Le rendu JavaScript existe deux fois, dans [`desktop/render.ts`](desktop/render.ts) pour Chromium et dans [`native/render/main.swift`](native/render/main.swift) pour WebKit. Une règle changée d’un côté se change de l’autre, avec sa page dans [`tooling/render-cases.ts`](tooling/render-cases.ts). `npm run test:desktop` et `npm run test:native` y jouent les mêmes pages.
+Le rendu JavaScript existe deux fois, dans [`desktop/render.ts`](desktop/render.ts) pour Chromium et dans [`native/render/main.swift`](native/render/main.swift) pour WebKit. Une règle changée d’un côté se change de l’autre, avec sa page dans [`tooling/render-cases.ts`](tooling/render-cases.ts). `npm run test:desktop` et `npm run test:native` y jouent les mêmes pages. Le dialogue avec WebKit existe deux fois lui aussi, dans [`crawl_render.rs`](native/src/crawl_render.rs) pour la fenêtre et dans [`webkit.ts`](src/webkit.ts) pour les agents et la ligne de commande.
 
 Les tests de bureau incluent un cycle complet de suspension, fermeture, redémarrage et reprise. Son transport fictif est injecté dans un répertoire temporaire par le test. Aucune option de l’application distribuée ne permet d’activer ce transport.
 

@@ -70,6 +70,13 @@ test('La référence est le site en ligne, puis un audit assez large, puis le pl
   )
   assert.equal(pick([{ total: 20, server: far }], near), undefined)
   assert.equal(pick([{ total: 20, server: near }]), undefined)
+  // Rien ne se compare entre une visite qui a exécuté les scripts et une autre. Mieux vaut un serveur.
+  const [read, executed] = [{ total: 20 }, { total: 20, javascript: true }]
+  assert.equal(pickReference([read, executed], executed), executed)
+  assert.equal(pickReference([executed, { ...read, javascript: false }], read)?.javascript, false)
+  assert.equal(pickReference([executed], read), undefined)
+  const local = { ...executed, server: near }
+  assert.equal(pickReference([read, local], local), local)
 })
 
 test('La vérification d’un agent ne remplace pas un audit plus parlant', () => {
@@ -122,7 +129,7 @@ test('Un audit sans référence en sert à ceux qui l’ont suivi', () => {
   const [near, far] = ['http://localhost:3000', 'http://localhost:4000']
   const seed = 'https://exemple.test/'
   // De la plus récente à la plus ancienne, numérotées comme dans l’historique.
-  const after = (id: number, visits: { seed?: string; server?: string }[]) => {
+  const after = (id: number, visits: { seed?: string; server?: string; javascript?: boolean }[]) => {
     const entries = visits.map((visit, i) => ({ id: visits.length - i, seed, total: 20, ...visit }))
     return followers(entries, id).map((entry) => entry.id)
   }
@@ -135,4 +142,8 @@ test('Un audit sans référence en sert à ceux qui l’ont suivi', () => {
   assert.deepEqual(after(1, [{ server: near }, {}]), [2])
   assert.deepEqual(after(1, [{ server: near }, {}, { server: near }]), [3])
   assert.deepEqual(after(2, [{ server: near }, { server: near }, { server: far }]), [3])
+  // Un audit plus ancien de l’autre mode ne compte pas, et ses visites non plus.
+  const javascript = true
+  assert.deepEqual(after(1, [{ javascript }, {}]), [])
+  assert.deepEqual(after(2, [{}, { javascript }, { javascript }, {}]), [3])
 })

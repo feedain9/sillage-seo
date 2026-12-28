@@ -307,15 +307,18 @@ fn location(base: &Url, reply: &Reply) -> Option<Url> {
         .then_some(url)
 }
 
-fn decode<'a>(bytes: &'a [u8], content_type: &str) -> Result<Cow<'a, str>, Error> {
+/// Jeu de caractères annoncé par une réponse. Rien si son nom est inconnu.
+fn charset(content_type: &str) -> Option<&'static Encoding> {
     static CHARSET: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"(?i)charset\s*=\s*["']?([a-z0-9_-]+)"#).unwrap());
-    let enc = match CHARSET.captures(content_type) {
-        Some(label) => {
-            Encoding::for_label_no_replacement(label[1].as_bytes()).ok_or(Error::Body)?
-        }
-        None => UTF_8,
-    };
+    match CHARSET.captures(content_type) {
+        Some(label) => Encoding::for_label_no_replacement(label[1].as_bytes()),
+        None => Some(UTF_8),
+    }
+}
+
+fn decode<'a>(bytes: &'a [u8], content_type: &str) -> Result<Cow<'a, str>, Error> {
+    let enc = charset(content_type).ok_or(Error::Body)?;
     let (text, _) = enc.decode_with_bom_removal(bytes);
     if text.len() > MAX_BODY {
         return Err(Error::Size);
@@ -503,7 +506,7 @@ pub fn scan(
         let find = |host: &str| lookup(host, cancelled);
         start::prepare(args, &find, |server, url| {
             let http = connect(&server)?;
-            let read = &mut |url: &Url, kind| http.get(url, kind, cancelled);
+            let read = &mut |url: &Url, kind: Kind| http.get(url, kind, cancelled);
             start::open(server, url, cancelled, read)
         })
     });
@@ -820,7 +823,7 @@ mod tests {
                 let mut opt = args();
                 opt[2]["sitemap"] = json!("https://site.test/map.xml");
                 let stop = Cell::new(false);
-                let read = &mut |url: &Url, _| {
+                let read = &mut |url: &Url, _: Kind| {
                     Ok(match url.path() {
                         "/robots.txt" => reply(404, ""),
                         "/" => reply(200, "<a href='/busy'></a><a href='/later'></a>"),
@@ -940,7 +943,7 @@ mod tests {
             (zip("<p>Coupé</p>")[..20].to_vec(), "fetch"),
             (b"<p>Pas du gzip</p>".to_vec(), "fetch"),
         ] {
-            let read = &mut |url: &Url, _| {
+            let read = &mut |url: &Url, _: Kind| {
                 Ok(match url.path() {
                     "/robots.txt" => reply(404, ""),
                     "/" => reply(200, "<a href='/lourde'></a>"),
@@ -1100,14 +1103,14 @@ mod tests {
             );
         });
         let mut calls = Vec::new();
-        let read = &mut |url: &Url, _| {
+        let read = &mut |url: &Url, _: Kind| {
             calls.push(url.path()[1..].to_owned());
             shared(site, url)
         };
         let data = simulate(None, Some(&start), &|| false, &mut |_, _| {}, read).unwrap();
         check(&data, &calls, expected);
         let plain = json!(["https://exemple.test/", 20, {"javascript": false}]);
-        let read = &mut |url: &Url, _| shared(site, url);
+        let read = &mut |url: &Url, _: Kind| shared(site, url);
         let data = simulate(None, Some(&plain), &|| false, &mut |_, _| {}, read).unwrap();
         assert!(data["pages"][0].get("resources").is_none());
     }
@@ -1128,7 +1131,7 @@ mod tests {
         ];
         for (status, requested, counts) in cases {
             let mut files = 0;
-            let read = &mut |url: &Url, kind| {
+            let read = &mut |url: &Url, kind: Kind| {
                 if kind == Kind::File {
                     files += 1;
                     return Ok(reply(status(files), ""));
@@ -1161,7 +1164,7 @@ mod tests {
         }
         // Un fichier interdit ou sans réponse n’interrompt pas une suite de refus.
         let mut files = 0;
-        let read = &mut |url: &Url, kind| {
+        let read = &mut |url: &Url, kind: Kind| {
             if kind == Kind::File {
                 files += 1;
                 return if files % 2 == 1 {
@@ -1186,7 +1189,7 @@ mod tests {
     #[test]
     fn retries_the_first_page_and_never_replaces_a_paused_job() {
         temp(|path| {
-            let fail = &mut |_: &Url, kind| {
+            let fail = &mut |_: &Url, kind: Kind| {
                 if kind == Kind::Resource {
                     Ok(reply(410, ""))
                 } else {
@@ -1232,7 +1235,7 @@ mod tests {
     #[test]
     fn a_status_outside_the_standard_range_is_kept_and_archived() {
         let option = json!([SEED, 20, {"javascript": false, "resources": true}]);
-        let read = &mut |url: &Url, _| {
+        let read = &mut |url: &Url, _: Kind| {
             Ok(match url.path() {
                 "/" => reply(200, "<script src='/a.js'></script><a href='/mur'></a>"),
                 "/robots.txt" => reply(404, ""),
@@ -1249,7 +1252,7 @@ mod tests {
     fn a_checkpoint_survives_without_its_wal_files() {
         temp(|path| {
             let stop = Cell::new(false);
-            let read = &mut |_: &Url, _| Ok(reply(200, "<a href='/second'>x</a>"));
+            let read = &mut |_: &Url, _: Kind| Ok(reply(200, "<a href='/second'>x</a>"));
             let paused = simulate(
                 Some(path),
                 Some(&args()),
@@ -1360,9 +1363,9 @@ mod tests {
             (Network::Private, true),
             (Network::Local, true),
         ] {
-            let mut read = |_: &Url, _| Ok(reply(200, &" ".repeat(MAX_BODY + 1)));
+            let mut read = |_: &Url, _: Kind| Ok(reply(200, &" ".repeat(MAX_BODY + 1)));
             let mut client = Transport::new(&mut read, &|| false, false, network);
-            assert_eq!(client.get(&start, Kind::Script).is_ok(), accepted);
+            assert_eq!(client.get(&start, Kind::Script(&[])).is_ok(), accepted);
             assert_eq!(client.get(&start, Kind::Html).unwrap_err(), Error::Size);
         }
     }
@@ -1371,7 +1374,7 @@ mod tests {
     fn applies_robots_delay_and_can_cancel_during_wait() {
         let start = Url::parse(SEED).unwrap();
         let calls = Cell::new(0);
-        let mut read = |_: &Url, _| {
+        let mut read = |_: &Url, _: Kind| {
             calls.set(calls.get() + 1);
             Ok(reply(200, "User-agent: *\nCrawl-delay: 2"))
         };

@@ -97,7 +97,7 @@ test('Un seul accord ouvre les serveurs de ce Mac, comparés à l’audit du sit
     assert.deepEqual([counts, from], [{ new: 0, persistent: 0, resolved: 1, unknown: 0 }, server])
   }
   assert.equal(messages.length, 1)
-  assert.deepEqual(p.access().servers, [{ network: 'local' }])
+  assert.deepEqual(p.access().servers, [{ network: 'local', scripts: true }])
   assert.equal(p.read()?.origin, site)
 })
 
@@ -213,7 +213,8 @@ test('Aucun nom public n’est cherché avant l’accord, et un réseau privé d
   assert.deepEqual([done.seed, done.server], [site + '/', preview])
   // Le nombre annoncé est celui qui est enregistré, même pour une visite plus courte.
   assert.match(messages[1], /, 100 URL au plus par crawl/)
-  assert.deepEqual(p.access().servers, [{ origin: preview, network: 'public', maxPages: 100 }])
+  const open100 = { maxPages: 100, scripts: true }
+  assert.deepEqual(p.access().servers, [{ origin: preview, network: 'public', ...open100 }])
   assert.deepEqual([messages.length, asked], [2, ['preprod.exemple.com']])
   // L’accord suffit ensuite. Un plafond plus haut ou une autre origine en demande un nouveau.
   await call(client, 'crawl_site', { server: preview })
@@ -230,7 +231,7 @@ test('Aucun nom public n’est cherché avant l’accord, et un réseau privé d
   assert.equal(p.access().servers.length, 1)
   replies.push('accept', 'accept')
   assert.equal((await call(client, 'crawl_site', inside)).server, inside.server)
-  assert.deepEqual(p.access().servers[1], { origin: inside.server, network: 'private', maxPages: 100 })
+  assert.deepEqual(p.access().servers[1], { origin: inside.server, network: 'private', ...open100 })
   // Si le même nom mène ensuite à ce Mac, l’ancien accord ne suffit plus.
   answers['interne.exemple.com'] = '127.0.0.1'
   await reject(client, 'crawl_site', inside, /refusée/)
@@ -255,7 +256,8 @@ test('Un nom de domaine qui mène à ce Mac n’est demandé qu’une fois, sans
   assert.equal(messages.length, 2)
   assert.match(messages[0], /la préproduction https:\/\/local\.exemple\.com pour .*, 100 URL/)
   assert.match(messages[1], /local\.exemple\.com, un nom qui mène à ce Mac.*, 100 URL/)
-  const named = { origin, network: 'local', maxPages: 100 }
+  const local = { network: 'local', scripts: true }
+  const named = { origin, ...local, maxPages: 100 }
   assert.deepEqual(p.access().servers, [named])
   for (const place of [{ server: origin }, { url: origin + '/tarifs' }])
     assert.equal((await call(client, 'crawl_site', place)).server, origin)
@@ -265,7 +267,7 @@ test('Un nom de domaine qui mène à ce Mac n’est demandé qu’une fois, sans
   assert.match(messages[2], /serveurs web de ce Mac/)
   await call(client, 'crawl_site', { server: origin, limit: 120 })
   assert.match(messages[3], /, 120 URL/)
-  assert.deepEqual(p.access().servers, [{ network: 'local' }, { ...named, maxPages: 120 }])
+  assert.deepEqual(p.access().servers, [local, { ...named, maxPages: 120 }])
 
   // Quand tous les serveurs de ce Mac sont déjà ouverts, seul le nom reste à accepter.
   const wide = project(t)
@@ -274,7 +276,7 @@ test('Un nom de domaine qui mène à ce Mac n’est demandé qu’une fois, sans
   const asked: string[] = []
   const other = await visitWith(wide, asked)
   for (let i = 0; i < 2; i++) await call(other, 'crawl_site', { server: origin })
-  assert.deepEqual([asked.length, wide.access().servers], [1, [{ network: 'local' }, named]])
+  assert.deepEqual([asked.length, wide.access().servers], [1, [local, named]])
 
   // Donné seul dans url, il passe d’abord pour un site en ligne. Il ne remplace pas celui du projet.
   const alone = project(t)
@@ -285,7 +287,10 @@ test('Un nom de domaine qui mène à ce Mac n’est demandé qu’une fois, sans
     assert.equal((await call(third, 'crawl_site', { url: origin + '/' })).server, origin)
   assert.equal(seen.length, 2)
   assert.match(seen[1], /un nom qui mène à ce Mac.*, 100 URL/)
-  assert.deepEqual(alone.access(), { site: { origin: site, maxPages: 400 }, servers: [named] })
+  assert.deepEqual(alone.access(), {
+    site: { origin: site, maxPages: 400, scripts: true },
+    servers: [named],
+  })
   // Choisi comme site avant cette version, il est reconnu à la visite suivante.
   alone.reset()
   alone.site(origin)

@@ -1327,6 +1327,7 @@ dependencies = [
  "ego-tree",
  "encoding_rs",
  "flate2",
+ "libc",
  "native-tls",
  "regex",
  "reqwest",

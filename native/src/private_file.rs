@@ -1,10 +1,28 @@
-//! Fichiers que la personne choisit d’enregistrer. Même contrat que src/private-file.ts.
+//! Fichiers que la personne choisit de lire ou d’enregistrer.
 use std::fs::{metadata, File, Metadata, OpenOptions, Permissions};
-use std::io::{ErrorKind, Result, Write};
+use std::io::{ErrorKind, Read, Result, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
-/// Écrire un fichier lisible par la personne seule, même s’il en remplace un plus ouvert.
+/// Lire un petit fichier de texte. Un lien, un tube, un dossier ou un fichier vide est refusé.
+pub fn read(path: &Path, limit: u64) -> Result<String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let mut text = String::new();
+    // Un octet de trop suffit à refuser, sans croire la taille annoncée.
+    if !file.metadata()?.is_file()
+        || file.take(limit + 1).read_to_string(&mut text)? == 0
+        || text.len() as u64 > limit
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    Ok(text)
+}
+
+/// Écrire un fichier lisible par la personne seule, même s’il en remplace un plus ouvert. Même
+/// contrat que src/private-file.ts.
 pub fn write(path: &Path, contents: &[u8]) -> Result<()> {
     let created = OpenOptions::new()
         .mode(0o600)
@@ -47,6 +65,29 @@ fn mine(file: &File) -> bool {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn only_a_small_regular_file_is_read() {
+        let id = std::process::id();
+        let folder = std::env::temp_dir().join(format!("sillage-lecture-{id}"));
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("acces.txt");
+        fs::write(&path, "jeton").unwrap();
+        assert_eq!(read(&path, 5).unwrap(), "jeton");
+        assert!(read(&path, 4).is_err());
+        let link = folder.join("lien");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        // Personne n’écrira dans ce tube. L’ouvrir sans précaution attendrait toujours.
+        let pipe = folder.join("tube");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        for refused in [&link, &pipe, &folder, &folder.join("absent")] {
+            assert!(read(refused, 5).is_err(), "{refused:?}");
+        }
+        fs::write(&path, "").unwrap();
+        assert!(read(&path, 5).is_err());
+        fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn a_replaced_file_does_not_keep_its_open_permissions() {

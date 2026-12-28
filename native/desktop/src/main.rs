@@ -1,9 +1,16 @@
+#[cfg_attr(feature = "test-webview", allow(dead_code))]
+mod dialogs;
 #[cfg(feature = "test-webview")]
 mod fixture;
+mod google;
 mod service;
-use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
+#[cfg(not(feature = "test-webview"))]
+use dialogs as host;
+#[cfg(feature = "test-webview")]
+use fixture as host;
+use google::Google;
 use serde_json::{json, Value};
-use service::{call, Job, Tasks};
+use service::{call, Job, Tasks, FAILED};
 use sillage_core::{crawl, history, insights, private_file};
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
@@ -11,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(feature = "test-webview")]
 use tauri::utils::config::BackgroundThrottlingPolicy;
-use tauri::{webview::NewWindowResponse, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{webview::NewWindowResponse, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 type Result<T> = std::result::Result<T, String>;
 const INVALID: &str = "Paramètres invalides.";
@@ -22,18 +29,6 @@ struct Paths {
     checkpoint: PathBuf,
 }
 
-fn confirm(message: &str, action: &str) -> bool {
-    // Put Cancel first. A default Return must never confirm deletion.
-    let result = MessageDialog::new()
-        .set_title("Sillage Native")
-        .set_description(message)
-        .set_buttons(MessageButtons::OkCancelCustom(
-            "Annuler".into(),
-            action.into(),
-        ))
-        .show();
-    result == MessageDialogResult::Custom(action.into())
-}
 fn id(value: &Value) -> Result<i64> {
     value
         .as_i64()
@@ -41,11 +36,7 @@ fn id(value: &Value) -> Result<i64> {
         .ok_or_else(|| "Audit invalide.".to_string())
 }
 fn save(text: &str, name: &str, extension: &str) -> Result<Value> {
-    let Some(path) = FileDialog::new()
-        .set_file_name(format!("{name}.{extension}"))
-        .add_filter(extension, [extension].as_slice())
-        .save_file()
-    else {
+    let Some(path) = host::save(name, extension) else {
         return Ok(Value::Bool(false));
     };
     if path.is_symlink() || path.extension().and_then(|v| v.to_str()) != Some(extension) {
@@ -54,6 +45,21 @@ fn save(text: &str, name: &str, extension: &str) -> Result<Value> {
     private_file::write(&path, text.as_bytes())
         .map_err(|_| "Écriture impossible. Choisis un autre nom ou un autre dossier.")?;
     Ok(Value::Bool(true))
+}
+/// Accès Google choisi par la personne. Son chemin ne va ni à la fenêtre, ni au service.
+fn access(key: bool) -> Result<Value> {
+    let selection = if key {
+        host::open("Clé API PageSpeed · fichier texte", &["txt", "key"])
+    } else {
+        let title = "Compte de service JSON ou jeton OAuth temporaire";
+        host::open(title, &["json", "txt"])
+    };
+    let Some(path) = selection else {
+        return Ok(Value::Null);
+    };
+    private_file::read(&path, 65536)
+        .map(Value::from)
+        .map_err(|_| "Choisis un fichier local lisible de 64 Kio maximum.".into())
 }
 
 impl Paths {
@@ -110,12 +116,10 @@ impl Paths {
         snapshot["data"] = data;
         Ok(snapshot)
     }
-    fn import(&self) -> Result<Value> {
-        let message = concat!(
-            "Copier les audits enregistrés dans Sillage classique ? Les originaux resteront intacts. ",
-            "Les réglages, les comptes et les tâches planifiées ne seront pas copiés."
-        );
-        if !confirm(message, "Importer") {
+    fn import(&self, window: &WebviewWindow) -> Result<Value> {
+        let question = "Copier les audits enregistrés dans Sillage classique ?";
+        let detail = "Les originaux resteront intacts. Les réglages, les comptes et les tâches planifiées ne seront pas copiés.";
+        if !host::confirm(window, question, detail, "Importer") {
             return Ok(Value::Null);
         }
         let items = history::import_list(&self.legacy)?;
@@ -133,20 +137,66 @@ impl Paths {
             .saturating_sub(size)))
     }
 
-    fn run(&self, tasks: &Tasks, op: &str, args: Value) -> Result<Value> {
+    fn ask(&self, job: &Job, google: &Google, args: Value) -> Result<Value> {
+        let n = id(&args[0])?;
+        let data = self.data(n)?;
+        let seed = data["seed"].as_str().ok_or(INVALID)?.to_owned();
+        let server = data["server"]["origin"].as_str().map(String::from);
+        let series = history::Series {
+            seed: &seed,
+            javascript: data["javascript"].as_bool().unwrap_or(false),
+            server: server.as_deref(),
+            total: data["pages"].as_array().ok_or(INVALID)?.len() as i64,
+        };
+        let mut request = json!({"op":"ask"});
+        request["args"] = args;
+        request["report"] = insights::insights(&data)?;
+        request["google"] = google.report(n);
+        request["data"] = data;
+        let response = call(&self.resources, job, request, &|event, _| match event {
+            "previous" => self.previous(n, &series),
+            _ => Err(FAILED.into()),
+        });
+        if job.cancelled() {
+            return Ok(json!({
+                "failure": { "kind": "cancelled", "message": "Demande arrêtée." }
+            }));
+        }
+        response
+    }
+    fn google(&self, window: &WebviewWindow, google: &Google, args: Value) -> Result<Value> {
+        let n = id(&args[0])?;
+        let answer = |event: &str, value: Value| match event {
+            "read" => access(value == true),
+            "confirm" => {
+                let question = "Envoyer ces demandes à Google ?";
+                let detail = value.as_str().ok_or(FAILED)?;
+                Ok(host::confirm(window, question, detail, "Envoyer à Google").into())
+            }
+            "save" => {
+                let part = |i: usize| value[i].as_str().ok_or(FAILED);
+                save(part(0)?, part(1)?, part(2)?)
+            }
+            _ => Err(FAILED.into()),
+        };
+        google.run(
+            n,
+            &args[1],
+            || self.data(n),
+            |job, request| call(&self.resources, job, request, &answer),
+        )
+    }
+
+    fn run(&self, window: &WebviewWindow, state: &State, op: &str, args: Value) -> Result<Value> {
         if !args.is_array() || args.to_string().len() > 128 * 1024 {
             return Err(INVALID.into());
         }
-        let simple = |action: &str, params: Value| {
-            call(
-                self,
-                &Job::default(),
-                action,
-                params,
-                Value::Null,
-                Value::Null,
-            )
+        let State { tasks, google, .. } = state;
+        let serve = |request: Value| {
+            let refuse = |_: &str, _| Err(FAILED.into());
+            call(&self.resources, &Job::default(), request, &refuse)
         };
+        let simple = |op: &str, args: Value| serve(json!({"op":op,"args":args}));
         match op {
             "progress" => Ok(tasks.progress()),
             "stop" => {
@@ -156,11 +206,12 @@ impl Paths {
                 Ok(Value::Null)
             }
             "list" => history::list(&self.db),
+            "rendered" => history::rendered(&self.db, args[0].as_str().ok_or(INVALID)?),
             "open" => {
                 let n = id(&args[0])?;
                 self.snapshot(n, self.data(n)?)
             }
-            "importHistory" => tasks.exclusive(|_| self.import()),
+            "importHistory" => tasks.exclusive(|_| self.import(window)),
             "pending" => crawl::pending(&self.checkpoint),
             "providers" | "modelCatalog" | "ollamaModels" => simple(op, args),
             "mcpPaths" => Ok(json!({
@@ -169,8 +220,9 @@ impl Paths {
                 "history": self.db
             })),
             "discard" => tasks.exclusive(|_| {
-                let prompt = "Supprimer la progression du crawl en pause ? Les audits archivés seront conservés.";
-                if !confirm(prompt, "Supprimer") {
+                let question = "Supprimer la progression du crawl en pause ?";
+                let detail = "Les audits terminés resteront disponibles.";
+                if !host::confirm(window, question, detail, "Supprimer") {
                     return Ok(Value::Bool(false));
                 }
                 self.clear()?;
@@ -178,17 +230,20 @@ impl Paths {
             }),
             "remove" => tasks.exclusive(|_| {
                 let n = id(&args[0])?;
-                let prompt = "Supprimer cet audit de Sillage Native ? Cette action est définitive et ne modifie aucun audit de Sillage classique.";
-                if n > 0 && confirm(prompt, "Supprimer") {
+                let question = "Supprimer cet audit de Sillage Native ?";
+                let detail =
+                    "Cette action est définitive et ne modifie aucun audit de Sillage classique.";
+                if n > 0 && host::confirm(window, question, detail, "Supprimer") {
                     history::remove(&self.db, n)?;
+                    google.forget(Some(n));
                 }
                 history::list(&self.db)
             }),
             "scan" | "resume" => tasks.exclusive(|job| {
                 let input = (op == "scan").then_some(&args);
-                #[cfg(feature="test-webview")]
+                #[cfg(feature = "test-webview")]
                 let data = fixture::scan(&self.renderer(), &self.checkpoint, input, job)?;
-                #[cfg(not(feature="test-webview"))]
+                #[cfg(not(feature = "test-webview"))]
                 let data = crawl::scan(
                     &self.renderer(),
                     &self.checkpoint,
@@ -203,15 +258,8 @@ impl Paths {
                 self.clear()?;
                 self.snapshot(n, data)
             }),
-            "ask" => tasks.exclusive(|job| {
-                let data = self.data(id(&args[0])?)?;
-                match call(self, job, op, args, data, Value::Null) {
-                    Err(_) if job.cancelled() => Ok(json!({
-                        "failure": { "kind": "cancelled", "message": "Demande arrêtée." }
-                    })),
-                    response => response,
-                }
-            }),
+            "ask" => tasks.exclusive(|job| self.ask(job, google, args)),
+            "google" => self.google(window, google, args),
             "export" => {
                 let data = self.data(id(&args[0])?)?;
                 let text = serde_json::to_string_pretty(&data).map_err(|_| INVALID)?;
@@ -221,17 +269,23 @@ impl Paths {
                 if args[2] != "html" {
                     return Err("Le PDF est disponible dans Sillage classique.".into());
                 }
-                let data = self.data(id(&args[0])?)?;
-                let text = call(self, &Job::default(), op, args, data, Value::Null)?;
-                save(text.as_str().ok_or(INVALID)?, "sillage-rapport", "html")
+                let mut request = json!({"op":op});
+                request["data"] = self.data(id(&args[0])?)?;
+                request["args"] = args;
+                save(
+                    serve(request)?.as_str().ok_or(INVALID)?,
+                    "sillage-rapport",
+                    "html",
+                )
             }
             "loadRule" => {
-                let selection = FileDialog::new().add_filter("JSON", &["json"]).pick_file();
-                let Some(path) = selection else { return Ok(Value::Null) };
-                if !path.is_file() || path.metadata().map_or(true, |m| m.len() > 65536) {
-                    return Err("Sélectionne un fichier JSON de 64 Kio maximum.".into());
-                }
-                let text = fs::read_to_string(path).map_err(|_| INVALID)?;
+                let Some(path) = host::open("Charger une règle Sillage", &["json"]) else {
+                    return Ok(Value::Null);
+                };
+                // Une règle peut être un lien vers celle d’un dépôt. Un accès Google, non.
+                let text = fs::canonicalize(path)
+                    .and_then(|path| private_file::read(&path, 65536))
+                    .map_err(|_| "Sélectionne un fichier JSON de 64 Kio maximum.")?;
                 simple(op, json!([text]))
             }
             "saveRule" => {
@@ -250,7 +304,11 @@ impl Paths {
                 if (old["created"].as_str(), a) >= (current["created"].as_str(), b) {
                     return Err(order.into());
                 }
-                let report = call(self, &Job::default(), op, args, current, old)?;
+                let mut request = json!({"op":op});
+                request["args"] = args;
+                request["data"] = current;
+                request["previous"] = old;
+                let report = serve(request)?;
                 if op == "differences" {
                     Ok(report)
                 } else {
@@ -262,6 +320,8 @@ impl Paths {
                 println!("{args}");
                 Ok(Value::Null)
             }
+            #[cfg(feature = "test-webview")]
+            "pilot" => fixture::pilot(window, &args),
             _ => Err("Commande inconnue.".into()),
         }
     }
@@ -270,12 +330,13 @@ impl Paths {
 struct State {
     paths: Paths,
     tasks: Tasks,
+    google: Google,
     _lock: fs::File,
 }
 
 #[tauri::command]
 async fn sillage(
-    window: tauri::WebviewWindow,
+    window: WebviewWindow,
     state: tauri::State<'_, Arc<State>>,
     op: String,
     args: Value,
@@ -284,7 +345,7 @@ async fn sillage(
         return Err("Origine non autorisée.".into());
     }
     let shared = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || shared.paths.run(&shared.tasks, &op, args))
+    tauri::async_runtime::spawn_blocking(move || shared.paths.run(&window, &shared, &op, args))
         .await
         .map_err(|_| "Opération interrompue.")?
 }
@@ -332,6 +393,7 @@ fn main() {
             app.manage(Arc::new(State {
                 paths,
                 tasks: Tasks::default(),
+                google: Google::default(),
                 _lock: guard,
             }));
             let builder =
@@ -366,7 +428,9 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
-                if let Some(job) = window.state::<Arc<State>>().tasks.active() {
+                let state = window.state::<Arc<State>>();
+                state.google.forget(None);
+                if let Some(job) = state.tasks.active() {
                     job.cancel()
                 }
             }

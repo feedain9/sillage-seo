@@ -203,6 +203,8 @@ test('automatic comparisons use the closest earlier visit of the same URL with t
     assert.equal(db.baseline(data.seed, false), second)
     assert.equal(db.baseline(data.seed + '?foo', false), undefined)
     assert.equal(db.baseline(data.seed, true, js), undefined)
+    assert.deepEqual(db.rendered(data.seed), [js])
+    assert.deepEqual(db.rendered(data.seed + '?foo'), [])
   } finally {
     db.close()
   }

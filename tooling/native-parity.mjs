@@ -16,7 +16,7 @@ import { History } from '../src/history.ts'
 import { insights } from '../src/insights.ts'
 import { lines } from '../src/lines.ts'
 import { buildRenderer } from './build-render.mjs'
-import { nativeRenderer } from './native-render.ts'
+import { webkit } from '../src/webkit.ts'
 
 const binary = resolve(import.meta.dirname, '../native/target/release/parity')
 const seed = 'https://parite.test/'
@@ -489,7 +489,7 @@ async function rendering(dir, server, i) {
     if (!site[url]) throw new Error('Aucune réponse')
     return site[url]
   }
-  const engine = nativeRenderer(program)
+  const engine = webkit(program)
   const node = (options) =>
     crawlWithTransport(home, get, { resources: true, server, render: engine.render, ...options })
   const args = [home, 20, { javascript: true, resources: true, server }]

@@ -459,7 +459,7 @@ mod tests {
                 let args = json!([SITE, 20, options]);
                 let down = Cell::new(true);
                 let calls = RefCell::new(Vec::new());
-                let read = &mut |url: &Url, _| {
+                let read = &mut |url: &Url, _: Kind| {
                     calls.borrow_mut().push(url.path().to_owned());
                     if down.get() && url.path() == lost {
                         return Err(Error::Gone);
@@ -514,7 +514,7 @@ mod tests {
             let options = json!({"javascript": false, "server": local, "sitemap": "http://127.0.0.1:3000/plan.xml"});
             let args = json!([SITE, 20, options]);
             let calls = RefCell::new(Vec::new());
-            let read = &mut |url: &Url, _| {
+            let read = &mut |url: &Url, _: Kind| {
                 calls.borrow_mut().push(url.to_string());
                 Ok(match url.path() {
                     "/robots.txt" => reply(404, ""),

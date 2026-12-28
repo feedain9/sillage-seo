@@ -1,12 +1,13 @@
 //! Rendu JavaScript facultatif. Un programme à part, native/render/main.swift, exécute la page dans
 //! WebKit, une ligne JSON à la fois. Il reçoit le HTML déjà lu et demande ses scripts au moteur, seul
 //! à parler au site. Mêmes règles que rendered() dans src/crawler.ts.
-use super::{Robots, Transport, INVALID, PAUSED};
+use super::{charset, Robots, Transport, INVALID, PAUSED};
 use crate::http::{web_address, Kind, Network, MAX_BYTES};
 use crate::server::home;
 use encoding_rs::UTF_8;
 use serde::{de::IgnoredAny, Deserialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
@@ -24,6 +25,17 @@ const START: Duration = Duration::from_secs(30);
 const GRACE: Duration = Duration::from_secs(6);
 /// Une page de 2 Mio dont chaque caractère serait écrit sous sa forme JSON la plus longue.
 const MAX_LINE: u64 = 6 * MAX_BYTES as u64 + 1024;
+
+/// Avec ces en-têtes, une page annonce qu’elle attend un morceau de page ou des données. Mêmes noms que
+/// relay() dans src/crawler.ts. Rien d’autre ne part, ni cookie ni jeton.
+const RELAYED: [&str; 6] = [
+    "accept",
+    "x-requested-with",
+    "hx-request",
+    "hx-target",
+    "turbo-frame",
+    "x-pjax",
+];
 
 type Stopped<'a> = dyn Fn() -> bool + 'a;
 
@@ -49,12 +61,32 @@ impl Budget {
     }
 }
 
+/// Script ou données demandés par la page, avec les en-têtes de son navigateur.
+#[derive(Deserialize)]
+struct Ask {
+    url: String,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+}
+
+impl Ask {
+    fn relayed(&self) -> Vec<(String, String)> {
+        let plain = |value: &str| {
+            (1..=200).contains(&value.len()) && value.bytes().all(|b| (b' '..=b'~').contains(&b))
+        };
+        self.headers
+            .iter()
+            .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
+            .filter(|(name, value)| RELAYED.contains(&name.as_str()) && plain(value))
+            .collect()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Message {
     Ready(bool),
-    /// Adresse d’un script ou de données.
-    Ask(String),
+    Ask(Ask),
     Html(String),
     /// La page n’a pas pu finir. Le programme attend la suivante.
     Failed(IgnoredAny),
@@ -125,13 +157,13 @@ impl Process {
         &mut self,
         page: &Value,
         stopped: &Stopped,
-        load: &mut dyn FnMut(&str) -> Option<Value>,
+        load: &mut dyn FnMut(&Ask) -> Option<Value>,
     ) -> Option<Message> {
         self.send(&json!({ "page": page }))?;
         loop {
             match self.next(stopped)? {
-                Message::Ask(url) => {
-                    let resource = load(&url).unwrap_or_else(|| json!({}));
+                Message::Ask(ask) => {
+                    let resource = load(&ask).unwrap_or_else(|| json!({}));
                     self.send(&json!({ "resource": resource }))?;
                 }
                 Message::Ready(_) => return None,
@@ -207,16 +239,18 @@ impl Renderer {
         let end = Instant::now() + Duration::from_millis(budget.ms) + GRACE;
         let stopped = || cancelled() || Instant::now() >= end;
         let (mut requests, mut bytes) = (0, 0);
-        let load = &mut |raw: &str| {
+        let load = &mut |ask: &Ask| {
             requests += 1;
-            let target = home(links, web_address(raw)?);
+            let target = home(links, web_address(&ask.url)?);
             if requests > budget.requests || stopped() || !robots.evaluate(&target).allowed {
                 return None;
             }
-            let reply = client.get(&target, Kind::Script).ok()?;
-            let (body, _) = UTF_8.decode_with_bom_removal(&reply.body);
+            let reply = client.get(&target, Kind::Script(&ask.relayed())).ok()?;
+            let mime = reply.headers.get("content-type").map_or("", |s| s);
+            // Un nom inconnu empêche de lire une page, pas un fichier de la page.
+            let encoding = charset(mime).unwrap_or(UTF_8);
+            let (body, _) = encoding.decode_with_bom_removal(&reply.body);
             bytes += body.len();
-            let mime = reply.headers.get("content-type");
             (bytes <= budget.bytes)
                 .then(|| json!({ "status": reply.status, "type": mime, "body": body }))
         };
@@ -274,7 +308,7 @@ mod tests {
             let _ = fs::remove_file(&journal);
             let note = format!("printf '%s\\n' \"$1\" >> '{}'", journal.display());
             let script = format!(
-                "#!/bin/sh\nnote() {{ {note}; }}\nask() {{ echo '{{\"ask\":\"'$1'\"}}'; read -r answer; }}\nnote \"$HOME\"\n{start}\nwhile read -r page; do\n{page}\ndone\n"
+                "#!/bin/sh\nnote() {{ {note}; }}\nask() {{ echo '{{\"ask\":{{\"url\":\"'$1'\"}}}}'; read -r answer; }}\nnote \"$HOME\"\n{start}\nwhile read -r page; do\n{page}\ndone\n"
             );
             fs::write(self.path(), script).unwrap();
             let mode = fs::Permissions::from_mode(0o700);
@@ -301,7 +335,7 @@ mod tests {
             answer: &dyn Fn(&Url) -> Reply,
         ) -> (Result<Value, String>, Vec<String>) {
             let paths = RefCell::new(Vec::new());
-            let read = &mut |url: &Url, _| {
+            let read = &mut |url: &Url, _: Kind| {
                 paths.borrow_mut().push(url.path().to_owned());
                 Ok(answer(url))
             };
@@ -392,6 +426,58 @@ mod tests {
     }
 
     #[test]
+    fn a_page_tells_the_site_what_it_expects_and_nothing_else() {
+        let ask: Ask = serde_json::from_value(json!({"url": "https://site.test/", "headers": {
+            "Accept": "text/html", "HX-Request": "true", "hx-target": "liste",
+            "Authorization": "Bearer a", "Cookie": "a=b", "Host": "autre.test", "Range": "bytes=0-1",
+            "Turbo-Frame": "a\r\nHost: autre.test", "X-PJAX": "é", "X-Requested-With": "a".repeat(201)
+        }}))
+        .unwrap();
+        let sent = ask.relayed();
+        let sent: Vec<_> = sent.iter().map(|(name, value)| [name, value]).collect();
+        assert_eq!(
+            json!(sent),
+            json!([
+                ["accept", "text/html"],
+                ["hx-request", "true"],
+                ["hx-target", "liste"]
+            ])
+        );
+    }
+
+    #[test]
+    fn a_fragment_keeps_the_encoding_of_its_answer() {
+        fake(|_, fake| {
+            fake.write(
+                READY,
+                &format!("ask https://site.test/morceau; note \"$answer\"\n{DONE}"),
+            );
+            let latin = b"<h1>\xc9t\xe9</h1>".to_vec();
+            let modern = "<h1>Été</h1>".as_bytes().to_vec();
+            for (mime, body) in [
+                ("text/html; charset=ISO-8859-1", latin),
+                ("text/html", modern.clone()),
+                // Un navigateur ignore un nom inconnu.
+                ("text/javascript; charset=inconnu", modern),
+            ] {
+                let site = |url: &Url| match url.path() {
+                    "/morceau" => Reply {
+                        headers: [("content-type".into(), mime.into())].into(),
+                        body: body.clone(),
+                        ..reply(200, "")
+                    },
+                    "/" => reply(200, "<title>Avant</title>"),
+                    _ => reply(404, ""),
+                };
+                let args = json!([SEED, 1, {"javascript": true}]);
+                assert_eq!(fake.visit(&args, &site).0.unwrap()["reasons"], json!([]));
+                let (_, notes) = fake.journal();
+                assert_eq!(notes.last().unwrap()["resource"]["body"], "<h1>Été</h1>");
+            }
+        });
+    }
+
+    #[test]
     fn a_page_that_cannot_be_rendered_fails_alone() {
         fake(|_, fake| {
             let pages = ["refusee", "plantee", "illisible", "gourmande", "suite"];
@@ -475,8 +561,9 @@ mod tests {
         fake(|path, fake| {
             fake.write(READY, "note \"$page\"; exec /bin/sleep 60");
             let args = json!([SEED, 20, {"javascript": true}]);
-            let site =
-                &mut |url: &Url, _| Ok(reply(if url.path() == "/" { 200 } else { 404 }, "Avant"));
+            let site = &mut |url: &Url, _: Kind| {
+                Ok(reply(if url.path() == "/" { 200 } else { 404 }, "Avant"))
+            };
             // La personne suspend dès que le programme a reçu la page.
             let journal = fake.0.join("journal");
             let cancelled =
@@ -502,7 +589,7 @@ mod tests {
             );
             // Sans programme, la reprise est refusée avant toute demande. La visite reste en pause.
             fs::remove_file(&program).unwrap();
-            let silent = &mut |url: &Url, _| panic!("{url}");
+            let silent = &mut |url: &Url, _: Kind| panic!("{url}");
             let mut resume =
                 |read: &mut Fetch| simulate(&program, Some(path), None, &|| false, progress, read);
             assert_eq!(resume(silent).unwrap_err(), UNAVAILABLE);

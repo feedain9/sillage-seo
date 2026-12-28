@@ -1,6 +1,14 @@
 // Joue un scénario dans la vraie fenêtre de Sillage, avec un profil vide et un site fictif.
 // Le scénario se lit sur l’entrée standard, une étape par ligne. Voir SKILL.md.
-import { mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmdirSync,
+  rmSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -16,6 +24,8 @@ voir <texte affiché>                      absent <texte à faire disparaître>
 site <commande de site.mjs>               photo <nom>
 demandes [n]          ce que le site a reçu depuis la dernière fois. Plus de n chemins déjà demandés
                       avant font échouer l’étape
+envois [n]            ce que Google, simulé, a reçu depuis la dernière fois. Un autre compte que n
+                      fait échouer l’étape
 taille <1080x680>                         relancer
 répondre <bouton de la prochaine boîte de dialogue du système>
 fichier <chemin à ouvrir dans le prochain sélecteur de fichier>
@@ -38,6 +48,7 @@ const { open } = await import(values.native ? './natif.mjs' : './classique.mjs')
 const folder = (name) => realpathSync(mkdtempSync(join(tmpdir(), name)))
 const profile = folder('sillage-verify-')
 const shots = process.env.SILLAGE_SHOTS ?? folder('sillage-photos-')
+mkdirSync(shots, { recursive: true })
 const site = await startSite()
 const host = new URL(site.url).host
 const started = performance.now()
@@ -54,6 +65,7 @@ function has(text, value) {
 }
 const short = (path) => path.replace(/^(.{30}).{10,}$/, '$1…')
 const asked = new Set()
+let received = 0
 let view
 let before = ''
 let seen = ''
@@ -114,6 +126,15 @@ const verbs = {
     const note = again.length ? 'déjà demandés avant : ' + again.map(short).join(' ') : ''
     if (most && !(again.length <= Number(most))) throw new Error(`${again.length} chemins ${note}`)
     return [paths.map(short).join(' ') || 'aucune', note].filter(Boolean).join(' · ')
+  },
+  envois(count) {
+    const journal = join(profile, 'google.log')
+    const sent = existsSync(journal) ? readFileSync(journal, 'utf8').trim().split('\n') : []
+    const found = sent.slice(received)
+    received += found.length
+    if (count && found.length !== Number(count))
+      throw new Error(`${found.length} · ${found.join(', ')}`)
+    return found.join(', ') || 'aucun'
   },
 }
 const actions = {

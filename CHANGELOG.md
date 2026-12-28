@@ -1,5 +1,14 @@
 # Historique des versions
 
+## Sillage Native 0.5.0-beta.8 · 28 décembre 2026
+
+- **Mesures Google.** **Outils → Google** affiche les clics Search Console, les sessions GA4 et les scores PageSpeed en face de chaque URL, comme dans Sillage classique. L’accès importé reste en mémoire et disparaît à la fermeture. Rien ne part chez Google sans confirmation. Le [guide](docs/google.md) explique comment préparer l’accès.
+- **Rendu JavaScript pour les agents.** Un agent lit aussi les applications affichées par le navigateur, dans WebKit comme la fenêtre. Sillage le lui propose quand les pages reçues sont presque vides. En ligne de commande, l’option est `--javascript`. Les crawls suivants gardent ce mode et restent comparables. Le [guide](docs/mcp.md#demander-un-audit) donne un exemple.
+- **Plus de pages lues avec le rendu JavaScript.** Sillage exécute aussi le code qu’une page fabrique elle-même, comme avec Alpine ou certaines pages Vue, et lit les morceaux de HTML que ses scripts chargent, comme avec htmx, Turbo ou jQuery. Ces pages ressortaient vides ou incomplètes. Depuis les sources, Sillage classique fait de même.
+- **Comparer** ne choisit plus d’office un audit fait dans l’autre mode de rendu, ce qui affichait une erreur. Il le laisse dans la liste, grisé, et demande un nouveau crawl si aucun autre ne convient. En ligne de commande, le message dit lequel des deux audits a exécuté les scripts.
+- Les confirmations s’affichent dans la fenêtre de Sillage Native, et non plus dans une alerte à part.
+- **Mise à niveau.** Un site ou un serveur déjà autorisé le reste. Son accord n’annonçait pas les demandes des scripts. La question revient donc une fois, au premier crawl d’agent avec rendu.
+
 ## Sillage Native 0.5.0-beta.7 · 28 décembre 2026
 
 - **Rendu JavaScript.** Sillage Native peut exécuter les scripts d’une page avant de l’analyser, comme la version classique. L’option se trouve dans **Options du crawl**. Elle fonctionne aussi sur un serveur de développement, après une pause et dans **Comparer**. Les pages s’affichent dans WebKit, le moteur de Safari, alors que Google utilise Chromium. Une page qui dépend du navigateur peut donc différer. L’[architecture](docs/architecture.md#rendu-javascript) détaille les règles et les limites.

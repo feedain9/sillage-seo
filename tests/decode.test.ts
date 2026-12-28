@@ -96,3 +96,31 @@ test('préserve le jeu de caractères HTML et contrôle la taille du texte conve
   assert.equal((await page(Buffer.from('<title>Été</title>', 'latin1'))).pages[0].title, 'Été')
   assert.deepEqual((await page(Buffer.alloc(limit, 0xe9))).reasons, ['size'])
 })
+
+test('lit un morceau de page ou un script dans le jeu de caractères de sa réponse', async () => {
+  const text = '<h1>Été</h1>'
+  for (const [type, body] of [
+    ['text/html; charset=ISO-8859-1', Buffer.from(text, 'latin1')],
+    ['text/html', Buffer.from(text)],
+    // Un navigateur ignore un nom inconnu.
+    ['text/javascript; charset=inconnu', Buffer.from(text)],
+  ] as const) {
+    let received = ''
+    const data = await crawlWithTransport(
+      start,
+      async (url) => {
+        if (url === start) return { status: 200 }
+        return url === start + 'morceau'
+          ? { status: 200, headers: { 'content-type': type }, body }
+          : { status: 404 }
+      },
+      {
+        render: async (_, html, __, read) => {
+          received = (await read(start + 'morceau')).body
+          return html
+        },
+      },
+    )
+    assert.deepEqual([received, data.reasons], [text, []], type)
+  }
+})

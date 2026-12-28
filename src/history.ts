@@ -182,6 +182,17 @@ export class History {
     return entries as unknown as Entry[]
   }
 
+  /**
+   * Audits de cette adresse dont les scripts ont été exécutés. Le savoir demande de lire les captures,
+   * donc list() ne le dit pas.
+   */
+  rendered(seed: string) {
+    const rows = this.db.prepare(
+      "SELECT id FROM audits WHERE seed = ? AND json_extract(snapshot, '$.javascript')",
+    )
+    return rows.all(seed).map(({ id }) => Number(id))
+  }
+
   /** Audit auquel comparer une visite de total pages. Même choix que pickReference. */
   baseline(
     seed: string,

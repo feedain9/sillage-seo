@@ -118,11 +118,7 @@ function GoogleContent({ data, id, inspect }: Props) {
   }
   const bridge: GoogleBridge = window.sillage
   function fail(error: unknown) {
-    setError(
-      error instanceof Error
-        ? error.message.replace(/^.*?Error: /, '')
-        : 'Impossible de récupérer les mesures.',
-    )
+    setError(String(error).split('Error: ').pop() || 'Impossible de récupérer les mesures.')
   }
   useEffect(() => {
     let current = true

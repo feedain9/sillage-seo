@@ -103,6 +103,45 @@ async function surroundings(render: Render, signal: AbortSignal) {
     await assert.rejects(route(leave), Error, leave)
 }
 
+/** Alpine et les gabarits de Vue fabriquent leur code. htmx et jQuery chargent des morceaux de page. */
+async function fragments(render: Render, signal: AbortSignal) {
+  const asked: Record<string, Record<string, string>> = {}
+  const page = await render(
+    url,
+    `<h1></h1><main></main><script>
+    document.querySelector('h1').textContent = new Function('name', 'return "Page " + name')('Alpine') + eval('"!"')
+    const show = (html) => document.querySelector('main').insertAdjacentHTML('beforeend', html)
+    const headers = { 'HX-Request': 'true', 'HX-Target': 'liste', Accept: 'text/html' }
+    fetch('/liste', { headers }).then((r) => r.text()).then(show)
+    const request = new XMLHttpRequest()
+    request.onload = () => show(request.responseText)
+    request.open('GET', '/pied')
+    request.setRequestHeader('X-Requested-With', 'XMLHttpRequest')
+    request.send()
+    // Next prépare ainsi les pages suivantes. Rien ne doit partir.
+    fetch('/suivante?_rsc=1', { headers: { RSC: '1', 'Next-Router-Prefetch': '1' } }).catch(() => {})
+    </script>`,
+    signal,
+    async (resource, headers = {}) => {
+      const { pathname } = new URL(resource)
+      const pairs = Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value])
+      asked[pathname] = Object.fromEntries(pairs)
+      return text(`<p>${pathname}</p>`, 'text/html; charset=utf-8')
+    },
+    budget,
+  )
+  assert.match(page, /<h1>Page Alpine!<\/h1>/)
+  for (const path of ['/liste', '/pied']) assert.ok(page.includes(`<p>${path}</p>`), path)
+  assert.deepEqual(Object.keys(asked).sort(), ['/liste', '/pied'])
+  const { accept, 'hx-request': htmx, 'hx-target': target } = asked['/liste']
+  assert.deepEqual([accept, htmx, target], ['text/html', 'true', 'liste'])
+  assert.equal(asked['/pied']['x-requested-with'], 'XMLHttpRequest')
+  // Un serveur répond souvent par sa page d’accueil à la place d’un script disparu.
+  const lost = async () => text('<p>Accueil</p>', 'text/html')
+  const gone = render(url, '<script src="/app.js?v=2#fin"></script>', signal, lost, budget)
+  await assert.rejects(gone, /Rendu incomplet/)
+}
+
 /** Une route chargée à la demande. Chaque module lance le suivant bien après sa réponse. */
 async function modules(render: Render, signal: AbortSignal) {
   const chain = (length: number, requests: number, { work = '', html = '', wait = 0 } = {}) =>
@@ -227,6 +266,7 @@ async function escapes(render: Render, signal: AbortSignal, names?: Names) {
     const attempts = [
       () => new WebSocket('ws://localhost:${port}/ws'),
       () => new WebSocket('ws://127.0.0.1:${port}/ws'),
+      () => new Function("new WebSocket('ws://localhost:${port}/eval')")(),
       () => navigator.sendBeacon('${own}beacon', 'x'),
       () => fetch('${own}garde', { method: 'POST', keepalive: true, body: 'x' }).catch(() => {}),
       () => new Worker('${own}worker.js'),
@@ -344,6 +384,7 @@ type Case = (render: Render, signal: AbortSignal, names?: Names) => Promise<void
 export const renderCases: Record<string, Case> = {
   contents,
   surroundings,
+  fragments,
   modules,
   endless,
   busy,

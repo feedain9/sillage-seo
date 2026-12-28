@@ -16,7 +16,7 @@ Depuis la racine du dépôt, avec `V=.claude/skills/verify`.
 | `desktop/` | `node $V/fenetre.mjs` | 1 s + le scénario |
 | `native/`, `desktop/native-*` | `node $V/fenetre.mjs --native` | 30 s après un changement, 3 min la première fois : lui donner un délai de 10 min |
 | Crawl, lecture du HTML, robots, sitemap, réseau, en TypeScript ou en Rust | `node $V/moteurs.mjs` | 10 s |
-| Rendu JavaScript, `desktop/render.ts`, `native/render/`, `native/src/crawl_render.rs` | `node $V/moteurs.mjs --rendu`, puis `node tooling/render-smoke.mjs` et `node tooling/native-render-smoke.mjs` | 15 s, 30 s et 15 s |
+| Rendu JavaScript, `desktop/render.ts`, `native/render/`, `native/src/crawl_render.rs`, `src/webkit.ts` | `node $V/moteurs.mjs --rendu`, puis `node tooling/render-smoke.mjs` et `node tooling/native-render-smoke.mjs` | 15 s, 30 s et 15 s |
 | `src/mcp*`, règles de l’audit | `node $V/agent.mjs` | 4 s |
 | `src/cli.ts`, comparaison, export | `node $V/site.mjs`, puis `node src/cli.ts` | 4 s par visite |
 
@@ -74,13 +74,16 @@ Prendre les cas du changement. `site …` est une étape de scénario. `moteurs.
 | Adresses | `http://169.254.169.254/` | Refus, dans la fenêtre comme pour un agent |
 | Rendu JavaScript, dans les deux fenêtres | Options du crawl, **Rendu JavaScript**, limite de 50 | 19 URL et « Titre créé par le script », malgré une page qui interroge son serveur sans fin |
 | | Le même, avec `site quand /app.js arrete` avant la visite | Message « ne répond plus depuis /app.js ». Après `site demarre`, **Reprendre** finit la visite, toujours avec le rendu |
+| | Un crawl sans rendu, un autre avec, puis **Comparer** | « Un deuxième crawl est nécessaire », sans erreur. Après un troisième sans rendu, la référence est le premier et le deuxième est grisé |
 | Agents | `refuser`, puis `accepter` et chaque outil modifié | Aucune visite sans accord. L’outil échoue si le `jeton` de `/compte` apparaît |
+| | `accepter`, `crawl_site {"url":"http://SITE","limit":50,"javascript":true}`, puis le même sans `javascript` | 19 URL et « Titre créé par le script » les deux fois, la seconde comparée à la première. Avec `"javascript":false`, 18 URL et l’annonce de pages presque vides |
 | Visites d’agents | Avec `--native`, `agent claude-code` trois fois, `agent codex-mcp-client {"limit":3}`, `agent codex-mcp-client {"url":"http://SITE/panne"}`, un crawl depuis la fenêtre, puis **Comparer** | Chaque visite s’affiche sous le nom de l’agent. Dès la troisième, seule la dernière est dépliée. Celle de `/panne` n’entre pas dans l’historique. La référence proposée est #3, pas celle de 3 pages |
 | Interface | `taille 1080x680`, les deux thèmes, `/hostile`, le long chemin d’`/archives`, `touche Entrée` et `Échap` | Le titre hostile reste du texte. Échap ferme un niveau par appui, puis Entrée rouvre le même écran. `photo` échoue si un contenu dépasse en largeur |
 | Suppression | Avec puis sans `répondre Supprimer` avant le clic | Sans réponse, rien n’est supprimé |
+| Google, dans les deux fenêtres | `fichier <jeton.txt>`, **Importer un accès Google**, `123456789` en **Numéro de propriété GA4**, puis **Vérifier et envoyer…** sans et avec `répondre Envoyer à Google` | `envois 0`, puis `envois 1` et « 4 URL rapprochées sur 5 reçues ». Une fois cet audit supprimé, ou un autre ouvert dans ce panneau, il faut réimporter l’accès |
 | Format SQLite | `npm run build && node tooling/migration-smoke.mjs` | Un ancien profil s’ouvre sans perte |
 
-Google et les sessions Codex ou Claude Code se vérifient avec leurs services simulés, `tooling/google-smoke.mjs` et `tooling/session-smoke.mjs`, après `npm run build`.
+Google est [simulé](../../../tooling/google-fake.cjs). `jeton.txt` contient `jeton-fictif-essai`. Un jeton qui finit par `expire` reçoit 401, une autre propriété 403, une clé API avec `QUOTA` 429. Les sessions Codex ou Claude Code se vérifient avec `tooling/session-smoke.mjs`, après `npm run build`.
 
 ## 3. Dire ce qui a été lancé et ce que ça a montré
 
@@ -94,7 +97,8 @@ Les outils ferment tout seuls ce qu’ils ont ouvert, même interrompus. Arrête
 
 - `attendre` refuse un texte déjà affiché avant la dernière action. Prendre un texte plus précis, ou `voir`. Les numéros d’audit, comme #5, ne s’affichent que dans **Comparer**.
 - Un compteur peut sauter des nombres. Écrire `attendre re=\b[3-9] / 20`, pas `attendre 5 / 20`.
-- La fenêtre native ne sait ni prendre de photo, ni changer de taille, ni répondre à une boîte de dialogue du système. Vérifier ces points dans la fenêtre classique, qui partage la même interface.
+- La fenêtre native ne connaît que les touches Entrée et Échap. Essayer les autres dans la fenêtre classique, qui partage la même interface.
+- Les boîtes de dialogue sont simulées. Les vraies, dans `native/desktop/src/dialogs.rs`, ne s’ouvrent que dans une application empaquetée.
 - Deux `--native` lancés ensemble dans un même worktree se gênent pendant la construction.
 - Les fenêtres d’essai sont invisibles, celles des `tooling/*-smoke.mjs` aussi, pour ne pas gêner la personne devant ce Mac. Les regarder avec `photo`. `npm start` et une application empaquetée s’affichent.
 - `node src/cli.ts mcp install` écrit dans la configuration de `claude` et de `codex`. L’essayer avec `env -i HOME=<dossier vide> PATH=/usr/bin:/bin`, sinon un relais de terminal peut viser les vrais comptes.

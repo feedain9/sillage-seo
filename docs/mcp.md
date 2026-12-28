@@ -49,6 +49,7 @@ Si ton terminal ne trouve pas `sillage-mcp`, utilise le chemin complet `~/.local
 - **Le choix vaut pour le dépôt entier.** Tous ses worktrees le partagent et il s’applique sans reconnexion.
 - **L’agent ne peut pas se l’accorder par ses outils.** Le choix est enregistré dans `~/.config/sillage/projects/`, hors du dépôt. Un fichier du projet n’a aucun effet dessus.
 - **L’accès couvre deux choses.** L’agent peut explorer cette origine et lire ses audits enregistrés dans les deux applications Sillage. Les autres sites restent invisibles.
+- **L’accord comprend les scripts des pages.** Si l’agent demande le rendu JavaScript, chaque page peut lire jusqu’à 12 fichiers de plus sur le même site, ou 2 000 sur un serveur local ou privé. Un accord donné avant la bêta 8 ne l’annonçait pas. La question revient alors une fois, au premier crawl de ce type.
 - **Un serveur demande son propre accord.** Celui de ce Mac vaut pour tous les ports, car chaque worktree a le sien. L’agent pourra donc interroger n’importe quel service web ouvert sur ce Mac. Une préproduction ou une adresse du réseau privé s’autorise une par une. Les audits que des agents y ont faits se lisent avec ce même accord.
 - **Un vrai nom de domaine s’autorise toujours seul, même s’il mène à ce Mac.** C’est le cas avec DDEV (`monsite.ddev.site`) ou Lando. L’accord de ce Mac couvre `localhost`, ses adresses IP et les noms sans propriétaire sur Internet, comme `monsite.test`.
 
@@ -62,9 +63,13 @@ Un agent qui a accès au terminal peut exécuter lui-même ces commandes. Garde 
 
 > Mon serveur tourne sur le port 3000. Vérifie mes corrections avant la mise en ligne, par rapport au site actuel.
 
+> Ce site est une application React sans rendu serveur. Audite-le après l’exécution de ses scripts.
+
 Dans Claude Code, `/sillage:audit` et `/sillage:verifier` contiennent ces deux parcours. Les [124 contrôles](audit.md) viennent du même moteur que l’application.
 
 Si Sillage a déjà un audit du site, l’agent ouvre le plus récent et le compare au précédent. Sinon, il propose un crawl.
+
+Une application affichée par le navigateur paraît presque vide dans le HTML reçu. L’agent en est averti et peut relancer le crawl avec `javascript`. Les pages passent alors par WebKit, comme dans la fenêtre. Seule Sillage Native le permet. Les crawls suivants gardent ce mode, car deux audits ne se comparent que dans le même.
 
 ## Retrouver ses crawls
 
@@ -92,7 +97,7 @@ Chaque crawl fini d’un agent s’ajoute à l’historique de Sillage Native, m
 | `compare_runs` | Règle de non-régression avec seuil. `{"check":"links404","threshold":0}`. |
 | `list_audits` | Audits du site autorisé enregistrés sur ce Mac, avec le nom de l’agent qui les a lancés. |
 | `open_audit` | Ouvre l’un d’eux, avec une référence au choix. |
-| `crawl_site` | Explore le site autorisé et enregistre l’audit. `{"limit":50,"resources":true}`. `{"server":"http://localhost:3000"}` lit le [serveur local](serveurs.md) à sa place. |
+| `crawl_site` | Explore le site autorisé et enregistre l’audit. `{"limit":50,"resources":true}`. `{"server":"http://localhost:3000"}` lit le [serveur local](serveurs.md) à sa place. `{"javascript":true}` exécute les [scripts des pages](architecture.md#rendu-javascript) avant de les lire. |
 | `crawl_status` | Suit le crawl. `{"stop":true}` l’arrête et garde les pages lues. |
 
 - `list_audits` et `open_audit` n’existent qu’avec `--workspace`, le mode installé par défaut.
@@ -135,11 +140,11 @@ Les mêmes outils répondent en ligne de commande, en JSON, depuis le dossier du
 sillage-mcp tools
 sillage-mcp call audit_overview
 sillage-mcp call audit_findings '{"code":"broken_link"}'
-sillage-mcp call audit_overview --crawl --resources
+sillage-mcp call audit_overview --crawl --resources --javascript
 sillage-mcp call audit_changes --crawl --server localhost:3000
 ```
 
-`--crawl` explore d’abord le site autorisé, puis répond. L’audit rejoint l’historique, « via Terminal ». `--resources` y ajoute les images, CSS et JavaScript. `--server` lit un serveur local ou une préproduction à la place du site. Chaque commande repart de l’audit qu’ouvrirait une nouvelle session. Si le crawl n’a pas pu s’ajouter à l’historique, un message le dit sur la sortie d’erreur. Le code de sortie est 3 en cas d’erreur.
+`--crawl` explore d’abord le site autorisé, puis répond. L’audit rejoint l’historique, « via Terminal ». `--resources` y ajoute les images, CSS et JavaScript. `--javascript` exécute d’abord les scripts de chaque page. `--server` lit un serveur local ou une préproduction à la place du site. Chaque commande repart de l’audit qu’ouvrirait une nouvelle session. Si le crawl n’a pas pu s’ajouter à l’historique, un message le dit sur la sortie d’erreur. Le code de sortie est 3 en cas d’erreur.
 
 ### Connexion HTTP locale
 
@@ -161,7 +166,7 @@ Ces options remplacent `--workspace`. L’agent ne voit alors que les fichiers c
 | Aucune ou `--demo` | Démonstration avec sa référence |
 | `--snapshot apres.json --before avant.json` | Un ou deux audits exportés |
 | `--history sillage.sqlite --id 12 --before-id 9` | Un ou deux audits d’une base Sillage |
-| `--allow-origin https://example.org --max-pages 20` | Ajoute `crawl_site` pour cette origine, 100 URL au plus. Rien n’est enregistré. |
+| `--allow-origin https://example.org --max-pages 20` | Ajoute `crawl_site` pour cette origine, 100 URL au plus, sans exécuter les scripts. Rien n’est enregistré. |
 | `--include-query` | Rétablit les paramètres des URL, masqués par défaut |
 
 Utilise des chemins absolus. Chaque capture est limitée à 128 Mio et 10 000 URL. Les bases sont ouvertes en lecture seule.

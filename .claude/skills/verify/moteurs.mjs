@@ -40,17 +40,17 @@ process.on('exit', () => {
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => process.exit(130))
 
 const { buildRenderer } = await import(join(root, 'tooling/build-render.mjs'))
-const { nativeRenderer } = await import(join(root, 'tooling/native-render.ts'))
+const { webkit } = await import(join(root, 'src/webkit.ts'))
 const program = javascript ? buildRenderer() : undefined
 
 const engines = {
   async TypeScript(url) {
     const { seed, server } = await target(typedUrl(url))
-    const webkit = program && nativeRenderer(program)
+    const browser = program && webkit(program)
     try {
-      return await crawl(seed, { server, limit, resources: true, render: webkit?.render })
+      return await crawl(seed, { server, limit, resources: true, render: browser?.render })
     } finally {
-      await webkit?.close()
+      await browser?.close()
     }
   },
   async Rust(url) {

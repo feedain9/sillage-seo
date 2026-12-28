@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { copyFile, mkdir, writeFile, readFile, rm, mkdtemp } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -90,6 +91,8 @@ if (smoke) {
     await copyFile(join(runtime, 'bin/node'), join(temp, 'node'))
     for (const file of ['demo.json', 'previous.json', 'service.cjs', 'sillage-render'])
       await copyFile(join(resources, file), join(temp, file))
+    await copyFile('tooling/google-fake.cjs', join(temp, 'google-fake.cjs'))
+    await writeFile(join(temp, 'jeton.txt'), 'jeton-fictif-aucun-acces\n')
     const output = execFileSync(join(base, 'target/release/sillage-native'), [], {
       timeout: 90000,
       killSignal: 'SIGKILL',
@@ -106,8 +109,17 @@ if (smoke) {
     })
     if (!output.includes('SILLAGE_TEST_OK'))
       throw new Error('La fenêtre Tauri ne confirme pas le parcours de test.')
+    const { demo, rows } = JSON.parse(await readFile(join(temp, 'sillage-google-demo.json'), 'utf8'))
+    assert.deepEqual([demo, rows.length], [true, 24])
+    // Rien pour la démonstration ni pour l’envoi refusé. La seconde série, arrêtée, reste incomplète.
+    const sent = (await readFile(join(temp, 'google.log'), 'utf8')).trim().split('\n')
+    const site = 'https://www.atelier.example/'
+    const series = ['Search Console · ' + site, 'GA4 · 123456789']
+    series.push('PageSpeed · mobile · ' + site, 'PageSpeed · desktop · ' + site)
+    assert.deepEqual(sent.slice(0, 4), series)
+    assert.ok(sent.length < 8, 'La série arrêtée est allée au bout.')
     console.log(
-      'OK · WKWebView, démo, chat, crawl simulé, rendu JavaScript, historique, comparaison et analyse',
+      'OK · WKWebView, démo, chat, crawl simulé, rendu JavaScript, historique, comparaison, analyse et Google simulé',
     )
   } finally {
     await rm(temp, { recursive: true, force: true })

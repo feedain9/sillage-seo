@@ -52,7 +52,7 @@ export type CrawlOptions = {
 export type RenderBudget = { requests: number; bytes: number; ms: number }
 const mebi = 1024 * 1024
 // Un serveur de développement livre chaque module à part, sans le réduire.
-const renderBudget = (own: boolean): RenderBudget =>
+export const renderBudget = (own: boolean): RenderBudget =>
   own
     ? { requests: 2000, bytes: 128 * mebi, ms: 60_000 }
     : { requests: 12, bytes: 8 * mebi, ms: 24_000 }
@@ -120,6 +120,16 @@ async function rulesFor(origin: string, read: Read) {
   return null
 }
 
+// Avec ces en-têtes, une page annonce qu’elle attend un morceau de page ou des données. Sans eux, le
+// serveur d’une page htmx renverrait la page entière. Rien d’autre ne part, ni cookie ni jeton.
+const relayed = /^(?:accept|x-requested-with|hx-request|hx-target|turbo-frame|x-pjax)$/i
+const relay = (headers: Record<string, string>) =>
+  Object.fromEntries(
+    Object.entries(headers).filter(
+      ([name, value]) => relayed.test(name) && /^[ -~]{1,200}$/.test(value),
+    ),
+  )
+
 // Le rendu se fait à l’adresse du serveur, comme dans le navigateur de la personne.
 async function rendered(
   render: NonNullable<CrawlOptions['render']>,
@@ -135,11 +145,11 @@ async function rendered(
   return deadline(signal, budget.ms + 6000, async (stop) => {
     let requests = 0
     let bytes = 0
-    const load: ReadResource = async (raw) => {
+    const load: ReadResource = async (raw, headers = {}) => {
       const target = URL.parse(raw)
       if (++requests > budget.requests || !target || !allowed(home(target).href))
         throw new Error('Ressource hors périmètre ou budget dépassé.')
-      const response = await read(home(target).href, 'script', stop)
+      const response = await read(home(target).href, 'script', stop, relay(headers))
       bytes += Buffer.byteLength(response.body)
       if (bytes > budget.bytes) throw new Error('Budget de ressources dépassé.')
       return response

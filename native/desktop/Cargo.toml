@@ -13,6 +13,14 @@ sillage-core = { path = ".." }
 tauri = { version = "=2.11.5", features = ["custom-protocol"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 rfd = { version = "0.15", default-features = false }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+
+[dependencies.objc2-app-kit]
+version = "0.3"
+default-features = false
+features = ["std", "block2", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow"]
 
 [features]
 test-webview = ["sillage-core/simulation"]

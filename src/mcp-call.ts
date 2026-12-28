@@ -16,15 +16,16 @@ export async function localCall(server: McpServer, [command, ...args]: string[])
       allowPositionals: true,
       options: {
         crawl: { type: 'boolean' },
+        javascript: { type: 'boolean' },
         resources: { type: 'boolean' },
         server: { type: 'string' },
       },
     })
     const [name, raw = '{}', ...rest] = positionals
-    const { server: served, resources } = values
-    if (command !== 'call' || !name || rest.length || ((resources || served) && !values.crawl))
+    const { crawl, ...visit } = values
+    if (command !== 'call' || !name || rest.length || (!crawl && Object.keys(visit).length))
       throw new Error(
-        'Usage · sillage-mcp call <outil> [JSON] [--crawl [--server http://localhost:3000] [--resources]]',
+        'Usage · sillage-mcp call <outil> [JSON] [--crawl [--server http://localhost:3000] [--javascript] [--resources]]',
       )
     let params: unknown
     try {
@@ -52,14 +53,14 @@ export async function localCall(server: McpServer, [command, ...args]: string[])
       }
       return state
     }
-    if (values.crawl) {
+    if (crawl) {
       if (!(await client.listTools()).tools.some((t) => t.name === name && t.annotations?.readOnlyHint))
         throw new Error('Avec --crawl, choisis un outil de consultation.')
       const { allowedOrigin } = await call('audit_summary', {})
-      if (!allowedOrigin && !served)
+      if (!allowedOrigin && !visit.server)
         throw new Error('Aucun site autorisé. Choisis une origine avec sillage-mcp site.')
       // Une visite absente de l’historique disparaît avec ce processus. Sa réponse le dit.
-      const { notice } = await complete('crawl_site', { server: served, resources })
+      const { notice } = await complete('crawl_site', visit)
       if (notice) console.error(notice)
     }
     return await complete(name, params as Record<string, unknown>)

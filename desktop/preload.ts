@@ -14,6 +14,7 @@ const bridge: Bridge = {
   mcpPaths: () => ipcRenderer.invoke('mcpPaths'),
   ollamaModels: () => ipcRenderer.invoke('ollamaModels'),
   list: () => ipcRenderer.invoke('list'),
+  rendered: (seed) => ipcRenderer.invoke('rendered', seed),
   open: (id) => ipcRenderer.invoke('open', id),
   differences: (pair, check) => ipcRenderer.invoke('differences', pair, check),
   saveRule: (rule) => ipcRenderer.invoke('saveRule', rule),

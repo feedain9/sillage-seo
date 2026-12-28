@@ -59,7 +59,7 @@ export function Workspace({ snapshot, entries, close, inspect, open }: Props) {
       </header>
       <nav aria-label="Outils du crawl">
         {modules.map(([key, label, Icon]) =>
-          api.native && (key === 'google' || key === 'planner') ? null : (
+          api.native && key === 'planner' ? null : (
             <button
               key={key}
               aria-current={key === active ? 'page' : undefined}
@@ -72,7 +72,7 @@ export function Workspace({ snapshot, entries, close, inspect, open }: Props) {
         )}
         {api.native && (
           <p className="nativeTools">
-            Google, la planification et l’export PDF restent disponibles dans Sillage classique.
+            La planification et l’export PDF restent disponibles dans Sillage classique.
           </p>
         )}
       </nav>

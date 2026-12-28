@@ -36,6 +36,65 @@ window.addEventListener('DOMContentLoaded', async () => {
       })
     }
   }
+  // Les services de Google et les boîtes de dialogue sont simulés. Voir google-fake.cjs et fixture.rs.
+  async function measures() {
+    const dialogs = (...args) => window.__TAURI__.core.invoke('sillage', { op: 'pilot', args })
+    const failure = (promise) => promise.then(() => '', String)
+    const site = 'https://www.atelier.example/'
+    const { id } = await api.scan(site, 20, { javascript: false })
+    const google = (action, more) => api.google(id, { action, ...more })
+    const period = { start: '2026-11-01', end: '2026-11-28' }
+    const request = { ...period, gsc: site, ga4: '123456789', pages: [0], device: 'both' }
+    const send = () => google('run', { request })
+    check((await failure(send())).includes('Importe un accès Google'), 'Google · accès exigé')
+    check((await google('auth')).message === 'Import annulé.', 'Google · import annulé')
+    await dialogs('file', 'jeton.txt')
+    const ready = await google('auth')
+    check(ready.credential === 'token', 'Google · accès importé')
+    check(!JSON.stringify(ready).includes('jeton-fictif'), 'Google · accès rendu à la fenêtre')
+    check((await send()).message === 'Envoi annulé.', 'Google · envoi refusé')
+    await dialogs('events')
+    await dialogs('answer', 'Envoyer à Google')
+    const { message, report } = await send()
+    const { clicks, sessions, mobile, desktop } = report.rows[0]
+    check(message === 'Mesures reçues.', 'Google · ' + message + report.errors)
+    check(
+      [clicks, sessions, mobile.score, desktop.score].join() === '40,75,62,91',
+      'Google · mesures rapprochées',
+    )
+    const [{ detail }] = await dialogs('events')
+    check(detail.includes(site) && detail.includes('123456789'), 'Google · demandes confirmées')
+    const { evidence } = await api.ask(id, 'Quelles pages ont le plus de sessions GA4 ?', 'local')
+    check(evidence.urls.join() === site, 'Google · mesures dans le chat')
+    await dialogs('answer', 'Envoyer à Google')
+    const running = send()
+    while (!(await dialogs('events')).length);
+    check((await failure(google('clear'))).includes('déjà en cours'), 'Google · une seule opération')
+    await google('cancel')
+    const stopped = await running
+    check(stopped.message.startsWith('Analyse interrompue.'), 'Google · arrêt')
+    check(stopped.report.rows[0].mobile.score === 62, 'Google · mesures gardées après un arrêt')
+    const kept = await google('status')
+    check(kept.credential === 'token' && !kept.message, 'Google · accès gardé après un arrêt')
+    // La personne quitte le panneau juste après son clic. La question n’a plus à s’ouvrir.
+    let over = false
+    const left = send().finally(() => (over = true))
+    while (!over) await google('cancel')
+    check((await left).message.startsWith('Analyse interrompue.'), 'Google · panneau quitté')
+    check(!(await dialogs('events')).length, 'Google · question posée après un arrêt')
+    await api.google(0, { action: 'status' })
+    const forgotten = await google('status')
+    check(forgotten.credential === 'none' && !forgotten.report.gsc, 'Google · accès oublié')
+    // Supprimer l’audit emporte sa session. Un prochain audit pourrait reprendre son numéro.
+    await dialogs('file', 'jeton.txt')
+    await google('auth')
+    const saved = (entries) => entries.some((entry) => entry.id === id)
+    check(saved(await api.remove(id)), 'suppression refusée')
+    check((await google('status')).credential === 'token', 'Google · accès gardé après un refus')
+    await dialogs('answer', 'Supprimer')
+    check(!saved(await api.remove(id)), 'suppression')
+    check(await failure(google('status')), 'Google · session gardée après la suppression')
+  }
   try {
     await wait(
       () => document.querySelectorAll('button.row').length === 24,
@@ -65,6 +124,16 @@ window.addEventListener('DOMContentLoaded', async () => {
     escape()
     await wait(() => !document.querySelector('.auditProofs'), 'Échap · contrôle replié')
     check(document.querySelector('.auditControl'), 'Échap · un seul niveau par appui')
+    // La démonstration de Google se calcule sur le Mac. build-native.mjs relit cet export.
+    await click('Google')
+    const google = () => document.querySelector('.googlePanel')
+    await wait(() => google()?.querySelectorAll('tbody tr').length === 24, 'démonstration de Google')
+    check(google().textContent.includes('Données fictives'), 'Google · données annoncées fictives')
+    await click('JSON')
+    await wait(
+      () => google().textContent.includes('Mesures Google exportées en JSON.'),
+      'export Google',
+    )
     await click('Serveur MCP')
     await click('Paradev')
     await wait(
@@ -125,6 +194,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         scan.id,
       'référence stockée',
     )
+    await measures()
     const served = await api.scan('http://localhost:3000', 20, { javascript: false })
     check(
       served.data.seed === 'https://sillage.test/' && served.data.server.declared,
@@ -139,6 +209,8 @@ window.addEventListener('DOMContentLoaded', async () => {
     )
     const rendered = await api.scan('https://rendu.test/', 2, { javascript: true })
     check(rendered.data.javascript, 'mode de rendu enregistré')
+    const modes = await Promise.all(['https://rendu.test/', 'https://sillage.test/'].map(api.rendered))
+    check(modes.join('|') === rendered.id + '|', 'mode de rendu relu')
     check(
       rendered.data.pages.every((page) => page.title === 'Titre du script'),
       'rendu JavaScript · ' + JSON.stringify(rendered.data.pages.map((page) => page.error)),

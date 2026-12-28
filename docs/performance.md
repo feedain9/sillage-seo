@@ -62,7 +62,7 @@ Les mesures des prototypes ci-dessus sont historiques. La [bêta installable de 
 
 1. **Mesurer sur un audit de 10 000 URL.** Comparer le délai d’ouverture, le coût de transfert d’une capture entière vers l’interface et la mémoire de tous les processus, y compris les processus de rendu. Essayer de retourner uniquement les lignes visibles et les compteurs. Mesurer aussi la relecture du même audit pour plusieurs questions.
 2. **Conserver le contrat de l’interface.** Le [pont Tauri](../desktop/native-bridge.ts) et le [contrat React](../desktop/bridge.ts) partagent les mêmes fonctions de consultation. Maintenir les contrôles de lecture croisée des historiques Rust et Node. Mesurer aussi le coût du processus Node pendant le chat.
-3. **Vérifier la parité avant de changer de moteur.** L’[export PDF](../desktop/print.ts) utilise encore Chromium. Tester la mise en page et les documents volumineux. Vérifier également les tâches programmées et le stockage des autorisations Google.
+3. **Vérifier la parité avant de changer de moteur.** L’[export PDF](../desktop/print.ts) utilise encore Chromium. Tester la mise en page et les documents volumineux. Vérifier également les tâches programmées.
 
 Sillage 0.4.6 conserve Electron. La cadence minimale de 500 ms entre deux départs de requête reste la même dans les deux architectures.
 

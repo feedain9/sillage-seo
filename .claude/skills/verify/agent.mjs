@@ -3,6 +3,7 @@
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { buildRenderer } from '../../../tooling/build-render.mjs'
 import { connect } from './client.mjs'
 import { commands, secret, startSite } from './site.mjs'
 
@@ -22,6 +23,8 @@ const home = realpathSync(mkdtempSync(join(tmpdir(), 'sillage-agent-')))
 process.on('exit', () => rmSync(home, { recursive: true, force: true }))
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => process.exit(130))
 
+// Le serveur MCP cherche ce programme pour les visites avec javascript.
+if (steps.some((step) => step.includes('javascript'))) buildRenderer()
 const site = await startSite()
 let answer
 let surprise

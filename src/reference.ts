@@ -1,18 +1,20 @@
 import type { Crawl } from './types.ts'
 
 /** Ce qu’il faut savoir d’un audit pour le choisir à la place d’un autre. */
-type Visit = { total: number; server?: string }
+type Visit = { total: number; server?: string; javascript?: boolean }
 type Saved = Visit & { seed: string; partial?: boolean; agent?: string }
 const short = ({ total }: Visit, pages: number) => total * 2 < pages
 
 /**
- * Référence d’un audit parmi d’autres, dans leur ordre de préférence. Le site en ligne passe avant un
- * serveur. Un audit qui compte moins de la moitié des pages du nouveau passe après les autres, car la
- * plupart des liens y resteraient sans réponse. history.ts, mcp-history.ts et history.rs font de même
- * en SQL.
+ * Référence d’un audit parmi d’autres, dans leur ordre de préférence. Elle a le même mode de rendu, sans
+ * quoi rien ne se compare. Le site en ligne passe avant un serveur. Un audit qui compte moins de la moitié
+ * des pages du nouveau passe après les autres, car la plupart des liens y resteraient sans réponse.
+ * history.ts, mcp-history.ts et history.rs font de même en SQL.
  */
-export function pickReference<T extends Visit>(others: T[], { total, server }: Visit) {
-  const known = others.filter((visit) => !visit.server || visit.server === server)
+export function pickReference<T extends Visit>(others: T[], { total, server, javascript }: Visit) {
+  const known = others.filter(
+    (visit) => (!visit.server || visit.server === server) && !visit.javascript === !javascript,
+  )
   const rank = (visit: T) => (visit.server ? 2 : 0) + (short(visit, total) ? 1 : 0)
   const best = Math.min(...known.map(rank))
   return known.find((visit) => rank(visit) === best)
@@ -22,6 +24,7 @@ const visit = (crawl: Crawl) => ({
   crawl,
   total: crawl.pages.length,
   server: crawl.server?.origin,
+  javascript: crawl.javascript,
 })
 export const closest = (current: Crawl, others: Crawl[]) =>
   pickReference(others.map(visit), visit(current))?.crawl

@@ -30,3 +30,5 @@ export function buildRenderer({ fresh = false } = {}) {
   renameSync(draft, program)
   return program
 }
+
+if (import.meta.main) buildRenderer()

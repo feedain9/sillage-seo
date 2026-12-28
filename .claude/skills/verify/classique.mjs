@@ -22,6 +22,8 @@ export async function open(profile, shots) {
     args: [
       '-r',
       join(import.meta.dirname, 'discret.cjs'),
+      '-r',
+      join(root, 'tooling/google-fake.cjs'),
       join(dist, 'app'),
       '--user-data-dir=' + profile,
       '--disable-background-networking',

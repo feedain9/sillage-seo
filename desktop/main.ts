@@ -1,4 +1,5 @@
-import { google, googleAnswer, googleSummary, forgetGoogle } from './google-main.ts'
+import { google, googleReport, forgetGoogle } from './google-main.ts'
+import { googleForChat } from '../src/google-session.ts'
 import type { GoogleBridge } from '../src/google-types.ts'
 import { reportHtml, type ReportOptions } from '../src/report.ts'
 import { writeReport } from './print.ts'
@@ -190,6 +191,7 @@ function register() {
       writeReport(win!, reportHtml((await snapshot(id)).data, options), format),
     ollamaModels: () => ollamaModels().catch(() => []),
     list: () => history.list(),
+    rendered: (seed: string) => history.rendered(seed),
     open: snapshot,
     differences,
     saveRule: (input: unknown) =>
@@ -281,10 +283,7 @@ function register() {
               if (prior === undefined) return
               return { id: prior, data: prior === -1 ? await previous : history.read(prior) }
             },
-            google: {
-              answer: () => googleAnswer(win!, id, question),
-              summary: () => googleSummary(win!, id),
-            },
+            google: googleForChat(googleReport(win!, id), question),
           },
           question,
           mode,

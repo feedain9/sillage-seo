@@ -1,11 +1,18 @@
-import { createPrivateKey, sign, type KeyObject } from 'node:crypto'
+import { createPrivateKey, sign } from 'node:crypto'
 import { GoogleError, parseGoogleCommand, validateGoogleRequest } from './google.ts'
 import { standalone } from './technical-server.ts'
-import type { Crawl } from './types.ts'
 import { unowned } from './urls.ts'
-import type { GoogleDevice, GoogleLab, GoogleReport, GoogleRequest, GoogleRow } from './google-types.ts'
+import type {
+  GoogleAudit,
+  GoogleDevice,
+  GoogleLab,
+  GoogleReport,
+  GoogleRequest,
+  GoogleRow,
+} from './google-types.ts'
 
-type Service = { kind: 'service'; email: string; key: KeyObject }
+// Des valeurs simples. Dans Sillage Native, elles passent d’un processus à l’autre en JSON.
+type Service = { kind: 'service'; email: string; key: string }
 type Token = { kind: 'token'; token: string }
 export type GoogleAccess = { credential?: Service | Token; key?: string }
 type Dict = Record<string, unknown>
@@ -36,7 +43,7 @@ export function importCredential(value: string): Service | Token {
       ) {
         const key = createPrivateKey(data.private_key)
         if (key.asymmetricKeyType === 'rsa' && (key.asymmetricKeyDetails?.modulusLength ?? 0) >= 2048)
-          return { kind: 'service', email: data.client_email, key }
+          return { kind: 'service', email: data.client_email, key: data.private_key }
       }
     }
   } catch {
@@ -299,7 +306,7 @@ async function lab(
 }
 
 export async function collectGoogle(
-  data: Crawl,
+  data: GoogleAudit,
   previous: GoogleReport,
   request: GoogleRequest,
   access: GoogleAccess,

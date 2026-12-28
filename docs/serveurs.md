@@ -60,7 +60,7 @@ Les [mesures Google](google.md) portent toujours sur la version en ligne. Elles 
 
 Sillage lit d’abord le HTML envoyé par le serveur. Une application affichée par le navigateur, comme un projet Vite sans rendu serveur, y paraît presque vide (`js_dependent`). Next, Nuxt, Astro ou un CMS envoient déjà le contenu.
 
-Pour une telle application, coche **Rendu JavaScript** dans les **Options du crawl**. Les agents et la ligne de commande n’ont pas encore cette option. Pour un serveur local ou privé, Sillage accepte alors jusqu’à 2 000 fichiers et 128 Mio par page, car les outils de développement livrent chaque module à part. Il ignore les connexions de rechargement automatique de Vite, webpack, Next et BrowserSync. Une API placée sur un autre port n’est pas lue. Les données qu’elle fournit manquent alors dans la page.
+Pour une telle application, coche **Rendu JavaScript** dans les **Options du crawl**. Un agent utilise l’option `javascript` de [`crawl_site`](mcp.md#outils), et la ligne de commande `--javascript`. Pour un serveur local ou privé, Sillage accepte alors jusqu’à 2 000 fichiers et 128 Mio par page, car les outils de développement livrent chaque module à part. Il ignore les connexions de rechargement automatique de Vite, webpack, Next et BrowserSync. Une API placée sur un autre port n’est pas lue. Les données qu’elle fournit manquent alors dans la page.
 
 ## Avant de lancer
 

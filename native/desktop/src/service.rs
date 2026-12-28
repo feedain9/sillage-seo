@@ -1,12 +1,12 @@
 //! A single request owns its Node subprocess. No HTTP listener, shell or user-supplied path.
-use crate::{Paths, Result, INVALID};
+use crate::Result;
 use serde_json::{json, Value};
-use sillage_core::history::Series;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-const FAILED: &str = "Le service local de Sillage ne répond pas.";
+pub const FAILED: &str = "Le service local de Sillage ne répond pas.";
 const MAX_LINE: u64 = 160 * 1024 * 1024;
 
 #[derive(Default)]
@@ -21,12 +21,7 @@ impl Job {
     }
     fn send(&self, value: &Value) -> Result<()> {
         let mut pipe = self.input.lock().map_err(|_| FAILED)?;
-        let writer = pipe.as_mut().ok_or(FAILED)?;
-        let line = serde_json::to_vec(value).map_err(|_| FAILED)?;
-        writer
-            .write_all(&line)
-            .and_then(|_| writer.write_all(b"\n"))
-            .map_err(|_| FAILED.to_owned())
+        write_line(pipe.as_mut().ok_or(FAILED)?, value)
     }
     pub fn cancel(&self) {
         self.cancelled
@@ -38,13 +33,12 @@ impl Job {
             *progress = json!({"total":total,"url":url});
         }
     }
+}
 
-    fn check(&self) -> Result<()> {
-        if self.cancelled() {
-            return Err("Demande arrêtée.".into());
-        }
-        Ok(())
-    }
+fn write_line(pipe: &mut ChildStdin, value: &Value) -> Result<()> {
+    let mut line = serde_json::to_vec(value).map_err(|_| FAILED)?;
+    line.push(b'\n');
+    pipe.write_all(&line).map_err(|_| FAILED.to_owned())
 }
 
 #[derive(Default)]
@@ -73,26 +67,19 @@ impl Tasks {
     }
 }
 
+/// Confier une demande au service. `answer` répond à ce qu’il demande en chemin.
 pub fn call(
-    paths: &Paths,
+    resources: &Path,
     job: &Job,
-    op: &str,
-    args: Value,
-    data: Value,
-    previous: Value,
+    request: Value,
+    answer: &dyn Fn(&str, Value) -> Result<Value>,
 ) -> Result<Value> {
-    job.check()?;
-    let mut request = json!({"op":op});
-    request["args"] = args;
-    request["previous"] = previous;
-    if op == "ask" {
-        request["report"] = sillage_core::insights::insights(&data)?;
-    }
-    request["data"] = data;
-    let mut command = Command::new(paths.resources.join("node"));
+    let mut command = Command::new(resources.join("node"));
+    #[cfg(feature = "test-webview")]
+    command.args(crate::fixture::preload(resources));
     command
-        .arg(paths.resources.join("service.cjs"))
-        .current_dir(&paths.resources)
+        .arg(resources.join("service.cjs"))
+        .current_dir(resources)
         .env_clear()
         .env("LANG", "en_US.UTF-8")
         .stdin(Stdio::piped())
@@ -126,24 +113,16 @@ pub fn call(
     command.env("PATH", std::env::join_paths(search).map_err(|_| FAILED)?);
     let mut child = command.spawn().map_err(|_| FAILED)?;
     let result = (|| -> Result<Value> {
-        *job.input.lock().map_err(|_| FAILED)? = child.stdin.take();
+        let mut input = child.stdin.take().ok_or(FAILED)?;
         let mut output = BufReader::new(child.stdout.take().ok_or(FAILED)?);
         let mut buffer = Vec::new();
-        job.check()?;
-        job.send(&request)?;
-        let id = request["args"][0].as_i64();
-        let data = &request["data"];
-        let baseline = if op == "ask" {
-            Some((
-                data["seed"].as_str().ok_or(INVALID)?.to_string(),
-                data["javascript"].as_bool().unwrap_or(false),
-                data["server"]["origin"].as_str().map(String::from),
-                data["pages"].as_array().ok_or(INVALID)?.len() as i64,
-            ))
-        } else {
-            None
-        };
+        // La demande part avant que le tube soit partagé. Un arrêt ne peut donc pas la précéder.
+        write_line(&mut input, &request)?;
         drop(request);
+        *job.input.lock().map_err(|_| FAILED)? = Some(input);
+        if job.cancelled() {
+            job.cancel()
+        }
         loop {
             buffer.clear();
             let len = (&mut output)
@@ -156,26 +135,18 @@ pub fn call(
             let mut msg: Value = serde_json::from_slice(&buffer).map_err(|_| FAILED)?;
             let value = msg["value"].take();
             match msg["event"].as_str() {
-                Some("previous") if op == "ask" => {
-                    let (seed, javascript, server, total) = baseline.as_ref().ok_or(INVALID)?;
-                    let series = Series {
-                        seed,
-                        javascript: *javascript,
-                        server: server.as_deref(),
-                        total: *total,
-                    };
-                    let previous = paths.previous(id.ok_or(INVALID)?, &series)?;
-                    job.send(&json!({"value":previous}))?;
+                Some("result") => return Ok(value),
+                Some("error") => return Err(value.as_str().unwrap_or(FAILED).to_owned()),
+                // Une demande arrêtée n’ouvre plus de boîte de dialogue. Le service rend son résultat.
+                Some(_) if job.cancelled() => {}
+                Some(event) => {
+                    let sent = job.send(&json!({ "value": answer(event, value)? }));
+                    // Arrêté pendant la boîte de dialogue, il l’a déjà rendu et n’écoute plus.
+                    if !job.cancelled() {
+                        sent?
+                    }
                 }
-                Some("error") => {
-                    job.check()?;
-                    return Err(value.as_str().unwrap_or(FAILED).to_owned());
-                }
-                Some("result") => {
-                    job.check()?;
-                    return Ok(value);
-                }
-                _ => return Err(FAILED.into()),
+                None => return Err(FAILED.into()),
             }
         }
     })();

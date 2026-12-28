@@ -73,12 +73,13 @@ Livrée en bêta dans [Sillage Native](native.md). La version classique la recev
 | Images, CSS et JavaScript | Sur la démonstration, ouvrir **Images** et retrouver l’image introuvable et la photo de 1,8 Mio. Un test suspend la visite pendant un fichier et la reprend sans redemander les autres. |
 | [Agents par projet](mcp.md) | Installer une fois, autoriser un site dans un worktree, le retrouver dans un autre et retirer l’accès sans reconnexion. |
 | [Serveur local ou préproduction](serveurs.md) | Corriger un lien cassé sur un serveur local, l’explorer, puis retrouver le lien dans les problèmes résolus par rapport au site en ligne. |
-| [Rendu JavaScript dans WebKit](architecture.md#rendu-javascript) | Explorer une application Vite locale avec **Rendu JavaScript**, puis retrouver ses titres et ses liens. Les deux applications passent les mêmes pages d’essai, dont celles qui tentent de joindre un autre serveur. |
+| [Rendu JavaScript dans WebKit](architecture.md#rendu-javascript) | Explorer une application Vite locale avec **Rendu JavaScript**, puis retrouver ses titres et ses liens. Les deux applications passent les mêmes pages d’essai, dont celles qui tentent de joindre un autre serveur. Demander ensuite à un agent d’auditer la même application et retrouver les mêmes pages. |
 | [Crawls des agents dans l’historique](mcp.md#retrouver-ses-crawls) | Fenêtre ouverte, demander un crawl à un agent. L’audit apparaît avec le nom de l’agent, s’ouvre et se compare au dernier audit complet du site. |
+| [Mesures Google dans Sillage Native](google.md) | Sur la démonstration, trier par sessions puis exporter le tableau. Sur un audit réel, importer un accès, refuser l’envoi, puis l’accepter. Rien ne part avant l’accord. |
 
 ## Pistes pour la suite
 
-1. **Une seule application.** Porter dans Sillage Native les mesures Google, le PDF et les visites planifiées. Elle remplacera alors la version classique.
+1. **Une seule application.** Porter dans Sillage Native le PDF et les visites planifiées. Elle remplacera alors la version classique.
 2. **Préproductions protégées.** Explorer une préproduction derrière un mot de passe, la protection de Vercel ou Cloudflare Access, sans enregistrer l’identifiant dans un audit ni le montrer à un agent.
 3. **Du constat au correctif.** Un agent peut déjà relier un constat au code du dépôt. Mesurer la justesse de ce lien sur plusieurs gabarits, puis proposer une demande de fusion vérifiée par un nouveau crawl.
 4. **Qualité des mesures.** Confronter les rapprochements à des propriétés Google autorisées et étudier CrUX en distinguant données de terrain et tests de laboratoire.

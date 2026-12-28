@@ -60,20 +60,33 @@ pub enum Network {
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum Kind {
+pub enum Kind<'a> {
     Html,
     Resource,
-    /// Script ou données demandés par une page pendant son rendu.
-    Script,
+    /// Script ou données demandés par une page pendant son rendu, avec ses en-têtes.
+    Script(&'a [(String, String)]),
     Sitemap,
     /// Image, feuille de style ou script. Seuls les en-têtes sont lus.
     File,
 }
 
+impl Kind<'_> {
+    /// La même demande, sans les en-têtes de la page.
+    fn bare(self) -> Kind<'static> {
+        match self {
+            Kind::Html => Kind::Html,
+            Kind::Resource => Kind::Resource,
+            Kind::Script(_) => Kind::Script(&[]),
+            Kind::Sitemap => Kind::Sitemap,
+            Kind::File => Kind::File,
+        }
+    }
+}
+
 /// En développement, un module garde souvent sa carte source. react-dom dépasse alors 3 Mio.
 pub(crate) fn size_limit(kind: Kind, network: Network) -> usize {
     match kind {
-        Kind::Script if network != Network::Public => 16 * 1024 * 1024,
+        Kind::Script(_) if network != Network::Public => 16 * 1024 * 1024,
         _ => MAX_BYTES,
     }
 }
@@ -361,20 +374,21 @@ async fn measure(mut response: Response) -> String {
     }
 }
 
-async fn fetch(client: &Client, url: &Url, kind: Kind, limit: usize) -> Result<Reply, Failure> {
+async fn fetch(client: &Client, url: &Url, kind: Kind<'_>, limit: usize) -> Result<Reply, Failure> {
     let gzip = match kind {
         Kind::Html | Kind::File => true,
         Kind::Sitemap => !url.path().to_ascii_lowercase().ends_with(".gz"),
-        Kind::Resource | Kind::Script => false,
+        Kind::Resource | Kind::Script(_) => false,
     };
     let accept = if gzip { "gzip, identity" } else { "identity" };
+    let mut request = client.get(url.clone()).header(ACCEPT_ENCODING, accept);
+    if let Kind::Script(headers) = kind {
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+    }
     let start = Instant::now();
-    let mut response = client
-        .get(url.clone())
-        .header(ACCEPT_ENCODING, accept)
-        .send()
-        .await
-        .map_err(transport_error)?;
+    let mut response = request.send().await.map_err(transport_error)?;
     let kept: &[&str] = if kind == Kind::File {
         &KEPT_FOR_FILES
     } else {
@@ -496,7 +510,7 @@ pub struct Http {
     /// Attente d’un serveur de la personne. Absente pour un site ou une préproduction en ligne.
     restart: Option<Duration>,
     /// Dernière adresse qui a répondu.
-    known: RefCell<Option<(Url, Kind)>>,
+    known: RefCell<Option<(Url, Kind<'static>)>>,
 }
 
 impl Http {
@@ -558,7 +572,7 @@ impl Http {
     fn keep(&self, url: &Url, kind: Kind, answer: Result<Reply, Failure>) -> Result<Reply, Error> {
         match answer {
             Ok(reply) => {
-                self.known.replace(Some((url.clone(), kind)));
+                self.known.replace(Some((url.clone(), kind.bare())));
                 Ok(reply)
             }
             Err(Failure::Silent) => Err(Error::Fetch),
@@ -1092,9 +1106,13 @@ mod tests {
             assert_eq!(response.body, bytes);
         }
         // Comme pour robots.txt, une page en cours de rendu reçoit ses scripts sans compression.
-        let (response, request) = exchange("a.js", Kind::Script, header, bytes.clone());
+        let asked = [("accept", "text/html"), ("hx-request", "true")];
+        let asked = asked.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let (response, request) = exchange("a.js", Kind::Script(&asked), header, bytes.clone());
         assert_eq!(response.unwrap_err(), Error::Body);
         assert!(request.contains("accept-encoding: identity"));
+        assert!(request.contains("hx-request: true") && request.contains("accept: text/html"));
+        assert!(!request.contains("accept: */*"));
         let double = format!("{header}\r\nContent-Encoding: gzip");
         assert_eq!(
             exchange("a", Kind::Sitemap, &double, bytes).0.unwrap_err(),

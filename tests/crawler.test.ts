@@ -361,6 +361,35 @@ test('applies rendering only to HTML 200 and verifies both origin and robots for
   )
 })
 
+test('a rendered page tells the site what it expects and nothing else', async () => {
+  const sent: unknown[] = []
+  await crawlWithTransport(
+    start,
+    async (url, _signal, kind, headers) => {
+      if (kind === 'script') sent.push(headers)
+      return url.endsWith('robots.txt') ? { status: 404 } : { status: 200, body: '<p>Fragment</p>' }
+    },
+    {
+      render: async (_url, _html, _signal, read) => {
+        await read(start + 'liste', {
+          Accept: 'text/html',
+          'HX-Request': 'true',
+          'hx-target': 'liste',
+          Authorization: 'Bearer a',
+          Cookie: 'a=b',
+          Host: 'autre.test',
+          Range: 'bytes=0-1',
+          'Turbo-Frame': 'a\r\nHost: autre.test',
+          'X-PJAX': 'é',
+          'X-Requested-With': 'a'.repeat(201),
+        })
+        return (await read(start + 'pied')).body
+      },
+    },
+  )
+  assert.deepEqual(sent, [{ Accept: 'text/html', 'HX-Request': 'true', 'hx-target': 'liste' }, {}])
+})
+
 test('serializes simultaneous script requests and signals a render failure at the resource limit', async () => {
   let inflight = 0
   let peak = 0

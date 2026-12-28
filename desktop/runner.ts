@@ -16,7 +16,7 @@ export type Work = ScanConfig & {
 type Resource = Awaited<ReturnType<ReadResource>>
 export type ToWorker =
   | { kind: 'stop' }
-  | { kind: 'resource'; id: number; key: number; url: string }
+  | { kind: 'resource'; id: number; key: number; url: string; headers?: Record<string, string> }
   | { kind: 'rendered'; id: number; html?: string }
 type FromWorker =
   | { kind: 'progress'; total: number; url: string }
@@ -80,11 +80,11 @@ export async function runScan(
             const id = msg.id
             const controller = new AbortController()
             current = { id, controller }
-            const read: ReadResource = (url) =>
+            const read: ReadResource = (url, headers) =>
               new Promise((resolve, reject) => {
                 const key = ++seq
                 jobs.set(key, (r) => (r ? resolve(r) : reject(new Error('Ressource indisponible.'))))
-                send({ kind: 'resource', id, key, url })
+                send({ kind: 'resource', id, key, url, headers })
               })
             rendering = rendering.then(async () => {
               let html: string | undefined

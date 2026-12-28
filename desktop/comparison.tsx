@@ -76,17 +76,16 @@ const makeRule = (check: Check): Rule =>
 const errorText = (e: unknown) =>
   String(e).split('Error: ').pop() || 'Impossible de terminer cette action.'
 
+const withModes = (entries: Entry[], rendered: number[] = []) =>
+  entries.map((e) => ({ ...e, javascript: rendered.includes(e.id) }))
+
 type Props = { active: Snapshot; entries: Entry[]; focus: Focus; close: () => void }
+type Choice = { a?: number; b: number }
 export function ComparisonScreen({ active, entries, focus, close }: Props) {
-  // Le premier audit d’un site n’a pas de référence. Il en sert alors à la visite d’un agent, qui lit
-  // toujours le HTML. La liste ne dit pas si les autres audits ont rendu le JavaScript.
-  const [start] = useState(() => {
-    const visits = active.data.javascript ? [] : followers(entries, active.id).filter((e) => e.agent)
-    const next = focus.baseline === undefined && latest(visits)
-    return next ? { a: active.id, b: next.id } : { a: focus.baseline, b: active.id }
-  })
-  const [b, setB] = useState(start.b)
-  const [a, setA] = useState(start.a)
+  const [start, setStart] = useState<Choice>({ a: focus.baseline, b: active.id })
+  const [chosen, setChosen] = useState<Choice>()
+  const { a, b } = chosen ?? start
+  const [modes, setModes] = useState<{ seed: string; rendered: number[] }>()
   const [rule, setRule] = useState(() => makeRule(focus.check))
   const [threshold, setThreshold] = useState(String(rule.threshold))
   const [loaded, setLoaded] = useState<{ a: number; b: number; data: Comparison }>()
@@ -100,15 +99,21 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
   const isDemo = b === 0
   const position = entries.findIndex((e) => e.id === b)
   const seed = isDemo ? 'https://maison-orme.test/' : entries[position]?.seed || active.data.seed
+  // Deux modes de rendu ne se comparent pas. Ceux des audits d’une adresse arrivent un peu après la liste.
+  const rendered = modes?.seed === seed ? modes.rendered : undefined
+  const javascript = !!rendered?.includes(b)
+  const audits = withModes(entries, rendered)
   // Native sorts by visit date. Imported audits can have newer identifiers.
-  const older = entries.filter(
+  const earlier = audits.filter(
     (e, index) => e.seed === seed && (api.native ? position >= 0 && index > position : e.id < b),
   )
+  const older = earlier.filter((e) => e.javascript === javascript)
   const { server, total = 0 } = entries[position] ?? {}
   // Un audit d’un autre serveur n’est jamais choisi d’office.
-  const reference = pickReference(older, { total, server })
+  const reference = rendered && pickReference(older, { total, server, javascript })
   const before = isDemo ? -1 : (a ?? reference?.id)
-  const later = before === undefined && followers(entries, b).length > 0
+  const fixed = isDemo || !older.length
+  const later = before === undefined && followers(audits, b).length > 0
   // Never render an earlier response with the columns or verdict of a new selection.
   const report =
     loaded && loaded.a === before && loaded.b === b && loaded.data.check === rule.check
@@ -131,6 +136,28 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
   }
   useEscape(close)
   useEscapeDetail(open !== undefined, () => setOpen(undefined))
+  useEffect(() => {
+    let cancelled = false
+    void api
+      .rendered(seed)
+      .then((rendered) => {
+        if (cancelled) return
+        // Le premier audit d’un site n’a pas de référence. Il en sert alors à la visite d’un agent.
+        if (!modes && focus.baseline === undefined) {
+          const visits = followers(withModes(entries, rendered), active.id)
+          const next = latest(visits.filter((e) => e.agent))
+          if (next) setStart({ a: active.id, b: next.id })
+        }
+        setModes({ seed, rendered })
+      })
+      .catch(() => {
+        // Sans les modes, tout reste au choix. Deux audits incomparables donnent leur propre erreur.
+        if (!cancelled) setModes({ seed, rendered: [] })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [seed, entries])
   useEffect(() => {
     let cancelled = false
     reset()
@@ -243,8 +270,8 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
               <select
                 aria-label="Crawl de référence"
                 value={before ?? ''}
-                disabled={isDemo || older.length === 0}
-                onChange={(e) => setA(Number(e.target.value))}
+                disabled={fixed}
+                onChange={(e) => setChosen({ a: Number(e.target.value), b })}
               >
                 {isDemo ? (
                   <option value="-1">{date(report?.before ?? null)} · 24 URL</option>
@@ -252,19 +279,21 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
                   <>
                     {before === undefined && (
                       <option value="">
-                        {older.length ? 'Choisir un audit' : 'Aucun audit antérieur'}
+                        {rendered && (older.length ? 'Choisir un audit' : 'Aucun audit comparable')}
                       </option>
                     )}
-                    {older.map((e) => (
-                      <option key={e.id} value={e.id}>
+                    {earlier.map((e) => (
+                      <option key={e.id} value={e.id} disabled={e.javascript !== javascript}>
                         {e.server && new URL(e.server).host + ' · '}
                         {stamp(e)}
+                        {e.javascript !== javascript &&
+                          (e.javascript ? ' · Rendu JavaScript' : ' · HTML initial')}
                       </option>
                     ))}
                   </>
                 )}
               </select>
-              <ChevronDown size={14} />
+              {!fixed && <ChevronDown size={14} />}
             </div>
           </label>
           <ArrowRight size={18} />
@@ -274,10 +303,7 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
               <select
                 aria-label="Crawl à contrôler"
                 value={b}
-                onChange={(e) => {
-                  setA(undefined)
-                  setB(Number(e.target.value))
-                }}
+                onChange={(e) => setChosen({ b: Number(e.target.value) })}
               >
                 <option value="0">
                   Démo · {isDemo ? date(report?.after ?? null) : 'Maison Orme'}
@@ -302,7 +328,7 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
             </button>
           </div>
         )}
-        {before === undefined ? (
+        {before === undefined && rendered ? (
           <div className="needsPair">
             <GitCompareArrows size={33} />
             <h2>
@@ -311,7 +337,7 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
                 : older.length
                   ? 'Choisis l’audit de référence'
                   : later
-                    ? 'Aucun audit plus ancien'
+                    ? 'Aucun audit comparable avant celui-ci'
                     : 'Un deuxième crawl est nécessaire'}
             </h2>
             <p>
@@ -319,19 +345,20 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
                 ? 'Choisis-en un autre dans le menu « Après ».'
                 : older.length
                   ? 'Les audits précédents viennent d’un autre serveur. Pour comparer quand même, choisis-en un dans le menu « Avant ».'
-                  : later
-                    ? 'Choisis un audit plus récent dans le menu « Après », ou relance le crawl depuis la même adresse de départ.'
-                    : (server
-                        ? 'Explore d’abord le site en ligne, puis relance le crawl de ce serveur. '
-                        : 'Relance le crawl depuis la même adresse de départ. ') +
-                      'Choisis ensuite l’audit le plus récent dans le menu « Après ».'}
+                  : (earlier.length ? 'Les audits précédents n’ont pas le même mode de rendu. ' : '') +
+                    (later
+                      ? 'Choisis un audit plus récent dans le menu « Après », ou relance le crawl depuis la même adresse de départ.'
+                      : (server
+                          ? 'Explore d’abord le site en ligne, puis relance le crawl de ce serveur. '
+                          : 'Relance le crawl depuis la même adresse de départ. ') +
+                        'Choisis ensuite l’audit le plus récent dans le menu « Après ».')}
             </p>
             <code>{seed}</code>
             <div>
               <button className="primary" onClick={close}>
                 Retour au site
               </button>
-              <button className="export" onClick={() => setB(0)}>
+              <button className="export" onClick={() => setChosen({ b: 0 })}>
                 <FlaskConical size={15} />
                 Essayer la démo
               </button>

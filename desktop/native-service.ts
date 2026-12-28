@@ -1,6 +1,16 @@
 // One isolated process per request. stdin/stdout are private pipes to the Rust parent.
 import { homedir } from 'node:os'
 import { answerQuestion } from '../src/chat.ts'
+import { parseGoogleCommand } from '../src/google.ts'
+import {
+  googleForChat,
+  googleState,
+  runGoogle,
+  startGoogle,
+  type GoogleHost,
+  type GoogleSession,
+} from '../src/google-session.ts'
+import type { GoogleReport } from '../src/google-types.ts'
 import { modelCatalog, providers } from '../src/providers.ts'
 import { ollamaModels } from '../src/ollama.ts'
 import { compare } from '../src/compare.ts'
@@ -17,6 +27,9 @@ type Request = {
   data: Crawl
   previous: Crawl
   report: ReturnType<typeof insights>
+  /** Mesures affichées dans Outils → Google pour cet audit. */
+  google?: GoogleReport | null
+  session?: GoogleSession | null
 }
 
 const controller = new AbortController()
@@ -44,6 +57,13 @@ function request(event: string, value?: unknown) {
   })
 }
 
+// Rust ouvre les boîtes de dialogue et les fichiers. Il ne transmet aucun chemin.
+const host: GoogleHost = {
+  read: async (key) => ((await request('read', key)) as string | null) ?? undefined,
+  confirm: async (detail) => (await request('confirm', detail)) === true,
+  save: async (...file) => (await request('save', file)) === true,
+}
+
 async function run(input: Request) {
   const { op, args, data, report, previous } = input
   switch (op) {
@@ -61,12 +81,21 @@ async function run(input: Request) {
           report,
           previous: async () =>
             ((await request('previous')) as { id: number; data: Crawl } | null) ?? undefined,
+          google: googleForChat(input.google ?? undefined, args[1]),
         },
         args[1],
         args[2],
         args[3] ?? '',
         args[4] ?? '',
       )
+    case 'google': {
+      const command = parseGoogleCommand(args[1])
+      const session = input.session ?? startGoogle(data)
+      const message =
+        command.action === 'status' ? undefined : await runGoogle(session, command, data, host, signal)
+      // Rust garde les accès pour la demande suivante. La fenêtre reçoit seulement l’état.
+      return { access: session.access, state: googleState(session, message) }
+    }
     case 'saveReportFile':
       return reportHtml(data, args[1])
     case 'saveRule':

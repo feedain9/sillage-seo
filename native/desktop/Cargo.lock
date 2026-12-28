@@ -3287,6 +3287,7 @@ dependencies = [
  "ego-tree",
  "encoding_rs",
  "flate2",
+ "libc",
  "native-tls",
  "regex",
  "reqwest 0.12.28",
@@ -3305,6 +3306,10 @@ dependencies = [
 name = "sillage-native"
 version = "0.5.0"
 dependencies = [
+ "block2",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "rfd",
  "serde_json",
  "sillage-core",

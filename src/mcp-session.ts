@@ -7,6 +7,7 @@ import { createQuery } from './query-engine.ts'
 import { closest, latest } from './reference.ts'
 import { open as openServer, ServerError, type Start } from './server.ts'
 import type { Crawl, Server } from './types.ts'
+import { RenderError, withWebKit, type Render } from './webkit.ts'
 
 export type Capture = {
   source: 'demo' | 'snapshot' | 'history' | 'crawl'
@@ -44,6 +45,8 @@ export type CrawlRequest = {
   limit: number
   sitemap?: string
   resources?: boolean
+  /** Lire chaque page après l’exécution de ses scripts. */
+  javascript?: boolean
   /** Nom du client qui demande la visite. */
   agent?: string
 }
@@ -57,7 +60,12 @@ export const waitMs = 45_000
  * Une capture active par connexion. Elle suit les choix du projet, et chaque visite finie s’ajoute à
  * l’historique de Sillage Native.
  */
-export function createSession(options: Options, run: typeof crawl, open = openServer) {
+export function createSession(
+  options: Options,
+  run: typeof crawl,
+  open = openServer,
+  rendering = withWebKit,
+) {
   const { includeQuery, project } = options
   let active = options.capture
   let index: ReturnType<typeof createQuery> | undefined
@@ -139,7 +147,7 @@ export function createSession(options: Options, run: typeof crawl, open = openSe
   // Une visite faite pendant une panne ne sert qu’à défaut d’une autre, quel que soit son nombre de pages.
   function reference(data: Crawl) {
     const recent = active.source === 'demo' ? [] : [active.current, active.before]
-    const known = recent.flatMap((c) => (c?.seed === data.seed && !c.javascript ? [c] : []))
+    const known = recent.filter((crawl): crawl is Crawl => crawl?.seed === data.seed)
     // Le port d’un serveur sert à plusieurs projets. Seul l’historique du site est consulté.
     const site = project?.read()?.origin
     const saved = site && data.seed.startsWith(site + '/') ? history(site).reference(data) : undefined
@@ -170,7 +178,8 @@ export function createSession(options: Options, run: typeof crawl, open = openSe
     }
   }
 
-  function start({ url, server, limit, sitemap, resources = false, agent }: CrawlRequest) {
+  function start(request: CrawlRequest) {
+    const { url, server, limit, sitemap, resources = false, javascript, agent } = request
     idle()
     const abort = new AbortController()
     const stop = new AbortController()
@@ -186,29 +195,33 @@ export function createSession(options: Options, run: typeof crawl, open = openSe
       abort: () => abort.abort(),
       finished: Promise.resolve(),
     }
+    async function visit(render?: Render) {
+      // Un serveur local compile parfois sa première page. Cette lecture fait partie du crawl.
+      const from: Start = server ? await open(server, url, abort.signal) : { seed: url }
+      next.url = from.seed
+      return run(from.seed, {
+        server: from.server,
+        limit,
+        signal: abort.signal,
+        finish: AbortSignal.any([stop.signal, AbortSignal.timeout(maxDuration)]),
+        sitemap,
+        discoverSitemap: !sitemap,
+        resources,
+        render,
+        // Un site retiré arrête la visite, même si l’agent n’appelle plus aucun outil.
+        onPage: () => {
+          next.pages++
+          sync()
+        },
+        onResource: () => {
+          next.resources!++
+          sync()
+        },
+      })
+    }
     async function work() {
       try {
-        // Un serveur local compile parfois sa première page. Cette lecture fait partie du crawl.
-        const from: Start = server ? await open(server, url, abort.signal) : { seed: url }
-        next.url = from.seed
-        const crawled = await run(from.seed, {
-          server: from.server,
-          limit,
-          signal: abort.signal,
-          finish: AbortSignal.any([stop.signal, AbortSignal.timeout(maxDuration)]),
-          sitemap,
-          discoverSitemap: !sitemap,
-          resources,
-          // Un site retiré arrête la visite, même si l’agent n’appelle plus aucun outil.
-          onPage: () => {
-            next.pages++
-            sync()
-          },
-          onResource: () => {
-            next.resources!++
-            sync()
-          },
-        })
+        const crawled = await (javascript ? rendering(abort.signal, visit) : visit())
         // L’accord a pu être retiré depuis la dernière page, pendant la lecture du sitemap.
         sync()
         abort.signal.throwIfAborted()
@@ -225,12 +238,22 @@ export function createSession(options: Options, run: typeof crawl, open = openSe
       } catch (error) {
         next.state = 'failed'
         next.error ??=
-          error instanceof ServerError ? error.message : 'Crawl interrompu ou site inaccessible.'
+          error instanceof ServerError || error instanceof RenderError
+            ? error.message
+            : 'Crawl interrompu ou site inaccessible.'
       }
     }
     job = next
     next.finished = work()
     return next
+  }
+
+  /** L’audit ouvert porte sur l’une de ces origines et ses scripts ont été exécutés. */
+  function rendered(...origins: (string | undefined)[]) {
+    const { source, current } = active
+    const places = [new URL(current.seed).origin, current.server?.origin]
+    const here = origins.some((origin) => origin && places.includes(origin))
+    return source !== 'demo' && here && !!current.javascript
   }
 
   /** Attendre la fin du crawl, sans dépasser le délai ni survivre à l’annulation de l’appel. */
@@ -253,6 +276,7 @@ export function createSession(options: Options, run: typeof crawl, open = openSe
     sync,
     idle,
     open: openAudit,
+    rendered,
     start,
     wait,
     history,

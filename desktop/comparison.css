@@ -101,9 +101,6 @@
   color: var(--mute);
   cursor: default;
 }
-.comparisons select:disabled + svg {
-  display: none;
-}
 .rulePanel label input:not([type='checkbox']) {
   padding-right: 10px;
 }

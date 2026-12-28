@@ -507,6 +507,22 @@ pub fn read(path: &Path, id: i64) -> Result<Value> {
     local(path, |db| load(db, id, false))
 }
 
+/// Audits de cette adresse dont les scripts ont été exécutés. Le savoir demande de lire les captures,
+/// donc list ne le dit pas.
+pub fn rendered(path: &Path, seed: &str) -> Result<Value> {
+    local(path, |db| {
+        let sql = "SELECT id FROM audits WHERE seed=? AND json_extract(snapshot,'$.javascript')";
+        let mut query = db.prepare(sql).map_err(database_error)?;
+        let rows = query
+            .query_map([seed], |r| r.get(0))
+            .map_err(database_error)?;
+        let ids: Vec<i64> = rows
+            .collect::<rusqlite::Result<_>>()
+            .map_err(database_error)?;
+        Ok(json!(ids))
+    })
+}
+
 /// Audits comparables à une visite.
 pub struct Series<'a> {
     pub seed: &'a str,
@@ -822,6 +838,8 @@ mod tests {
             Some(other)
         );
         assert_eq!(baseline(&path, &online(SEED, true), js).unwrap(), None);
+        assert_eq!(rendered(&path, SEED).unwrap(), json!([js]));
+        assert_eq!(rendered(&path, "https://autre.test/").unwrap(), json!([]));
         assert_eq!(
             baseline(&path, &online("https://autre.test/", false), i64::MAX).unwrap(),
             None

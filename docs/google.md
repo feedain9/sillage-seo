@@ -1,5 +1,7 @@
 # Croiser les mesures Google avec un crawl
 
+Disponible dans Sillage classique, et dans [Sillage Native](native.md) à partir de la 0.5.0-beta.8.
+
 Ouvrir un audit, puis **Outils → Google**. Chaque ligne représente une URL du crawl. Cliquer sur son chemin pour consulter sa fiche, sur un en-tête pour changer le tri ou sur **Détail PageSpeed** pour lire les temps et la date du test. La recherche filtre le tableau. Les compteurs et les exports conservent le périmètre de l’audit.
 
 Sur un domaine `.test`, le bandeau **Données fictives** identifie un jeu de mesures calculé sur le Mac. Changer les dates puis choisir **Actualiser la démo** recalcule les exemples. Ce mode désactive l’import des accès et les appels Google. Les réponses du chat et les exports portent aussi la mention de démonstration.
@@ -10,7 +12,7 @@ Sur un domaine `.test`, le bandeau **Données fictives** identifie un jeu de mes
 2. Pour Search Console, indiquer le préfixe exact enregistré, par exemple `https://www.exemple.fr/`, ou la propriété de domaine `sc-domain:exemple.fr`. Pour GA4, saisir le numéro de propriété, par exemple `123456789`. Un identifiant de collecte commençant par `G-` désigne un autre objet.
 3. Choisir une période de 1 à 366 jours inclus. Par défaut, Sillage propose 28 jours se terminant trois jours avant la date UTC courante. Une mesure PageSpeed a toujours lieu au moment de la demande.
 4. Pour PageSpeed, cocher une à cinq pages dans le tableau et choisir mobile, bureau ou les deux. Seules les pages HTML en 200 de la même origine, sans paramètres ni fragment et dont l’adresse ne dépasse pas 2 048 caractères, peuvent être envoyées.
-5. Lire l’aperçu puis cliquer sur **Vérifier et envoyer…**. Une fenêtre native récapitule les données transmises et demande une confirmation. Vérifier notamment les chemins susceptibles de contenir des identifiants. **Arrêter la série** interrompt les demandes en cours. Les appels déjà partis peuvent être décomptés du quota.
+5. Lire l’aperçu puis cliquer sur **Vérifier et envoyer…**. Une fenêtre native récapitule les données transmises et demande une confirmation. Vérifier notamment les chemins susceptibles de contenir des identifiants. Elle coupe une adresse de plus de 200 caractères, que l’aperçu montre en entier. **Arrêter la série** interrompt les demandes en cours. Les appels déjà partis peuvent être décomptés du quota.
 
 Les demandes sont indépendantes. Par exemple, pour ajouter PageSpeed à un tableau de trafic déjà chargé, décocher Search Console et GA4, puis choisir les pages. Les mesures des sources non sélectionnées restent en mémoire. La relance remplace les mesures demandées, y compris si certaines deviennent indisponibles. Une interruption conserve le dernier tableau terminé.
 
@@ -47,9 +49,9 @@ Les résultats [Lighthouse de PageSpeed](https://developers.google.com/speed/doc
 
 Après avoir ouvert le tableau, revenir au crawl et demander par exemple « Quelles pages ont le plus de sessions GA4 ? », « Quels scores PageSpeed sur mobile ? » ou « Quelles sont les opportunités SEO ? ». La dernière question classe jusqu’à dix URL par impressions décroissantes parmi celles en position moyenne de 4 à 15 avec au moins une impression. Cette sélection éditoriale mérite une vérification des requêtes et du contenu de chaque page.
 
-En mode local, le chat lit les résultats sans nouvel appel. Si un assistant externe est choisi, vérifier l’aperçu de la question et des compteurs avant confirmation. Le résumé Google ne contient ni adresse de page ni propriété. Le texte saisi dans la question pourrait en contenir.
+En mode local, le chat lit les résultats sans nouvel appel. Avec un assistant externe, une question sur ces mesures part avec leur résumé, sans autre confirmation. Ce résumé ne contient ni adresse de page ni propriété. Le texte saisi dans la question pourrait en contenir.
 
-Les accès restent dans le processus principal de l’application. **Déconnecter**, ouvrir le panneau Google d’un autre audit ou fermer la fenêtre retire la session. Cette action laisse intacts le fichier d’origine, les autorisations chez Google et les éventuels exports. Les mesures ne sont pas ajoutées à la base SQLite.
+Les accès restent en mémoire dans le processus principal de l’application. La fenêtre ne les reçoit jamais. Sillage Native les confie à son service Node le temps de chaque demande, par un tube privé. **Déconnecter**, ouvrir le panneau Google d’un autre audit, supprimer l’audit ou fermer la fenêtre retire la session. Cette action laisse intacts le fichier d’origine, les autorisations chez Google et les éventuels exports. Les mesures ne sont pas ajoutées à la base SQLite.
 
 Les boutons **CSV** et **JSON** enregistrent toutes les lignes du crawl, sans paramètres d’URL ni identifiants de propriété. Les domaines et chemins restent visibles. Le champ `page` est l’indice dans la liste du crawl, à partir de zéro. Il distingue deux URL dont les chemins deviennent identiques après masquage. Un export de démonstration porte `demo=true`.
 
@@ -62,7 +64,7 @@ Les boutons **CSV** et **JSON** enregistrent toutes les lignes du crawl, sans pa
 | HTTP 429                    | Attendre avant de relancer. Sur PageSpeed, la série s’arrête aussi sur 401 ou 403.                                                                                                     |
 | Rapport limité ou incomplet | Réduire la période, vérifier le domaine et comparer les adresses exactes. Chaque réponse est limitée à 16 Mio. Les requêtes expirent après 30 secondes, ou 90 secondes pour PageSpeed. |
 
-Les [tests unitaires](../tests/google.test.ts) injectent les réponses Google en mémoire. Le [test Electron](../tooling/google-smoke.mjs) vérifie la démonstration puis le parcours d’autorisation avec un audit synthétique, un jeton factice et quatre réponses simulées. Il vérifie notamment qu’un refus bloque tout envoi. Le profil temporaire est supprimé à la fin. Après installation des dépendances et d’Electron, les commandes suivantes ne nécessitent ni compte ni quota.
+Les [tests unitaires](../tests/google.test.ts) injectent les réponses Google en mémoire. Le [test Electron](../tooling/google-smoke.mjs) vérifie la démonstration puis le parcours d’autorisation avec un audit synthétique, un jeton factice et quatre réponses simulées. Il vérifie notamment qu’un refus bloque tout envoi. `npm run test:native` joue ce parcours dans la fenêtre de Sillage Native, avec un [Google simulé](../tooling/google-fake.cjs). Le profil temporaire est supprimé à la fin. Après installation des dépendances et d’Electron, les commandes suivantes ne nécessitent ni compte ni quota.
 
 ```sh
 node --test tests/google.test.ts

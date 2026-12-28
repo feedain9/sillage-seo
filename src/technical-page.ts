@@ -111,6 +111,10 @@ const notFound =
 // Ces écritures ne séparent pas les mots par des espaces. Leur décompte n’a pas de sens ici.
 const unspaced = /^(?:zh|ja|th|lo|km|my)(?:-|$)/i
 
+/** Le HTML reçu est presque vide. Les scripts de la page la remplissent ensuite. */
+export const unrendered = ({ technical, wordCount }: Page) =>
+  !!technical?.emptyApp && (wordCount ?? 0) < thresholds.appWords
+
 export function checkText(page: Page, data: Crawl, { check }: Recorder) {
   const { url, technical: t, wordCount: words } = page
   for (const [field, name, label] of [
@@ -152,7 +156,7 @@ export function checkText(page: Page, data: Crawl, { check }: Recorder) {
     check(
       'js_dependent',
       url,
-      t && t.emptyApp && (words ?? 0) < thresholds.appWords,
+      t && unrendered(page),
       `Conteneur d’application vide et ${words ?? 0} mots dans le HTML reçu`,
     )
 }

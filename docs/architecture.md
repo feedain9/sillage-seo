@@ -14,6 +14,7 @@ flowchart LR
   Engine --> DB
   Main <-->|Rendu facultatif| Render[Chromium isolé]
   CLI[CLI Sillage] --> Crawl
+  Crawl <-->|Rendu pour la CLI ou un agent| WebKit[WebKit isolé]
   Crawl -->|GET| Origin[Site en ligne ou serveur choisi]
   Crawl -->|Démonstration| Demo[Site en mémoire]
   Main <-->|Audits et index| DB[(SQLite local)]
@@ -84,10 +85,14 @@ Avec cette option, le moteur confie chaque page HTML en 200, déjà télécharg�
 | | Sillage classique | Sillage Native |
 |---|---|---|
 | Navigateur | Chromium, livré avec l’application | WebKit, fourni par macOS |
-| Où il tourne | [Fenêtre invisible](../desktop/render.ts), sans accès à Node ni au pont de l’application | [Programme séparé](../native/render/main.swift), lancé par le [moteur Rust](../native/src/crawl_render.rs) pour toute la visite. S’il plante, un autre le remplace. |
+| Où il tourne | [Fenêtre invisible](../desktop/render.ts), sans accès à Node ni au pont de l’application | [Programme séparé](../native/render/main.swift), lancé par le [moteur Rust](../native/src/crawl_render.rs) pour toute la visite. S’il plante, un autre le remplace. Un crawl d’agent ou de la ligne de commande [utilise le même](../src/webkit.ts). |
 | Qui répond à la page | [Gestionnaire de protocole de session](https://www.electronjs.org/docs/latest/api/protocol) | [Gestionnaire d’adresses](https://developer.apple.com/documentation/webkit/wkurlschemehandler) de WebKit |
 
-La page garde son adresse d’origine mais n’a aucun accès au réseau, pas même pour chercher l’adresse d’un autre site. Ses scripts et ses lectures de données GET sur la même origine sont demandés au moteur, avec les mêmes contrôles DNS, règles d’exploration et délais que les documents. Le moteur fixe le [budget de chaque page](performance.md#plafonds-et-couverture-partielle), plus large pour un serveur de développement. Les fenêtres, boîtes de dialogue, impressions, téléchargements, prélectures, envois de formulaire, départs vers une autre page et demandes de permission sont refusés. Ce que la page enregistre disparaît avant la suivante.
+La page garde son adresse d’origine mais n’a aucun accès au réseau, pas même pour chercher l’adresse d’un autre site. Ses scripts et ses lectures GET sur la même origine sont demandés au moteur, avec les mêmes contrôles DNS, règles d’exploration et délais que les documents. Le moteur fixe le [budget de chaque page](performance.md#plafonds-et-couverture-partielle), plus large pour un serveur de développement. Les fenêtres, boîtes de dialogue, impressions, téléchargements, prélectures, envois de formulaire, départs vers une autre page et demandes de permission sont refusés. Ce que la page enregistre disparaît avant la suivante.
+
+Une page peut fabriquer son propre code, comme Alpine ou les gabarits de Vue. Elle peut lire du JSON, du texte ou un morceau de HTML, comme htmx, Turbo ou jQuery. Du HTML reçu à la place d’un script reste une erreur.
+
+Un site n’envoie souvent un morceau que si la demande l’annonce. Sinon, il renvoie la page entière et l’audit compterait ses titres en double. Le moteur transmet donc `Accept`, `X-Requested-With`, `HX-Request`, `HX-Target`, `Turbo-Frame` et `X-PJAX`. Aucun autre en-tête de la page ne part, ni cookie ni jeton.
 
 La page est lue après son chargement, dès que 400 ms passent sans demande, avec au moins 25 images par seconde et jamais plus de 100 ms entre deux. Un script qui l’occupe encore en fait perdre. Un calcul qui revient sans cesse, comme celui d’un carrousel, ne la retient pas. Passé un quart du temps prévu, elle est lue à la première pause. Seul le HTML sérialisé retourne à l’extracteur. Le code HTTP et les directives d’en-tête restent ceux de la réponse originale.
 
@@ -145,7 +150,7 @@ Le [serveur](../src/mcp.ts) partage les règles et le moteur de requêtes avec l
 
 | Table | Contenu et rôle |
 |---|---|
-| `audits` | Une ligne par audit, avec son identifiant, l’URL de départ, la date, le nombre de pages et le JSON d’origine. La liste ne lit pas le JSON. |
+| `audits` | Une ligne par audit, avec son identifiant, l’URL de départ, la date, le nombre de pages et le JSON d’origine. La liste ne lit pas le JSON. Le mode de rendu n’est écrit que là, et **Comparer** le demande à part, pour une seule adresse. |
 | `audit_metadata` | Version de collecte, limite, indicateur de coupure et motifs. Pour un ancien audit, la version vaut `0.1` et les limites ou motifs inconnus restent nuls. |
 | `audit_links` | Un couple source-cible par audit et par nature de lien, `navigation` ou `redirect`. La clé primaire élimine les répétitions. Un index secondaire permet une recherche par cible. Les visites d’agents n’y écrivent rien, car ces lignes font les quatre cinquièmes du poids d’un audit et aucun écran ne les lit. |
 
@@ -187,7 +192,7 @@ La commande `compare` renvoie 0 si le rapport a été produit et 3 en cas d’er
 
 [`comparisonIntent()`](../src/comparison-chat.ts) combine le filtre local reconnu et les mots d’évolution, par exemple « Quels liens vers des 404 sont nouveaux ? ». Dans la fenêtre, la référence automatique est le dernier audit en ligne plus ancien, avec exactement la même URL de départ et le même mode de rendu. Un audit de serveur sans référence en ligne se compare à la visite précédente du même serveur. La référence peut être partielle. Avec moins de la moitié des pages de l’audit étudié, elle passe après les autres. La règle est dans [`pickReference()`](../src/reference.ts). Sans référence, Sillage le signale avant tout envoi à un agent.
 
-Le chat peut cibler un état précis. [L’écran de comparaison](../desktop/comparison.tsx) permet de changer de référence, de nommer la règle, d’ajuster son seuil et de la sauvegarder. La règle désigne le contrôle et le seuil, indépendamment de la question initiale. La recherche, la page affichée et le filtre d’état modifient seulement l’affichage. Le verdict et l’export s’appliquent à l’ensemble de la comparaison.
+Le chat peut cibler un état précis. [L’écran de comparaison](../desktop/comparison.tsx) permet de changer de référence, de nommer la règle, d’ajuster son seuil et de la sauvegarder. Un audit fait dans l’autre mode de rendu y reste visible, mais grisé. La règle désigne le contrôle et le seuil, indépendamment de la question initiale. La recherche, la page affichée et le filtre d’état modifient seulement l’affichage. Le verdict et l’export s’appliquent à l’ensemble de la comparaison.
 
 ## Consentement et limites de confiance
 
@@ -198,7 +203,7 @@ Le chat peut cibler un état précis. [L’écran de comparaison](../desktop/com
 | Exporter une comparaison | [`exportComparison()`](../src/exports.ts) masque par défaut les paramètres et fragments après calcul. Deux URL distinctes peuvent alors sembler identiques. Le domaine, les chemins et le nom de règle peuvent toujours contenir des informations sensibles. Désactiver le masquage dans la fenêtre ou passer `--include-query` conserve les URL intégrales. |
 | Poser une question locale | Le [moteur de requêtes](../src/query-engine.ts) applique les filtres et classements reconnus par le [parseur français](../src/query.ts). Les résultats GEO et Google proviennent de l’audit et des mesures chargées en mémoire. Aucun modèle n’est requis. |
 | Connecter un agent en MCP | Sans site autorisé, l’agent ne lit que la démonstration. Une autorisation ouvre les crawls et les audits enregistrés d’une seule origine, pour un seul dépôt. Les serveurs locaux et les préproductions demandent la leur. Chaque crawl fini s’ajoute à l’historique de Sillage Native, avec les URL complètes et le nom du client. Les paramètres des URL sont masqués par défaut. Les titres et les chemins peuvent parvenir au fournisseur de l’agent. L’inscription persiste pour tous les projets jusqu’à `uninstall`. |
-| Charger Google | [Identifiants et mesures](google.md) restent en mémoire dans le processus principal pour la session. Les indicateurs dérivés sont transmis au tableau. Chaque série externe requiert un aperçu et une confirmation. |
+| Charger Google | [Identifiants et mesures](google.md) restent en mémoire dans le processus principal pour la session. Sillage Native les confie à son service Node le temps d’une demande. Les indicateurs dérivés sont transmis au tableau. Chaque série externe requiert un aperçu et une confirmation. |
 | Planifier | Les [visites périodiques](automatisation.md) réutilisent le moteur de crawl avec une progression distincte. Un échec ne détruit pas la visite manuelle suspendue. |
 | Générer un bilan | Le [rapport](rapports.md) est recalculé dans le processus principal. Le PDF utilise un document local isolé avec JavaScript désactivé et les accès réseau bloqués. |
 | Utiliser Ollama | Les [appels locaux](../src/ollama.ts) utilisent uniquement la boucle locale sur le port 11434. Le chat envoie la question directement au modèle choisi. |

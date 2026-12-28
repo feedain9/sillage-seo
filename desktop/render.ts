@@ -6,7 +6,8 @@ const policy = [
   // Ni boîte de dialogue, ni impression, ni téléchargement.
   'sandbox allow-scripts allow-same-origin',
   "default-src 'none'",
-  "script-src 'self' 'unsafe-inline'",
+  // Alpine et les gabarits de Vue fabriquent leur code avec eval. Il n’a pas plus de droits que le leur.
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
   "connect-src 'self'",
   "style-src 'unsafe-inline'",
   'img-src data:',
@@ -20,6 +21,10 @@ const maxOutput = 2 * 1024 * 1024
 // Un flux ouvert pour recharger la page pendant le développement. Il ne finit jamais et ne porte
 // aucun contenu. Vite et Next passent par WebSocket, déjà refusé.
 const live = /^\/(?:browser-sync|socket\.io|sockjs-node|__webpack_hmr|_next\/webpack-hmr)(?:\/|$)/
+const readable =
+  /^(?:text|application)\/(?:javascript|ecmascript|x-javascript|json|plain|[a-z0-9.+-]+\+json)$/
+// Ces demandes préparent la page suivante. Elles ne changent rien à celle-ci.
+const prefetches = ['sec-purpose', 'purpose', 'next-router-prefetch']
 // Au-delà, un chemin redemandé est une interrogation régulière, et un ralentissement revient tout seul,
 // comme celui d’un carrousel. Ils ne retiennent plus la capture.
 const maxRepeats = 3
@@ -77,6 +82,8 @@ export async function renderPage(
   let inflight = 0
   let activity = 0
   const asked = new Map<string, number>()
+  /** Adresses chargées comme des scripts. Electron ne le dit pas au moment de répondre. */
+  const scripts = new Set<string>()
   let blocked = false
   let left = false
   let total = 0
@@ -104,13 +111,10 @@ export async function renderPage(
         },
       })
     }
-    const destination = request.headers.get('sec-fetch-dest') ?? request.destination
-    if (destination && !['script', 'empty'].includes(destination)) return forbidden()
     if (
       live.test(target.pathname) ||
       request.headers.get('accept') === 'text/event-stream' ||
-      // Une prélecture prépare la page suivante. Elle ne change rien à celle-ci.
-      request.headers.has('sec-purpose')
+      prefetches.some((name) => request.headers.has(name))
     )
       return forbidden()
     if (++count > budget.requests || total >= budget.bytes) {
@@ -124,17 +128,13 @@ export async function renderPage(
     activity += step
     const task = tail.then(async () => {
       if (!active || deadline.aborted) return forbidden()
-      const result = await read(request.url)
+      const result = await read(request.url, Object.fromEntries(request.headers))
       if (!active || deadline.aborted) return forbidden()
       const type = (result.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
       total += Buffer.byteLength(result.body)
-      if (
-        result.status !== 200 ||
-        total > budget.bytes ||
-        !/^(?:text|application)\/(?:javascript|ecmascript|x-javascript|json|plain|[a-z0-9.+-]+\+json)$/.test(
-          type,
-        )
-      ) {
+      // Un script lit parfois un morceau de page. Une page à la place d’un script reste une erreur.
+      const known = readable.test(type) || (type === 'text/html' && !scripts.has(request.url))
+      if (result.status !== 200 || total > budget.bytes || !known) {
         blocked = true
         return forbidden()
       }
@@ -168,6 +168,7 @@ export async function renderPage(
       (target.protocol === 'https:' || target.protocol === 'http:') &&
       details.method === 'GET' &&
       ['mainFrame', 'script', 'xhr'].includes(details.resourceType)
+    if (details.resourceType === 'script') scripts.add(details.url)
     respond({ cancel: !allowed })
   })
   const window = new BrowserWindow({

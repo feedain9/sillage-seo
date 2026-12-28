@@ -20,7 +20,9 @@ import { allowedOrigin, commandName, projectCommand, workspace } from './mcp-wor
 import { paginate, sections, type PageQuery } from './query-engine.ts'
 import { open } from './server.ts'
 import { loadCrawl } from './snapshot.ts'
+import { unrendered } from './technical-page.ts'
 import { standalone } from './technical-server.ts'
+import { findRenderer, withWebKit } from './webkit.ts'
 
 function positive(raw: string, max = Number.MAX_SAFE_INTEGER) {
   const n = Number(raw)
@@ -95,11 +97,11 @@ export async function createMcpServer(
   args: string[],
   run: typeof crawl = crawl,
   pause = waitMs,
-  network = { locate, open },
+  system = { locate, open, withWebKit, findRenderer },
 ) {
   const options = await settings(args)
   const { project } = options
-  const session = createSession(options, run, network.open)
+  const session = createSession(options, run, system.open, system.withWebKit)
   const server = new McpServer({ name: 'sillage', version: manifest.version }, { instructions })
   // La fermeture du client doit aussi abandonner un éventuel crawl en cours.
   server.server.onclose = session.close
@@ -108,6 +110,14 @@ export async function createMcpServer(
     const { source, before, current } = session.capture()
     const grant = session.sync()
     if (session.job()?.state === 'running') return 'Un crawl est en cours. Suis-le avec crawl_status.'
+    const empty = current.pages.filter(unrendered).length
+    if (project && source !== 'demo' && !current.javascript && empty) {
+      const { origin, pathname } = new URL(current.seed)
+      // Sans ces adresses, la visite partirait de l’accueil du site en ligne.
+      const again = ['javascript', 'url ' + origin + pathname]
+      if (current.server) again.push('server ' + current.server.origin)
+      return `Pages presque vides sans leurs scripts · ${empty} sur ${current.pages.length}. Relance crawl_site avec ${new Intl.ListFormat('fr').format(again)} pour les lire. Sinon, audit_overview pour les priorités.`
+    }
     if (source !== 'demo' && grant && standalone(current))
       return `audit_overview pour les priorités. Pour comparer cette version à ${grant.origin}, relance crawl_site avec server et sans url.`
     if (source !== 'demo')
@@ -304,8 +314,7 @@ export async function createMcpServer(
       },
     )
   }
-  if (project || options.grant)
-    registerCrawl(server, session, { project, pause, locate: network.locate, summary })
+  if (project || options.grant) registerCrawl(server, session, { project, pause, ...system, summary })
   registerPrompts(server)
   return server
 }

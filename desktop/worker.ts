@@ -24,7 +24,7 @@ port.on('message', async (msg: ToWorker) => {
     if (msg.kind === 'resource') {
       const { id, key } = msg
       try {
-        const response = await render.read(msg.url)
+        const response = await render.read(msg.url, msg.headers)
         port.postMessage({ kind: 'resource', id, key, response })
       } catch {
         port.postMessage({ kind: 'resource', id, key })

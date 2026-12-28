@@ -15,7 +15,15 @@ import {
   parseGoogleCommand,
   validateGoogleRequest,
 } from '../src/google.ts'
-import type { GoogleRequest } from '../src/google-types.ts'
+import {
+  googleForChat,
+  googleState,
+  runGoogle,
+  startGoogle,
+  type GoogleHost,
+  type GoogleSession,
+} from '../src/google-session.ts'
+import type { GoogleCommand, GoogleRequest } from '../src/google-types.ts'
 import type { Crawl, Page, Server } from '../src/types.ts'
 
 const seed = 'https://boutique.example.org/'
@@ -330,4 +338,129 @@ test('les domaines .test restent hors ligne et les exemples sont identifiés jus
   assert.equal(JSON.parse(exportGoogle(sample, 'json')).demo, true)
   assert.match(exportGoogle(sample, 'csv'), /^"demo".*\r\n"true"/)
   assert.equal(sample.rows.find((row) => row.status === 404)?.sessions, undefined)
+})
+
+// Une boîte de dialogue que l’essai n’attend pas le fait échouer.
+const host = (expected: Partial<GoogleHost> = {}): GoogleHost => {
+  const never = async () => assert.fail('Boîte de dialogue inattendue')
+  return { read: never, confirm: never, save: never, ...expected }
+}
+const interrupted = /^Analyse interrompue\. Les demandes déjà envoyées/
+
+test('rien ne part sans accord, et un refus ou un arrêt laissent la session intacte', async (t) => {
+  const { send, calls } = mocked(() => Response.json({ rows: gscRows }))
+  const network = t.mock.method(globalThis, 'fetch', send)
+  const session: GoogleSession = { ...startGoogle(site), access }
+  const before = structuredClone(session)
+  const command: GoogleCommand = { action: 'run', request: { ...all, ga4: '', pages: [] } }
+  const run = (signal: AbortSignal, confirm: GoogleHost['confirm']) =>
+    runGoogle(session, command, site, host({ confirm }), signal)
+  // Une demande impossible s’arrête avant la question.
+  const attempt = (session: GoogleSession, gsc: string) => {
+    const request = { ...command.request, gsc }
+    return runGoogle(session, { action: 'run', request }, site, host(), signal)
+  }
+  await assert.rejects(attempt(session, 'sc-domain:ample.org'), /Utilise le préfixe exact/)
+  await assert.rejects(attempt(startGoogle(site), all.gsc), /Importe un accès Google/)
+  let shown = ''
+  const refused = await run(signal, async (detail) => {
+    shown = detail
+    return false
+  })
+  assert.equal(refused, 'Envoi annulé.')
+  assert.match(shown, /sc-domain:example\.org.*consommer le quota/s)
+  assert.doesNotMatch(shown, /access-test|AIza/)
+  // La personne quitte le panneau pendant la question. Un clic tardif n’envoie rien.
+  const early = new AbortController()
+  const left = await run(early.signal, async () => {
+    early.abort()
+    return true
+  })
+  assert.match(left, interrupted)
+  assert.equal(calls.length, 0)
+  const late = new AbortController()
+  network.mock.mockImplementationOnce(async (...args) => {
+    late.abort()
+    return send(...args)
+  })
+  assert.match(await run(late.signal, async () => true), interrupted)
+  assert.deepEqual(session, before)
+  assert.equal(await run(signal, async () => true), 'Mesures reçues.')
+  assert.equal(calls.length, 2)
+  assert.equal(session.report.rows[1].clicks, 10)
+  assert.equal(before.report.rows[1].clicks, undefined)
+})
+test('la confirmation coupe une très longue adresse, pas la demande', async (t) => {
+  const { send, calls } = mocked(() => Response.json(psi(0.5)))
+  t.mock.method(globalThis, 'fetch', send)
+  const url = seed + 'fiche/' + 'x'.repeat(2000) + '/fin'
+  const data = { ...site, pages: [{ ...pages[0], url }] }
+  const request: GoogleRequest = { ...all, gsc: '', ga4: '', pages: [0], device: 'mobile' }
+  let shown = ''
+  const confirm = async (detail: string) => {
+    shown = detail
+    return true
+  }
+  await runGoogle(startGoogle(data), { action: 'run', request }, data, host({ confirm }), signal)
+  assert.ok(shown.length < 800)
+  assert.match(shown, /example\.org\/fiche\/x+…x+\/fin/)
+  assert.equal(calls[0].url.searchParams.get('url'), url)
+})
+test('un accès importé reste en mémoire, loin de l’écran, des erreurs et des exports', async () => {
+  const session = startGoogle(site)
+  const importing = (action: 'auth' | 'key', read: GoogleHost['read'], stop = signal) =>
+    runGoogle(session, { action }, site, host({ read }), stop)
+  const file = async (isKey: boolean) => (isKey ? key : token) + '\n'
+  await importing('auth', file)
+  assert.equal(await importing('key', file), 'Accès chargé en mémoire. Aucun envoi effectué.')
+  assert.deepEqual(session.access, access)
+  const state = googleState(session)
+  assert.deepEqual([state.credential, state.apiKey], ['token', true])
+  // Un autre fichier, refusé, illisible, oublié ou choisi trop tard, ne remplace pas l’accès.
+  await assert.rejects(
+    importing('auth', async () => 'Bearer ' + token),
+    { message: /^Choisis un compte de service/ },
+  )
+  const missing = async () => {
+    throw new Error('ENOENT, open /Users/personne/' + token)
+  }
+  await assert.rejects(importing('auth', missing), { message: /^Opération Google impossible/ })
+  assert.equal(await importing('auth', async () => undefined), 'Import annulé.')
+  const stop = new AbortController()
+  const late = async () => {
+    stop.abort()
+    return 'autre-' + token
+  }
+  assert.match(await importing('auth', late, stop.signal), interrupted)
+  assert.deepEqual(session.access, access)
+  const files: string[][] = []
+  const save: GoogleHost['save'] = async (...file) => files.push(file) > 1
+  const exporting = (format: 'json' | 'csv') =>
+    runGoogle(session, { action: 'export', format }, site, host({ save }), signal)
+  assert.equal(await exporting('json'), 'Export annulé.')
+  assert.equal(await exporting('csv'), 'Mesures Google exportées en CSV.')
+  assert.deepEqual(files[1].slice(1), ['sillage-google', 'csv'])
+  assert.doesNotMatch(JSON.stringify([state, files]), /access-test|AIza/)
+  await runGoogle(session, { action: 'clear' }, site, host(), signal)
+  assert.deepEqual(session, startGoogle(site))
+})
+test('la démonstration ne demande ni accès ni accord, et le chat lit ses mesures', async (t) => {
+  t.mock.method(globalThis, 'fetch', () => assert.fail('Envoi depuis la démonstration'))
+  const data = await demo()
+  const session = startGoogle(data)
+  const act = (command: GoogleCommand, expected = host()) =>
+    runGoogle(session, command, data, expected, signal)
+  await assert.rejects(act({ action: 'auth' }), /Aucun accès nécessaire/)
+  const request: GoogleRequest = { ...period, gsc: '', ga4: '', pages: [], device: 'mobile' }
+  assert.equal(await act({ action: 'run', request }), 'Exemple recalculé localement.')
+  let name = ''
+  const save: GoogleHost['save'] = async (_text, file) => !!(name = file)
+  await act({ action: 'export', format: 'json' }, host({ save }))
+  assert.equal(name, 'sillage-google-demo')
+  const chat = googleForChat(session.report, 'Quelles pages ont le plus de sessions GA4 ?')
+  assert.match(chat.answer()!.text, /fictives/)
+  assert.match(String(chat.summary()), /fictives/)
+  // Un panneau jamais ouvert, puis ouvert sans rien mesurer.
+  for (const report of [undefined, emptyGoogleReport(site)])
+    assert.equal(googleForChat(report, 'Opportunités').summary(), undefined)
 })

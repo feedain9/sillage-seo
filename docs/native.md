@@ -1,6 +1,6 @@
-# Sillage Native 0.5.0-beta.7 sur Mac
+# Sillage Native 0.5.0-beta.8 sur Mac
 
-**Sillage Native s’installe à côté de Sillage classique 0.4.7.** La bêta permet de visiter un site, avec ou sans ses scripts, d’examiner les résultats et d’interroger le crawl. Les deux applications ont des historiques distincts. Les [crawls des agents](mcp.md#retrouver-ses-crawls) rejoignent celui de Sillage Native. Sillage Native remplacera la version classique quand elle aura les mesures Google, le PDF et les visites planifiées. **Une visite mise en pause avant la bêta 4 ne peut plus être reprise.** La terminer avant la mise à jour. Les audits enregistrés restent lisibles.
+**Sillage Native s’installe à côté de Sillage classique 0.4.7.** La bêta permet de visiter un site, avec ou sans ses scripts, d’examiner les résultats et d’interroger le crawl. Les deux applications ont des historiques distincts. Les [crawls des agents](mcp.md#retrouver-ses-crawls) rejoignent celui de Sillage Native. Sillage Native remplacera la version classique quand elle aura le PDF et les visites planifiées. **Une visite mise en pause avant la bêta 4 ne peut plus être reprise.** La terminer avant la mise à jour. Les audits enregistrés restent lisibles.
 
 | Besoin | Application à utiliser |
 |---|---|
@@ -9,11 +9,12 @@
 | [Audit technique de 124 contrôles](audit.md), contrôle des images, CSS et JavaScript, [agents par projet](mcp.md), [serveur local ou préproduction](serveurs.md) | Sillage Native. La version classique 0.4.7 ne les propose pas encore. |
 | Chat local, Codex ou Claude Code avec sélection du modèle et du niveau de réflexion | Les deux versions |
 | Pages dont le contenu apparaît après exécution du JavaScript | Les deux versions. Sillage Native les affiche dans WebKit, la version classique dans Chromium. |
-| Rapports PDF, Search Console, GA4, PageSpeed Insights et visites planifiées | Sillage classique |
+| [Mesures Google](google.md) en face de chaque URL, avec Search Console, GA4 et PageSpeed Insights | Les deux versions |
+| Rapports PDF et visites planifiées | Sillage classique |
 
 ## Installer la bêta
 
-Sur un Mac Apple Silicon (arm64) sous macOS 14.5 ou version ultérieure, télécharger `Sillage-Native-0.5.0-beta.7-arm64.dmg` depuis la [liste des versions](https://github.com/feedain9/sillage-seo/releases). Ouvrir le DMG, faire glisser **Sillage Native.app** dans **Applications**, éjecter l’image puis ouvrir **Sillage Native**. Le repère **Rust · Bêta locale** se trouve en bas de la barre latérale.
+Sur un Mac Apple Silicon (arm64) sous macOS 14.5 ou version ultérieure, télécharger `Sillage-Native-0.5.0-beta.8-arm64.dmg` depuis la [liste des versions](https://github.com/feedain9/sillage-seo/releases). Ouvrir le DMG, faire glisser **Sillage Native.app** dans **Applications**, éjecter l’image puis ouvrir **Sillage Native**. Le repère **Rust · Bêta locale** se trouve en bas de la barre latérale.
 
 Le rendu JavaScript est vérifié sur macOS 15, 26 et 27. Il n’a pas été essayé sur macOS 14.
 
@@ -56,7 +57,7 @@ La fenêtre React envoie une commande à Tauri. Le [moteur Rust](../native/src/c
 6. La [file](../native/src/frontier.rs) parcourt les liens du site par profondeur avant d’ajouter les adresses du [sitemap](../native/src/sitemap.rs). La taille maximale d’un document est de 2 Mio, y compris après décompression. Le lecteur XML refuse les DTD et la compression imbriquée. Il limite les index à 25 documents sur trois niveaux, avec 10 000 URL au maximum. Il borne aussi la profondeur du XML à 64 et le nombre de nœuds à 262 144.
 7. Le [point de reprise](../native/src/checkpoint.rs) conserve chaque page et ses nouvelles destinations dans une transaction SQLite avant de signaler la progression. Après enregistrement dans [l’historique](../native/src/history.rs), le moteur supprime le point de reprise et calcule les [analyses du maillage](../native/src/insights.rs).
 
-Le [service Node.js 24](../desktop/native-service.ts) fourni avec Sillage Native gère le chat, les assistants, les comparaisons de visites et les rapports. Il communique avec [Tauri](../native/desktop/src/service.rs) par des tubes privés. La fenêtre applique elle-même les [règles de l’audit technique](../src/technical-rules.ts) aux signaux relevés par Rust. Le [serveur MCP](mcp.md) est un programme Node distinct. Un crawl lancé par MCP ou par la CLI utilise le moteur TypeScript de Sillage classique, qui relève les mêmes signaux. Celui d’un agent est ensuite enregistré dans la base de Sillage Native.
+Le [service Node.js 24](../desktop/native-service.ts) fourni avec Sillage Native gère le chat, les assistants, les mesures Google, les comparaisons de visites et les rapports. Il communique avec [Tauri](../native/desktop/src/service.rs) par des tubes privés. La fenêtre applique elle-même les [règles de l’audit technique](../src/technical-rules.ts) aux signaux relevés par Rust. Le [serveur MCP](mcp.md) est un programme Node distinct. Un crawl lancé par MCP ou par la CLI utilise le moteur TypeScript de Sillage classique, qui relève les mêmes signaux et [lance le même programme](../src/webkit.ts) pour exécuter les scripts. Celui d’un agent est ensuite enregistré dans la base de Sillage Native.
 
 ## Compiler et tester
 
@@ -68,7 +69,7 @@ npm run test:native
 npm run package:native
 ```
 
-Le paquet produit contient le programme Rust, celui du rendu JavaScript, l’interface React, le service Node et leurs licences. Le script écrit l’application dans `dist/native/Sillage Native.app` et l’image disque dans `dist/Sillage-Native-0.5.0-beta.7-arm64.dmg`.
+Le paquet produit contient le programme Rust, celui du rendu JavaScript, l’interface React, le service Node et leurs licences. Le script écrit l’application dans `dist/native/Sillage Native.app` et l’image disque dans `dist/Sillage-Native-0.5.0-beta.8-arm64.dmg`.
 
 ## Mesurer la parité et les performances
 

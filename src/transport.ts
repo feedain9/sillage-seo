@@ -27,9 +27,16 @@ type Reply<T> = {
   body?: T
   ms?: number
 }
-type Resource = { status: number; headers: Record<string, string>; body: string }
-export type ReadResource = (url: string) => Promise<Resource>
-export type Transport<T = string> = (url: string, signal: AbortSignal) => Promise<Reply<T>>
+type Headers = Record<string, string>
+type Resource = { status: number; headers: Headers; body: string }
+/** Demande d’une page pendant son rendu, avec ses en-têtes. */
+export type ReadResource = (url: string, headers?: Headers) => Promise<Resource>
+export type Transport<T = string> = (
+  url: string,
+  signal: AbortSignal,
+  kind?: Kind,
+  headers?: Headers,
+) => Promise<Reply<T>>
 export type RawTransport = Transport<string | Uint8Array>
 /**
  * script nourrit le rendu JavaScript. file ne sert qu’à lire les en-têtes d’une image, d’une
@@ -126,7 +133,7 @@ function certificates(network: Network) {
 
 const fetchFrom =
   (network: Network) =>
-  (url: string, signal: AbortSignal, kind: Kind): Promise<Reply<Uint8Array>> => {
+  (url: string, signal: AbortSignal, kind: Kind, headers?: Headers): Promise<Reply<Uint8Array>> => {
     const secure = url.startsWith('https:')
     const gzip =
       kind === 'html' ||
@@ -137,6 +144,7 @@ const fetchFrom =
       agent: false,
       lookup: lookupIn(network),
       headers: {
+        ...headers,
         'User-Agent': bot + '/' + rulesVersion,
         'Accept-Encoding': gzip ? 'gzip, identity' : 'identity',
       },
@@ -174,7 +182,18 @@ const isSilent = (error: unknown) =>
 
 type Loaded = Resource & { bytes: number; ms?: number }
 type Text = 'html' | 'resource' | 'script'
-export type Read = (url: string, kind: Text, signal?: AbortSignal) => Promise<Loaded>
+export type Read = (url: string, kind: Text, signal?: AbortSignal, headers?: Headers) => Promise<Loaded>
+
+/** robots.txt est toujours en UTF-8. Un nom inconnu empêche de lire une page, pas un fichier de la page. */
+function decoder(kind: Text, type = '') {
+  const charset = /charset\s*=\s*["']?([\w-]+)/i.exec(type)?.[1]
+  try {
+    return new TextDecoder(kind === 'resource' ? 'utf-8' : charset)
+  } catch (error) {
+    if (kind === 'html') throw error
+    return new TextDecoder()
+  }
+}
 
 // A non-cooperative renderer must not keep an interrupted worker waiting forever.
 export async function deadline<T>(
@@ -230,8 +249,8 @@ export function transport(options: Options) {
   /** Dernière adresse qui a répondu. */
   let known: { url: string; kind: Kind } | undefined
   let gone: string | undefined
-  const attempt = (url: string, kind: Kind, scope?: AbortSignal) =>
-    deadline(scope, patience, (stop) => send(url, stop, kind))
+  const attempt = (url: string, kind: Kind, scope?: AbortSignal, headers?: Headers) =>
+    deadline(scope, patience, (stop) => send(url, stop, kind, headers))
   /** Faux si l’adresse qui répondait reste muette. */
   async function returns({ url, kind }: { url: string; kind: Kind }, scope?: AbortSignal) {
     const end = performance.now() + restart
@@ -250,11 +269,11 @@ export function transport(options: Options) {
   // Un serveur de développement redémarre souvent, parfois à cause de la correction en cours. La
   // visite l’attend. Sinon, toutes les pages restantes passeraient pour des échecs. Une page qui
   // coupe sa propre connexion, ou qui fait tomber le serveur à chaque essai, échoue seule.
-  async function load(url: string, kind: Kind, scope?: AbortSignal) {
+  async function load(url: string, kind: Kind, scope?: AbortSignal, headers?: Headers) {
     const end = performance.now() + Math.min(restart, startTime)
     for (let tries = 1; ; tries++) {
       try {
-        const reply = await attempt(url, kind, scope)
+        const reply = await attempt(url, kind, scope, headers)
         known = { url, kind }
         return reply
       } catch (error) {
@@ -272,7 +291,7 @@ export function transport(options: Options) {
       }
     }
   }
-  const request = (url: string, kind: Kind, scope = signal) => {
+  const request = (url: string, kind: Kind, scope = signal, asked?: Headers) => {
     const task = serial.then(async () => {
       scope?.throwIfAborted()
       if (!trusted(url)) throw new Error('URL hors du périmètre du crawl.')
@@ -281,7 +300,7 @@ export function transport(options: Options) {
       const wait = delay - (performance.now() - lastRequest)
       if (!fixture && wait > 0) await sleep(wait, undefined, { signal: scope })
       lastRequest = performance.now()
-      const result = await load(links.address(url), kind, scope)
+      const result = await load(links.address(url), kind, scope, asked)
       // Un fichier en panne ne dit rien du site entier. resource-check.ts en tient compte.
       if (kind !== 'file') {
         if (result.status === 429) reasons.add('rate-limit')
@@ -305,8 +324,8 @@ export function transport(options: Options) {
     )
     return task
   }
-  const read: Read = async (url, kind, scope) => {
-    const reply = await request(url, kind, scope)
+  const read: Read = async (url, kind, scope, asked) => {
+    const reply = await request(url, kind, scope, asked)
     const { status, headers, ms } = reply
     checkEncoding(headers['content-encoding'], kind === 'html')
     let { body } = reply
@@ -314,8 +333,7 @@ export function transport(options: Options) {
       body = inflate(Buffer.from(body), 'Document décompressé de plus de 2 Mio.')
     const bytes = Buffer.byteLength(body)
     if (typeof body === 'string') return { status, headers, body, bytes, ms }
-    const charset = /charset\s*=\s*["']?([\w-]+)/i.exec(headers['content-type'] ?? '')?.[1]
-    const text = new TextDecoder(kind === 'html' ? charset || 'utf-8' : 'utf-8').decode(body)
+    const text = decoder(kind, headers['content-type']).decode(body)
     checkSize(text, sizeLimit(kind, network))
     return { status, headers, body: text, bytes, ms }
   }

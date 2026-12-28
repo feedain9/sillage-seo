@@ -13,7 +13,7 @@ export const instructions = [
 ].join('\n')
 
 const audit = `
-1. audit_summary. Si source vaut demo, dis que ces données sont fictives et demande-moi l’accord avant d’explorer un site. Pour un audit complet, crawl_site accepte resources.
+1. audit_summary. Si source vaut demo, dis que ces données sont fictives et demande-moi l’accord avant d’explorer un site. Pour un audit complet, crawl_site accepte resources, et javascript pour une application affichée par le navigateur.
 2. audit_overview. Classe les problèmes par gravité puis par nombre d’URL. sections montre les dossiers touchés, donc le gabarit probable.
 3. audit_findings pour chaque problème retenu, avec deux ou trois URL en preuve.
 4. Si ce dépôt contient le code du site, trouve le fichier responsable et propose le correctif sans l’appliquer.

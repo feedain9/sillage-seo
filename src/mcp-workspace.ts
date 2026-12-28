@@ -13,6 +13,7 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { locate, networks, startUrl } from './address.ts'
+import { renderBudget } from './crawler.ts'
 import { serverOrigin } from './server.ts'
 import { shell } from './shell.ts'
 import { maxResources } from './technical-collect.ts'
@@ -44,14 +45,23 @@ export function servedOrigin(value: string) {
   return origin
 }
 
+/** Un accord donné avant le rendu JavaScript n’annonçait pas les demandes des scripts. Il ne les couvre pas. */
+type Scripts = { scripts?: boolean }
 /** Site en ligne choisi pour le projet. */
-export type Grant = { origin: string; maxPages: number }
+export type Grant = { origin: string; maxPages: number } & Scripts
 /**
  * Serveur ouvert aux agents du projet. Sans origine, tous ceux de ce Mac, parce que chaque
  * worktree a son port. Sinon, une origine exacte et le réseau où la personne l’a acceptée.
  */
-export type Served = { network: 'local' } | (Server & { maxPages: number })
+export type Served = ({ network: 'local' } | (Server & { maxPages: number })) & Scripts
 type Access = { site?: Grant; servers: Served[] }
+
+/** Demandes qui s’ajoutent aux pages. Les mêmes mots les annoncent avant et après l’accord. */
+export function extras(network: Server['network'], scripts = true) {
+  const files = `plus ${maxResources} images, CSS et JavaScript si leur contrôle est demandé`
+  const { requests } = renderBudget(network !== 'public')
+  return files + (scripts ? ` et ${requests} fichiers par page si ses scripts sont exécutés` : '')
+}
 
 const pageLimit = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= maxProjectPages
@@ -59,17 +69,18 @@ const fields = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error()
   return value as Record<string, unknown>
 }
-function siteOf({ origin, maxPages }: Record<string, unknown>): Grant {
+const covered = (scripts: unknown): Scripts => (scripts === true ? { scripts } : {})
+function siteOf({ origin, maxPages, scripts }: Record<string, unknown>): Grant {
   if (typeof origin !== 'string' || !pageLimit(maxPages)) throw new Error()
-  return { origin: allowedOrigin(origin), maxPages }
+  return { origin: allowedOrigin(origin), maxPages, ...covered(scripts) }
 }
 function serverOf(value: unknown): Served {
-  const { network: found, origin, maxPages } = fields(value)
-  if (found === 'local' && origin === undefined) return { network: found }
+  const { network: found, origin, maxPages, scripts } = fields(value)
+  if (found === 'local' && origin === undefined) return { network: found, ...covered(scripts) }
   const network = networks.find((name) => name === found)
   if (!network || !pageLimit(maxPages)) throw new Error()
   if (typeof origin !== 'string' || servedOrigin(origin) !== origin) throw new Error()
-  return { origin, network, maxPages }
+  return { origin, network, maxPages, ...covered(scripts) }
 }
 
 function smallFile(path: string) {
@@ -152,7 +163,7 @@ export function workspace(directory = process.cwd(), home = homedir()) {
     return maxPages
   }
   function site(value: string, maxPages = defaultProjectPages): Grant {
-    const grant = { origin: allowedOrigin(value), maxPages: limited(maxPages) }
+    const grant = { origin: allowedOrigin(value), maxPages: limited(maxPages), scripts: true }
     // Un choix devenu illisible est remplacé. Il n’accorde déjà plus rien.
     let servers: Served[] = []
     try {
@@ -166,8 +177,8 @@ export function workspace(directory = process.cwd(), home = homedir()) {
     // localhost vaut pour tous les ports. Un nom de domaine qui mène à ce Mac ne vaut que pour lui.
     const added: Served =
       network === 'local' && unowned(new URL(origin))
-        ? { network }
-        : { origin, network, maxPages: limited(maxPages) }
+        ? { network, scripts: true }
+        : { origin, network, maxPages: limited(maxPages), scripts: true }
     const { site, servers } = access()
     const place = (s: Served) => ('origin' in s ? s.origin : undefined)
     const others = servers.filter((s) => place(s) !== place(added))
@@ -220,23 +231,29 @@ export async function projectCommand([command, ...args]: string[]) {
   } else if (args.length) throw new Error('Cette commande ne prend aucun argument.')
   else if (command === 'reset') project.reset()
   const { site, servers } = project.access()
-  const local = servers.some((s) => !('origin' in s))
+  const local = servers.find((s) => !('origin' in s))
   const others = servers.flatMap((s) => ('origin' in s ? [s] : []))
-  const files = `plus ${maxResources} images, CSS et JavaScript si leur contrôle est demandé`
   const open = [
     ...(site
       ? [
-          `${site.origin}, ${site.maxPages} URL au plus par crawl, ${files}, et lire ses audits enregistrés dans Sillage`,
+          `${site.origin}, ${site.maxPages} URL au plus par crawl, ${extras('public', site.scripts ?? false)}, et lire ses audits enregistrés dans Sillage`,
         ]
       : []),
-    ...(local ? [`tous les serveurs web de ce Mac, ${maxProjectPages} URL au plus par crawl`] : []),
-    ...others.map((s) => `${s.origin}, ${s.maxPages} URL au plus par crawl`),
+    ...(local
+      ? [
+          `tous les serveurs web de ce Mac, ${maxProjectPages} URL au plus par crawl, ${extras('local', local.scripts ?? false)}`,
+        ]
+      : []),
+    ...others.map(
+      (s) =>
+        `${s.origin}, ${s.maxPages} URL au plus par crawl, ${extras(s.network, s.scripts ?? false)}`,
+    ),
   ]
   return {
     project: project.name,
     allowedOrigin: site?.origin ?? null,
     maxPages: site?.maxPages ?? null,
-    localServers: local,
+    localServers: !!local,
     servers: others,
     message: open.length
       ? `Les agents lancés dans ce projet et ses worktrees peuvent explorer ${open.join(' · ')}. Chaque crawl s’ajoute à l’historique de Sillage Native. Aucune reconnexion n’est nécessaire. Retrait avec ${commandName()} reset.`

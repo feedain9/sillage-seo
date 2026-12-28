@@ -17,6 +17,7 @@ import { workspace } from '../src/mcp-workspace.ts'
 import { createMcpServer } from '../src/mcp.ts'
 import { open } from '../src/server.ts'
 import type { Crawl } from '../src/types.ts'
+import { withWebKit } from '../src/webkit.ts'
 
 type Data = Record<string, unknown>
 export const cli = join(import.meta.dirname, '../src/cli.ts')
@@ -47,12 +48,12 @@ export function project(t: TestContext) {
   t.after(() => (process.env.HOME = previous))
   const site = join(home, 'site')
   mkdirSync(join(site, '.git'), { recursive: true })
-  const start = (run: Run = async () => demo(), pause = 20, network = {}) =>
+  const start = (run: Run = async () => demo(), pause = 20, system = {}) =>
     createMcpServer(
       ['--workspace', '--project', site],
       (url, options = {}) => run(url, options),
       pause,
-      { locate: names(), open, ...network },
+      { locate: names(), open, withWebKit, findRenderer: () => 'sillage-render', ...system },
     )
   function save(app: string, ...crawls: Crawl[]) {
     const dir = join(home, 'Library/Application Support', app)

@@ -33,6 +33,8 @@ export type Bridge = GoogleBridge & {
   mcpPaths(): Promise<{ server: string; history: string; node?: string }>
   ollamaModels(): Promise<string[]>
   list(): Promise<Entry[]>
+  /** Audits de cette adresse dont les scripts ont été exécutés. */
+  rendered(seed: string): Promise<number[]>
   open(id: number): Promise<Snapshot>
   differences(pair: Pair, check: Check): Promise<Comparison>
   saveRule(rule: Rule): Promise<boolean>

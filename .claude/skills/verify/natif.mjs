@@ -8,7 +8,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { lines } from '../../../src/lines.ts'
-import { screenText } from './ecran.mjs'
+import { overflowing, screenText } from './ecran.mjs'
 
 const root = resolve(import.meta.dirname, '../../..')
 const wait = 8000
@@ -102,7 +102,7 @@ function gesture(verb, name, value) {
   let text = value
   if (verb === 'choose') {
     const option = [...e.options].find((o) => clean(o.label) === value)
-    if (!option) return `Aucune option « ${value} ».`
+    if (!option || option.disabled) return `Aucune option « ${value} » à choisir.`
     text = option.value
   }
   e.focus()
@@ -140,9 +140,12 @@ function key(name) {
     queueMicrotask(() => dialog.close())
 }
 
-export async function open(profile) {
+export async function open(profile, shots) {
   const folder = join(profile, 'natif')
-  if (!existsSync(folder)) await cp(await build(), folder, clone)
+  if (!existsSync(folder)) {
+    await cp(await build(), folder, clone)
+    await cp(join(root, 'tooling/google-fake.cjs'), join(folder, 'google-fake.cjs'))
+  }
   const child = spawn(join(folder, 'sillage-native'), [], {
     cwd: folder,
     env: {
@@ -152,6 +155,7 @@ export async function open(profile) {
       PATH: '/usr/bin:/bin',
       LANG: 'fr_FR.UTF-8',
       SILLAGE_TEST_LIVE: `(${prepare})()`,
+      SILLAGE_TEST_SAVE: shots,
     },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
@@ -177,13 +181,16 @@ export async function open(profile) {
     }
   })().catch(() => {})
   // Une panique dans un fil de travail n’arrête pas l’application.
-  const failures = () => [...problems, ...errors.split('\n').filter((line) => /panicked at/.test(line))]
+  const failures = () => [
+    ...problems,
+    ...errors.split('\n').filter((line) => /panicked at|^Essai · /.test(line)),
+  ]
   let count = 0
   async function run(fn, ...args) {
     const id = ++count
-    const script = `{ let reply
-      try { reply = { ok: (${fn})(...${JSON.stringify(args)}) } } catch (e) { reply = { error: String(e) } }
-      window.__TAURI__.core.invoke('sillage', { op: 'reply', args: [${id}, reply] }) }`
+    const script = `(async () => { let reply
+      try { reply = { ok: await (${fn})(...${JSON.stringify(args)}) } } catch (e) { reply = { error: String(e) } }
+      window.__TAURI__.core.invoke('sillage', { op: 'reply', args: [${id}, reply] }) })()`
     const answer = new Promise((done) => waiting.set(id, done))
     child.stdin.write(JSON.stringify(script) + '\n')
     const reply = await Promise.race([answer, gone, sleep(5000, undefined, { ref: false })])
@@ -206,11 +213,9 @@ export async function open(profile) {
       await sleep(100)
     }
   }
-  const absent = (what) => async () => {
-    throw new Error(
-      `${what} · impossible dans la fenêtre native. Vérifie ce point dans la fenêtre classique.`,
-    )
-  }
+  // fixture.rs répond aux boîtes de dialogue à la place de macOS, et photographie la fenêtre.
+  const pilot = (...args) =>
+    run((args) => window.__TAURI__.core.invoke('sillage', { op: 'pilot', args }), args)
   const start = performance.now()
   const ready = () => !!document.querySelector('button.row')
   while (!(await run(ready).catch(() => false))) {
@@ -227,11 +232,29 @@ export async function open(profile) {
     fill: (name, value) => act('fill', name, value),
     choose: (name, value) => act('choose', name, value),
     async press(name) {
-      if (name !== 'Enter' && name !== 'Escape') await absent('Touche ' + name)()
+      if (name !== 'Enter' && name !== 'Escape')
+        throw new Error('La fenêtre native ne connaît qu’Entrée et Échap. Essaie dans la classique.')
       await run(key, name)
     },
-    photo: absent('Photo'),
-    resize: absent('Taille'),
+    async photo(path) {
+      const size = await run(() => {
+        // Cachée, la fenêtre fige ses transitions au départ. La photo en montre la fin.
+        for (const animation of document.getAnimations())
+          if (animation.effect.getComputedTiming().endTime < Infinity) animation.finish()
+        return [innerWidth, innerHeight]
+      })
+      await pilot('photo', path, ...size)
+      return path
+    },
+    overflowing: () => run(overflowing),
+    async resize(width, height) {
+      await pilot('size', width, height)
+      await sleep(200)
+      // La barre de titre compte dans cette hauteur. La rendre à la page, comme dans l’autre fenêtre.
+      const bar = height - (await run(() => innerHeight))
+      await pilot('size', width, height + bar)
+      await sleep(200)
+    },
     /** Dossier personnel d’un agent qui écrit dans l’historique de cette fenêtre. */
     agentHome() {
       const home = join(profile, 'agent')
@@ -243,14 +266,21 @@ export async function open(profile) {
       return home
     },
     focus: () => run(() => void dispatchEvent(new Event('focus'))),
-    reply: absent('Boîte de dialogue du système'),
-    pick: absent('Sélecteur de fichier'),
+    reply: (button) => pilot('answer', button),
+    pick: (path) => pilot('file', resolve(path)),
     async events() {
       await collect()
+      const events = await pilot('events')
       if (failures().length) throw new Error('Une erreur est survenue pendant cette étape.')
-      return []
+      return events.map(({ question, button, saved, opened }) =>
+        question
+          ? `boîte de dialogue « ${question} » → ${button}`
+          : saved
+            ? 'fichier enregistré · ' + saved
+            : 'sélecteur de fichier → ' + (opened ?? 'annulé'),
+      )
     },
-    unused: async () => undefined,
+    unused: () => pilot('unused'),
     problems: failures,
     async close() {
       // Celles d’après la dernière étape. Une fenêtre déjà partie n’a plus rien à dire.

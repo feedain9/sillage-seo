@@ -10,20 +10,24 @@ import { shell } from './shell.ts'
 import { maxResources } from './technical-collect.ts'
 import type { Server } from './types.ts'
 import { typedUrl, unowned } from './urls.ts'
+import type { findRenderer } from './webkit.ts'
 import {
   allowedOrigin,
   commandName,
   defaultProjectPages,
+  extras,
   maxProjectPages,
   servedOrigin,
   type Grant,
   type Project,
+  type Served,
 } from './mcp-workspace.ts'
 
 type Options = {
   project?: Project
   pause: number
   locate: typeof locate
+  findRenderer: typeof findRenderer
   summary: () => Record<string, unknown>
 }
 type Input = {
@@ -32,18 +36,21 @@ type Input = {
   limit?: number
   sitemap?: string
   resources?: boolean
+  javascript?: boolean
 }
 type Extra = RequestHandlerExtra<ServerRequest, ServerNotification>
 // Le délai laisse le temps de lire la demande. L’annulation de l’appel la ferme aussi.
 const answerTime = 10 * 60 * 1000
 const moved = 'L’autorisation de ce projet a changé entre-temps. Relis audit_summary, puis recommence.'
-const files = `plus ${maxResources} images, CSS et JavaScript si leur contrôle est demandé`
+// Une demande qui revient sans nouvelle adresse ni nouvelle limite doit dire pourquoi.
+const scripts = 'l’exécution des scripts'
+const renewed = `L’accord actuel ne couvre pas ${scripts}. `
 const kept = 'Chaque crawl s’ajoutera à l’historique de Sillage Native.'
 const address = (description: string) => z.string().min(1).max(4096).optional().describe(description)
 
 /** Seuls outils qui touchent au réseau. La personne choisit le site et chaque serveur. */
 export function registerCrawl(server: McpServer, session: Session, options: Options) {
-  const { project, pause, locate, summary } = options
+  const { project, pause, locate, findRenderer, summary } = options
   const annotations = {
     readOnlyHint: false,
     destructiveHint: false,
@@ -72,9 +79,10 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
       current && current.origin !== origin
         ? ` Ce site remplacera ${current.origin}, qui ne sera plus autorisé.`
         : ''
+    const again = !replaced && current && maxPages <= current.maxPages
     return ask(
-      `Autoriser Sillage à explorer ${origin} pour le projet ${project.name}, ${maxPages} URL au plus par crawl, ${files} ? Les agents de ce projet pourront aussi lire les audits de ce site enregistrés sur ce Mac. ${kept}${replaced}`,
-      `${origin} avec ${maxPages} URL`,
+      `${again ? renewed : ''}Autoriser Sillage à explorer ${origin} pour le projet ${project.name}, ${maxPages} URL au plus par crawl, ${extras('public')} ? Les agents de ce projet pourront aussi lire les audits de ce site enregistrés sur ce Mac. ${kept}${replaced}`,
+      again ? `${scripts} de ${origin}` : `${origin} avec ${maxPages} URL`,
       `site ${shell(origin)} --max-pages ${maxPages}`,
       extra,
     )
@@ -89,11 +97,11 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
     if (session.sync()?.origin !== origin) throw new Error(moved)
   }
 
-  function askServer({ origin, network }: Server, maxPages: number, extra: Extra) {
+  function askServer({ origin, network }: Server, maxPages: number, extra: Extra, current?: Served) {
     if (network === 'local' && unowned(new URL(origin)))
       return ask(
-        `Autoriser les agents du projet ${project?.name} à explorer les serveurs web de ce Mac avec Sillage ? L’accord vaut pour tous les ports, car chaque worktree a le sien. Ils pourront donc interroger n’importe quel service web ouvert sur ce Mac, ${maxProjectPages} URL au plus par crawl. ${kept}`,
-        'les serveurs de ce Mac',
+        `${current ? renewed : ''}Autoriser les agents du projet ${project?.name} à explorer les serveurs web de ce Mac avec Sillage ? L’accord vaut pour tous les ports, car chaque worktree a le sien. Ils pourront donc interroger n’importe quel service web ouvert sur ce Mac, ${maxProjectPages} URL au plus par crawl, ${extras(network)}. ${kept}`,
+        `${current ? scripts + ' avec ' : ''}les serveurs de ce Mac`,
         'server localhost',
         extra,
       )
@@ -102,9 +110,10 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
       private: `${origin}, une adresse de ton réseau privé et non d’Internet,`,
       public: `la préproduction ${origin}`,
     }[network]
+    const again = current && 'origin' in current && maxPages <= current.maxPages
     return ask(
-      `Autoriser Sillage à explorer ${place} pour le projet ${project?.name}, ${maxPages} URL au plus par crawl, ${files} ? ${kept}`,
-      `${origin} avec ${maxPages} URL`,
+      `${again ? renewed : ''}Autoriser Sillage à explorer ${place} pour le projet ${project?.name}, ${maxPages} URL au plus par crawl, ${extras(network)} ? ${kept}`,
+      again ? `${scripts} de ${origin}` : `${origin} avec ${maxPages} URL`,
       `server ${shell(origin)} --max-pages ${maxPages}`,
       extra,
     )
@@ -119,11 +128,11 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
    */
   async function admit(origin: string, input: Input, extra: Extra, grant?: Grant, named = false) {
     if (!project) throw new Error('URL hors du périmètre autorisé.')
-    const { url, limit } = input
+    const { url, limit, javascript } = input
     // Chercher un nom le révèle à son propriétaire. Cette recherche attend donc l’accord.
     const early = !accepted(origin) && !unowned(new URL(origin))
-    // Chaque demande annonce le nombre d’URL enregistré ensuite.
-    const ceiling = (pages: number) => Math.max(pages, defaultProjectPages)
+    // Chaque demande annonce le nombre d’URL enregistré ensuite. Elle ne réduit jamais un accord.
+    const ceiling = (pages: number, given = defaultProjectPages) => Math.max(pages, given)
     if (early && !named) await askServer({ origin, network: 'public' }, ceiling(limit ?? 0), extra)
     const found = await locate(origin)
     if (found.network === 'public' && url?.startsWith(origin + '/'))
@@ -135,9 +144,10 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
     // L’accord pour tous les serveurs de ce Mac ne fixe pas de limite. Celle du site la remplace.
     const usual = exact ?? (found.network === 'local' && !early ? grant?.maxPages : undefined)
     const pages = limit ?? usual ?? defaultProjectPages
-    const missing = pages > (known ? (exact ?? maxProjectPages) : 0)
-    const next = exact === undefined ? ceiling(pages) : pages
-    if (missing && !(early && found.network === 'public')) await askServer(found, next, extra)
+    const missing =
+      pages > (known ? (exact ?? maxProjectPages) : 0) || (!!javascript && !known?.scripts)
+    const next = ceiling(pages, exact)
+    if (missing && !(early && found.network === 'public')) await askServer(found, next, extra, known)
     // Sans trace de ce nom, sa recherche demanderait un accord à chaque visite.
     if (missing || early) project.serve(found, next)
     return { server: found, pages }
@@ -220,19 +230,25 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
   const scope = fixed
     ? `uniquement ${fixed.origin}, jusqu’à ${fixed.maxPages} URL`
     : 'le site autorisé pour ce projet, ou un serveur qui en sert une autre version. Une nouvelle adresse demande l’accord de la personne'
-  const place = {
+  const choices = {
     server: address(
       'Serveur de développement ou préproduction à explorer à la place du site, par exemple http://localhost:3000. Les pages gardent l’adresse du site. audit_changes les compare à la version en ligne.',
     ),
+    javascript: z
+      .boolean()
+      .optional()
+      .describe(
+        'Exécute les scripts de chaque page dans WebKit avant de la lire. À activer pour une application affichée par le navigateur, quand audit_findings signale js_dependent. Par défaut, comme l’audit ouvert.',
+      ),
   }
   server.registerTool(
     'crawl_site',
     {
-      description: `Sur demande explicite, explore ${scope}. Une requête toutes les 500 ms au plus, sans délai sur ce Mac, HTML initial, robots.txt respecté. Rend la main avant une minute. Si state vaut running, continue avec crawl_status. ${project ? 'L’audit devient l’audit actif et s’ajoute à l’historique de Sillage Native, où la personne le retrouve.' : 'Remplace l’audit actif en mémoire, sans l’enregistrer.'}`,
+      description: `Sur demande explicite, explore ${scope}. Une requête toutes les 500 ms au plus, sans délai sur ce Mac, ${project ? 'HTML initial sauf avec javascript' : 'HTML initial'}, robots.txt respecté. Rend la main avant une minute. Si state vaut running, continue avec crawl_status. ${project ? 'L’audit devient l’audit actif et s’ajoute à l’historique de Sillage Native, où la personne le retrouve.' : 'Remplace l’audit actif en mémoire, sans l’enregistrer.'}`,
       annotations,
       inputSchema: z.strictObject({
         url: address('Page de départ, sans paramètres. Par défaut, l’accueil du site autorisé.'),
-        ...(project ? place : {}),
+        ...(project ? choices : {}),
         limit: z
           .int()
           .min(1)
@@ -255,22 +271,41 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
       session.idle()
       const { origin, url, server: served, sitemap } = await target(input, grant)
       const agent = agentName(server.server.getClientVersion())
+      // Deux audits ne se comparent que dans le même mode. Sans précision, la visite garde celui de
+      // l’audit ouvert.
+      const rendered = () => {
+        if (!project || !(input.javascript ?? session.rendered(origin, served))) return false
+        // Cette version de Sillage n’a peut-être pas WebKit. Autant le dire avant de demander un accord.
+        try {
+          findRenderer()
+        } catch (error) {
+          throw new Error(
+            (error as Error).message + ' Pour lire le HTML initial, passe javascript: false.',
+          )
+        }
+        return true
+      }
+      let javascript = rendered()
       const visit = (limit: number, server?: Server) =>
-        follow(session.start({ url, server, sitemap, limit, resources, agent }), extra)
+        follow(session.start({ url, server, sitemap, limit, resources, javascript, agent }), extra)
       const visitServer = async (origin: string, named?: boolean) => {
-        const { server, pages } = await admit(origin, { url, limit }, extra, grant, named)
+        const { server, pages } = await admit(origin, { url, limit, javascript }, extra, grant, named)
         return visit(pages, server)
       }
       if (served) return visitServer(served)
-      const known = grant?.origin === origin ? grant.maxPages : undefined
-      const pages = limit ?? known ?? defaultProjectPages
-      const next = known === undefined ? Math.max(pages, defaultProjectPages) : pages
-      const missing = pages > (known ?? 0)
+      const known = grant?.origin === origin ? grant : undefined
+      const pages = limit ?? known?.maxPages ?? defaultProjectPages
+      const next = Math.max(pages, known?.maxPages ?? defaultProjectPages)
+      const missing = !known || pages > known.maxPages || (javascript && !known.scripts)
       if (missing) await askSite(origin, next, extra, grant)
       // DDEV et Lando donnent un nom de domaine aux serveurs de ce Mac. Ce ne sont pas des sites.
       const found = project && (await locate(origin).catch(() => undefined))
       if (found && found.network !== 'public') return visitServer(origin, true)
-      if (missing) choose(origin, next, grant)
+      if (missing) {
+        choose(origin, next, grant)
+        // Le site accepté peut avoir un audit, qui vient de s’ouvrir.
+        javascript = rendered()
+      }
       return visit(pages)
     },
   )

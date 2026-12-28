@@ -8,7 +8,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { buildRenderer } from './build-render.mjs'
-import { nativeRenderer } from './native-render.ts'
+import { webkit } from '../src/webkit.ts'
 import { renderCases } from './render-cases.ts'
 
 const program = process.argv[2] ?? buildRenderer()
@@ -40,7 +40,7 @@ journal.stdout.setEncoding('utf8').on('data', (text) => (searches += text))
 const searched = (pid) => searches.includes(`pid: ${pid} (`)
 const engines = []
 const start = () => {
-  const engine = nativeRenderer(program)
+  const engine = webkit(program)
   engines.push(engine)
   return engine
 }
@@ -76,7 +76,7 @@ async function orphan() {
     const asked = Promise.withResolvers()
     const read = () => new Promise(() => asked.resolve())
     await Promise.race([asked.promise, engine.render(site, html, signal, read, limits)])
-    const child = engine.child()
+    const [child] = engine.children
     child.stdin.end()
     const [code] = await once(child, 'exit', { signal: AbortSignal.timeout(10_000) })
     assert.equal(code, 0)
@@ -95,7 +95,7 @@ async function lookups() {
   // Seul un compte administrateur lit ce journal. La CI en a un.
   assert.ok(searched(own.pid) || !process.env.CI, 'Journal de macOS illisible.')
   if (!searched(own.pid)) return 'recherches d’adresses non vérifiées'
-  const pids = engines.flatMap((engine) => engine.pids)
+  const pids = engines.flatMap(({ children }) => children.map(({ pid }) => pid))
   assert.ok(!pids.some(searched), 'WebKit a cherché l’adresse d’un autre site.')
   return 'aucune recherche d’adresse'
 }

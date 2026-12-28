@@ -1,3 +1,9 @@
+import type { Crawl, Page } from './types.ts'
+
+/** Ce que les mesures Google lisent d’un audit. google.rs n’en garde rien d’autre en mémoire. */
+export type GoogleAudit = Pick<Crawl, 'seed' | 'server'> & {
+  pages: Pick<Page, 'url' | 'status' | 'error' | 'contentType'>[]
+}
 export type GoogleDevice = 'mobile' | 'desktop'
 export type GooglePeriod = { start: string; end: string }
 export type GoogleRequest = GooglePeriod & {

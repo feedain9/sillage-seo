@@ -267,7 +267,11 @@ export function comparableSeed(a: Crawl, b: Crawl) {
   if (a.created && b.created && Date.parse(a.created) > Date.parse(b.created)) {
     throw new Error('Le premier audit est plus récent que le second. Inverse les deux audits.')
   }
-  if (Boolean(a.javascript) !== Boolean(b.javascript))
-    throw new Error('Choisis deux audits avec le même mode de rendu HTML ou JavaScript.')
+  if (Boolean(a.javascript) !== Boolean(b.javascript)) {
+    const [executed, read] = a.javascript ? ['premier', 'second'] : ['second', 'premier']
+    throw new Error(
+      `Le ${executed} audit a exécuté les scripts des pages, pas le ${read}. Choisis deux audits avec le même mode de rendu.`,
+    )
+  }
   return seed
 }

@@ -109,11 +109,11 @@ Ces listes sont incomplètes. Semrush annonce plus de 140 contrôles et Ahrefs p
 
 | Contrôle | Raison |
 |---|---|
-| Trafic, positions, mots-clés, backlinks, pages orphelines d’après Google Analytics | Données propres à ces services. [Search Console et GA4](google.md) se branchent dans Sillage classique. |
+| Trafic, positions, mots-clés, backlinks, pages orphelines d’après Google Analytics | Données propres à ces services. [Search Console et GA4](google.md) se branchent dans **Outils → Google**. |
 | Liens, images et scripts externes | Sillage visite une seule origine. |
 | Versions `http` et `www`, autres sous-domaines | Même raison. Lance un crawl par origine. |
 | Protocoles TLS, algorithmes de chiffrement, SNI | La connexion refuse un certificat invalide. Le détail du chiffrement n’est pas relevé. |
-| Core Web Vitals, ressources bloquantes, code inutilisé ou non minifié | Demandent un navigateur. [PageSpeed Insights](google.md) les mesure dans Sillage classique. |
+| Core Web Vitals, ressources bloquantes, code inutilisé ou non minifié | Demandent un navigateur. [PageSpeed Insights](google.md) les mesure dans **Outils → Google**. |
 | Accessibilité complète | Seuls le texte alternatif, le zoom, la langue et l’ordre des titres sont contrôlés. |
 | `llms.txt`, contenu « optimisé pour l’IA » | Google Search [ignore `llms.txt`](https://developers.google.com/search/docs/fundamentals/ai-optimization-guide) et ne demande aucune écriture particulière. |
 | AMP, cadres, plugins | Formats en fin de vie, rares sur un site maintenu. |
@@ -122,6 +122,6 @@ Ces listes sont incomplètes. Semrush annonce plus de 140 contrôles et Ahrefs p
 ## Limites
 
 - Un crawl partiel ne prouve pas une absence. Les contrôles d’unicité et de liens entrants passent alors en « inconnu ».
-- Le HTML initial est analysé par défaut. `js_dependent` signale les pages presque vides avant l’exécution des scripts.
+- Le HTML initial est analysé par défaut. `js_dependent` signale les pages presque vides avant l’exécution des scripts. Le [rendu JavaScript](serveurs.md#applications-en-javascript) permet de les lire.
 - Un seul sitemap est lu, index compris. Si robots.txt en déclare plusieurs, `sitemap_missing` reste « inconnu ».
 - Les textes proches sont comparés par une [empreinte SimHash](../src/similarity.ts) de 64 bits. Vérifie chaque paire avant de regrouper deux pages.

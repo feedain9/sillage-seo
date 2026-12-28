@@ -63,13 +63,13 @@ test('Choix du site partagé par les worktrees du dépôt, hors du dépôt et r�
   const config = join(choices, readdirSync(choices)[0])
   assert.equal(readdirSync(choices).length, 1)
   assert.equal(statSync(config).mode & 0o777, 0o600)
-  assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), { origin, maxPages: 9 })
+  const grant = { origin, maxPages: 9, scripts: true }
+  assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), grant)
   assert.deepEqual(readdirSync(site), ['.git'])
   assert.deepEqual(readdirSync(branch).sort(), ['.git', 'sub'])
-  for (const dir of [site, branch, sub])
-    assert.deepEqual(workspace(dir, home).read(), { origin, maxPages: 9 })
+  for (const dir of [site, branch, sub]) assert.deepEqual(workspace(dir, home).read(), grant)
   symlinkSync(site, join(home, 'alias'))
-  assert.deepEqual(workspace(join(home, 'alias'), home).read(), { origin, maxPages: 9 })
+  assert.deepEqual(workspace(join(home, 'alias'), home).read(), grant)
   assert.equal(workspace(other, home).read(), undefined)
 
   // La session ouverte avant le choix le voit aussi.
@@ -165,13 +165,16 @@ test('Les serveurs de ce Mac s’ouvrent en une fois, les autres un par un, sans
     ...[site, 'server', 'http://10.0.0.5:8080', '--max-pages', '50'],
   )
   assert.deepEqual([allowedOrigin, maxPages], [origin, 9])
-  assert.deepEqual(servers, [{ origin: 'http://10.0.0.5:8080', network: 'private', maxPages: 50 }])
+  assert.deepEqual(servers, [
+    { origin: 'http://10.0.0.5:8080', network: 'private', maxPages: 50, scripts: true },
+  ])
   assert.match(message, /http:\/\/10\.0\.0\.5:8080, 50 URL/)
   const path = join(choices, readdirSync(choices)[0])
   assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), {
     origin,
     maxPages: 9,
-    servers: [{ network: 'local' }, ...servers],
+    scripts: true,
+    servers: [{ network: 'local', scripts: true }, ...servers],
   })
   for (const [value, reason] of [
     ['http://localhost:3000/fr', /sans chemin/],
@@ -188,6 +191,24 @@ test('Les serveurs de ce Mac s’ouvrent en une fois, les autres un par un, sans
   assert.deepEqual([changed.allowedOrigin, changed.servers.length], ['https://example.com', 1])
   const empty = run(branch, 'reset')
   assert.deepEqual([empty.allowedOrigin, empty.localServers, empty.servers], [null, false, []])
+})
+
+test('status dit ce que chaque accord couvre, scripts des pages compris', (t) => {
+  const { site, run, choices } = fixture(t)
+  run(site, 'server', 'localhost')
+  const { message } = run(site, 'site', origin)
+  assert.match(
+    message,
+    /example\.org, 100 URL .* et 12 fichiers par page si ses scripts sont exécutés, et lire/,
+  )
+  assert.match(message, /serveurs web de ce Mac, 1000 URL .* et 2000 fichiers par page/)
+  // Un accord donné avant le rendu JavaScript reste valable pour le reste.
+  const path = join(choices, readdirSync(choices)[0])
+  writeFileSync(path, JSON.stringify({ origin, maxPages: 100, servers: [{ network: 'local' }] }))
+  const before = run(site, 'status')
+  assert.deepEqual([before.allowedOrigin, before.localServers], [origin, true])
+  assert.match(before.message, /plus 500 images, CSS et JavaScript si leur contrôle est demandé/)
+  assert.doesNotMatch(before.message, /fichiers par page/)
 })
 
 test('Origine unique, sans chemin ni secret. Aucun élargissement si le choix est illisible.', (t) => {

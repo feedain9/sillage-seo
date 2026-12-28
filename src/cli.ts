@@ -18,6 +18,7 @@ import { checks, defaultRule, maxRuleBytes, parseRule } from './contracts.ts'
 import { exportComparison } from './exports.ts'
 import type { Crawl } from './types.ts'
 import { typedUrl } from './urls.ts'
+import { withWebKit, type Render } from './webkit.ts'
 
 // A closed pipe must not look like a failed SEO assertion to a CI runner.
 process.stdout.once('error', () => {
@@ -27,13 +28,13 @@ process.stdout.once('error', () => {
 
 const help = `Sillage · node src/cli.ts <commande>
   demo [question]
-  crawl <URL> [limite] [question] [--server URL] [--sitemap URL] [--resources] [--checkpoint progression.sqlite]
+  crawl <URL> [limite] [question] [--server URL] [--sitemap URL] [--javascript] [--resources] [--checkpoint progression.sqlite]
   insights <audit.json> | --demo
   geo <audit.json> | --demo
   report <audit.json> | --demo [options.json]
   mcp install [codex] [claude] [paradev] [--dry-run] | uninstall
   mcp site <origine> [--max-pages 100] | server localhost | status | reset
-  mcp tools | call <outil> [JSON] [--crawl [--server URL] [--resources]]
+  mcp tools | call <outil> [JSON] [--crawl [--server URL] [--javascript] [--resources]]
   mcp --workspace [--project DOSSIER] | http [--port 37373]
   mcp [--snapshot audit.json | --history sillage.sqlite --id N] [--allow-origin URL]
   providers
@@ -45,7 +46,8 @@ Exemple hors ligne    node src/cli.ts compare --demo --csv
 Exemple de capture    node src/cli.ts crawl https://example.org 20 > avant.json
 Avant mise en ligne   node src/cli.ts crawl https://example.org 20 --server http://localhost:3000 > apres.json
 
-La limite est de 1 à 10 000 URL. Le CLI utilise le HTML initial.
+La limite est de 1 à 10 000 URL. Le CLI lit le HTML initial.
+--javascript exécute d’abord les scripts de chaque page dans WebKit, sur Mac.
 --server désigne le serveur local ou la préproduction qui répond à la place du site.
 Un serveur local s’explore aussi seul, avec crawl http://localhost:3000.
 --resources contrôle aussi les images, CSS et JavaScript du site, ${maxResources} au plus.
@@ -119,6 +121,7 @@ async function main() {
       server: { type: 'string' },
       sitemap: { type: 'string' },
       checkpoint: { type: 'string' },
+      javascript: { type: 'boolean' },
       resources: { type: 'boolean' },
     },
   })
@@ -141,14 +144,11 @@ async function main() {
         saved && continues(saved, start, place) ? saved : await target(start, place, controller.signal)
       const sitemap = values.sitemap ? URL.parse(values.sitemap, seed)?.href : undefined
       if (values.sitemap !== undefined && !sitemap) throw new Error('URL du sitemap invalide.')
-      data = await crawl(seed, {
-        server,
-        limit,
-        sitemap,
-        checkpoint: values.checkpoint,
-        resources: values.resources,
-        signal: controller.signal,
-      })
+      const { signal } = controller
+      const { checkpoint, resources } = values
+      const visit = (render?: Render) =>
+        crawl(seed, { server, limit, sitemap, checkpoint, resources, render, signal })
+      data = await (values.javascript ? withWebKit(signal, visit) : visit())
     } catch (e) {
       if (controller.signal.aborted)
         throw new Error(
