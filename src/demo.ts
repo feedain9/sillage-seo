@@ -1,6 +1,7 @@
 import { crawlWithTransport, type Transport } from './crawler.ts'
+import { demoSeed, demoVisits } from './demo-visits.ts'
 
-export const demoSeed = 'https://maison-orme.test/'
+export { demoSeed }
 const catalog: Record<string, string> = {
   '/': 'Maison Orme — Mobilier et objets',
   '/collection': 'La collection',
@@ -88,6 +89,14 @@ const photos: Record<string, string> = {
   '/': '<img src="/photos/atelier.jpg" alt="Établi de l’atelier" width="1600" height="900">',
   '/banc-aube': '<img src="/banc.jpg" width="600" height="400">',
   '/table-saule': '<img src="/table.jpg" alt="Table Saule" width="1200" height="800">',
+}
+
+// Ces pages en citent d’autres sans les lier.
+const mentions: Record<string, string> = {
+  '/collection': '<p>Le banc Aube et la table Saule se marient avec tous nos meubles.</p>',
+  '/contact': '<p>Demande ton nuancier sur mesure, il part par courrier.</p>',
+  '/entretien': '<p>Une couche d’huile par an suffit au banc Aube.</p>',
+  '/le-bois': '<p>Le chêne du banc Aube vient de la même forêt que celui de la table Saule.</p>',
 }
 
 // A deterministic website served in memory, using the same queue and HTML parser.
@@ -184,7 +193,7 @@ export const fixture: Transport = async (url) => {
       ${['/recherche', '/mentions'].includes(path) ? '<meta name="robots" content="noindex">' : ''}
       </head><body>
       ${photos[path] ?? ''}
-      ${content}${editorial[path] ?? ''}${links}`,
+      ${content}${editorial[path] ?? ''}${mentions[path] ?? ''}${links}`,
   }
 }
 export const previousFixture: Transport = async (url, signal) => {
@@ -212,8 +221,10 @@ async function sample(site: Transport, created: string) {
       sitemap: demoSeed + 'sitemap.xml',
       resources: true,
     })),
+    started: created,
     created,
   }
 }
-export const demo = () => sample(fixture, '2026-12-18T10:00:00.000Z')
-export const demoBefore = () => sample(previousFixture, '2026-12-11T10:00:00.000Z')
+const [after, before] = demoVisits
+export const demo = () => sample(fixture, after.created)
+export const demoBefore = () => sample(previousFixture, before.created)

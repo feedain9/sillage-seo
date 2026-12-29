@@ -1,5 +1,6 @@
 //! Signaux éditoriaux et JSON-LD collectés hors ligne sur le DOM déjà analysé.
 use super::{is_html, resolve, space, words, Place, TABLES};
+use crate::prose::{inline, silent};
 use ego_tree::NodeRef;
 use scraper::{Html, Node};
 use serde::Serialize;
@@ -195,22 +196,28 @@ impl Document {
 struct Context {
     body: bool,
     editorial: bool,
+    /// Bloc dont le texte fait partie. Nul dans une balise dont le texte ne se lit pas.
+    block: usize,
     citation: bool,
     paragraph: Option<usize>,
 }
 
 // GEO uses the final base URL, including when a page puts <base> after a citation.
-// Le second résultat est le texte hors navigation, en-têtes, encadrés et pied de page.
-pub(super) fn collect(html: &Html, origin: &Origin, at: Place) -> (Value, String) {
+// Le deuxième résultat est le texte hors navigation, en-têtes, encadrés et pied de page. Le troisième est le
+// même, sans ses titres, ses boutons ni ses liens. Une barre y sépare deux blocs.
+pub(super) fn collect(html: &Html, origin: &Origin, at: Place) -> (Value, String, String) {
     let mut doc = Document::default();
     let mut missing = Vec::new();
     let mut complete = true;
     let mut editorial = String::new();
+    let mut running = String::new();
+    let (mut blocks, mut last) = (1, 0);
     let mut paragraphs: Vec<String> = Vec::new();
     let mut sources = HashSet::new();
     let initial = Context {
         body: false,
         editorial: true,
+        block: blocks,
         citation: false,
         paragraph: None,
     };
@@ -230,6 +237,13 @@ pub(super) fn collect(html: &Html, origin: &Origin, at: Place) -> (Value, String
                 if ctx.body && ctx.editorial {
                     editorial.push_str(s);
                     editorial.push(' ');
+                    if ctx.block > 0 {
+                        if ctx.block != last {
+                            running.push('|');
+                        }
+                        running.push_str(s);
+                        last = ctx.block;
+                    }
                 }
                 continue;
             }
@@ -252,6 +266,15 @@ pub(super) fn collect(html: &Html, origin: &Origin, at: Place) -> (Value, String
         }
         if matches!(tag, "template" | "style" | "noscript") {
             continue;
+        }
+        if !inline(tag) {
+            if ctx.block > 0 && !silent(tag) {
+                blocks += 1;
+                ctx.block = blocks;
+            } else {
+                ctx.block = 0;
+            }
+            last = 0;
         }
         ctx.body |= tag == "body";
         ctx.editorial &=
@@ -295,5 +318,5 @@ pub(super) fn collect(html: &Html, origin: &Origin, at: Place) -> (Value, String
     }
     doc.sources = sources.len();
     doc.missing = (complete || !missing.is_empty()).then_some(missing);
-    (json!(doc), editorial)
+    (json!(doc), editorial, running)
 }

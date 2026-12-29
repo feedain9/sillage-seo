@@ -3,12 +3,17 @@
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { triagePath, writeTriage } from '../../../src/triage-store.ts'
+import { untouched } from '../../../src/triage.ts'
 import { buildRenderer } from '../../../tooling/build-render.mjs'
-import { connect } from './client.mjs'
-import { commands, secret, startSite } from './site.mjs'
+import { authorize, connect } from './client.mjs'
+import { commands, online, secret, startSite } from './site.mjs'
 
 const help = `<outil> [arguments JSON]     ! <outil> [arguments JSON]   le serveur doit refuser
 accepter | refuser           réponse à la prochaine demande d’autorisation
+autoriser <origine>          accord donné d’avance dans le terminal, qui ouvre aussi ses audits
+trier <JSON>                 tri que la personne fait pendant ce temps dans Sillage Native, avec ignored,
+                             done et rules
 voir <texte de la dernière réponse>
 site <commande de site.mjs>
 SITE vaut l’adresse du site fictif, sans http. Après site, écrire :
@@ -75,6 +80,13 @@ try {
       if (answer)
         throw new Error('La réponse précédente n’a pas servi. Rien n’a demandé d’autorisation.')
       answer = verb === 'accepter' ? 'accept' : 'decline'
+    } else if (verb === 'autoriser') authorize(home, rest)
+    else if (verb === 'trier') {
+      const native = join(home, 'Library/Application Support/org.sillage.native')
+      writeTriage(triagePath(join(native, 'sillage.sqlite')), online, {
+        ...untouched,
+        ...JSON.parse(rest),
+      })
     } else if (verb === 'site') await site.run(rest)
     else if (verb === 'voir') {
       if (!last.replace(/\n\s*/g, ' ').includes(rest)) throw new Error('Absent de la dernière réponse.')

@@ -36,15 +36,16 @@ window.addEventListener('DOMContentLoaded', async () => {
       })
     }
   }
-  // Les services de Google et les boîtes de dialogue sont simulés. Voir google-fake.cjs et fixture.rs.
+  // Les boîtes de dialogue, les notifications et Google sont simulés. Voir fixture.rs et google-fake.cjs.
+  const dialogs = (...args) => window.__TAURI__.core.invoke('sillage', { op: 'pilot', args })
   async function measures() {
-    const dialogs = (...args) => window.__TAURI__.core.invoke('sillage', { op: 'pilot', args })
     const failure = (promise) => promise.then(() => '', String)
     const site = 'https://www.atelier.example/'
     const { id } = await api.scan(site, 20, { javascript: false })
     const google = (action, more) => api.google(id, { action, ...more })
     const period = { start: '2026-11-01', end: '2026-11-28' }
-    const request = { ...period, gsc: site, ga4: '123456789', pages: [0], device: 'both' }
+    const search = { gsc: site, stats: true, inspect: [0] }
+    const request = { ...period, ...search, ga4: '123456789', speed: [0], device: 'both' }
     const send = () => google('run', { request })
     check((await failure(send())).includes('Importe un accès Google'), 'Google · accès exigé')
     check((await google('auth')).message === 'Import annulé.', 'Google · import annulé')
@@ -56,10 +57,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     await dialogs('events')
     await dialogs('answer', 'Envoyer à Google')
     const { message, report } = await send()
-    const { clicks, sessions, mobile, desktop } = report.rows[0]
+    const { clicks, sessions, index, mobile, desktop } = report.rows[0]
     check(message === 'Mesures reçues.', 'Google · ' + message + report.errors)
     check(
-      [clicks, sessions, mobile.score, desktop.score].join() === '40,75,62,91',
+      [clicks, sessions, index.verdict, mobile.score, desktop.score].join() === '40,75,PASS,62,91',
       'Google · mesures rapprochées',
     )
     const [{ detail }] = await dialogs('events')
@@ -76,12 +77,21 @@ window.addEventListener('DOMContentLoaded', async () => {
     check(stopped.report.rows[0].mobile.score === 62, 'Google · mesures gardées après un arrêt')
     const kept = await google('status')
     check(kept.credential === 'token' && !kept.message, 'Google · accès gardé après un arrêt')
-    // La personne quitte le panneau juste après son clic. La question n’a plus à s’ouvrir.
-    let over = false
-    const left = send().finally(() => (over = true))
-    while (!over) await google('cancel')
-    check((await left).message.startsWith('Analyse interrompue.'), 'Google · panneau quitté')
-    check(!(await dialogs('events')).length, 'Google · question posée après un arrêt')
+    // La personne quitte le panneau juste après son clic. La question n’a plus à s’ouvrir. Sur un Mac
+    // chargé, elle s’ouvre parfois avant l’arrêt. Il faut alors recommencer.
+    for (let turn = 1, stopped; !stopped; turn++) {
+      let over = false
+      const left = send().finally(() => (over = true))
+      while (!over) await google('cancel')
+      stopped = (await left).message.startsWith('Analyse interrompue.')
+      const asked = (await dialogs('events')).length
+      check(stopped ? !asked : asked, 'Google · question posée après un arrêt')
+      check(stopped || turn < 20, 'Google · panneau quitté')
+    }
+    // Les liens à ajouter lisent les mesures d’un audit sans oublier celles d’un autre.
+    check((await api.googleReport(0)) === null, 'Google · mesures d’un autre audit')
+    check((await api.googleReport(id)).rows[0].clicks === 40, 'Google · mesures relues')
+    check((await google('status')).credential === 'token', 'Google · accès gardé après lecture')
     await api.google(0, { action: 'status' })
     const forgotten = await google('status')
     check(forgotten.credential === 'none' && !forgotten.report.gsc, 'Google · accès oublié')
@@ -95,6 +105,139 @@ window.addEventListener('DOMContentLoaded', async () => {
     check(!saved(await api.remove(id)), 'suppression')
     check(await failure(google('status')), 'Google · session gardée après la suppression')
   }
+  const banner = () => document.querySelector('.notice.warn')
+  // Une page tombe en 404 entre deux visites. L’alerte ouvre ces deux audits dans Suivi. Le lien vers
+  // elle, ignoré entre-temps, ne compte nulle part.
+  async function alert({ add, act, ended }) {
+    const id = await add('https://casse.test/', Date.now() + 86400000)
+    await act('run', id)
+    const first = await ended(id)
+    check(first.message === '3 URL · Première mesure avec ces réglages', 'avant · ' + first.message)
+    const sorted = { ignored: [{ code: 'broken_link' }], done: [], rules: [] }
+    const kept = () => api.triage('https://casse.test/second').then(JSON.stringify)
+    check((await kept()) === 'null', 'tri d’un site jamais trié')
+    await api.triage('https://casse.test/', sorted)
+    const wrong = await api.triage('https://casse.test/', { ignored: 1 }).then(() => '', String)
+    check(wrong.includes('illisible'), 'tri invalide refusé')
+    check((await kept()) === JSON.stringify(sorted), 'tri relu · ' + (await kept()))
+    await dialogs('events')
+    await act('run', id)
+    const { message, alert } = await ended(id)
+    const news = 'Erreur HTTP 4xx (1 page)'
+    check(
+      message === '3 URL · Nouveau · ' + news && alert.pair.a === first.auditId,
+      'alerte · ' + message,
+    )
+    let told = []
+    while (!told.length) told = await dialogs('events')
+    check(told[0].notified === 'Nouveau sur casse.test' && told[0].text === news, 'notification')
+    await wait(() => banner()?.textContent.includes('Nouveau sur casse.test'), 'bandeau de l’alerte')
+    banner().querySelector('.reply').click()
+    const part = () => document.querySelector('.trackTiles [aria-pressed=true]')?.textContent
+    await wait(part, 'suivi de l’alerte')
+    check(/^Problèmes apparus1\s+sur 1\s+page$/.test(part()), 'suivi de l’alerte · ' + part())
+    await click('Retour au crawl')
+    await wait(() => address() && !banner(), 'alerte vue')
+    await act('remove', id)
+  }
+  // Un site qui ne répond plus s’annonce aussi. Sans audit à montrer, l’alerte ouvre la planification.
+  async function failing({ add, act, ended }) {
+    const id = await add('https://muet.test/', Date.now() + 86400000)
+    await act('run', id)
+    const { state, message, alert } = await ended(id)
+    check(state === 'failed' && alert.text === message && !alert.pair, 'échec · ' + message)
+    await wait(() => banner()?.textContent.includes('Visite en échec sur muet.test'), 'bandeau d’échec')
+    banner().querySelector('.reply').click()
+    const visits = () => document.querySelector('.job')?.parentElement.textContent
+    await wait(() => visits()?.includes(message), 'échec expliqué')
+    await click('Retour au crawl')
+    await wait(() => address() && !banner(), 'échec oublié')
+    await act('remove', id)
+  }
+  // Une visite planifiée porte sur un site en ligne. Ici, elle passe toujours par le site simulé.
+  async function planning() {
+    const act = (action, id) => api.schedule({ action, id })
+    const add = async (seed, start, more) => {
+      const plan = { seed, start, limit: 20, javascript: false, cadence: 'daily', ...more }
+      return (await api.schedule({ action: 'add', plan })).find((visit) => visit.seed === seed).id
+    }
+    const read = async (id) => (await api.schedule()).find((visit) => visit.id === id)
+    async function ended(id) {
+      const end = Date.now() + 15000
+      for (;;) {
+        const visit = await read(id)
+        if (['done', 'failed'].includes(visit.state)) return visit
+        check(Date.now() < end, 'visite planifiée sans fin · ' + JSON.stringify(visit))
+      }
+    }
+    // À la sortie de veille, le nom de ce site ne répond pas tout de suite. L’échéance attend.
+    const settings = { mobile: true, scope: { list: ['/second'] } }
+    const morning = await ended(await add('https://reveil.test/', Date.now() + 200, settings))
+    check(
+      morning.message === '2 URL · Première mesure avec ces réglages',
+      'visite à l’heure dite · ' + morning.message,
+    )
+    check(morning.scope.list === 1 && morning.next > Date.now(), 'échéance suivante')
+    const { data } = await api.open(morning.auditId)
+    check(data.mobile && data.scope.list === 1 && data.pages.length === 2, 'réglages planifiés')
+    await act('run', morning.id)
+    check(
+      (await ended(morning.id)).message === '2 URL · Aucune nouvelle erreur',
+      'comparaison de la visite planifiée',
+    )
+    // Une erreur du programme n’arrête que sa visite. La suivante a lieu.
+    const crashed = await add('https://erreur.test/', Date.now() + 200)
+    const after = await add('https://sillage.test/', Date.now() + 300)
+    check(
+      (await ended(crashed)).message === 'Une erreur de Sillage a interrompu la visite.',
+      'visite interrompue par une erreur',
+    )
+    check((await ended(after)).state === 'done', 'visite après une erreur')
+    for (const id of [crashed, after]) await act('remove', id)
+    await alert({ add, act, ended })
+    await failing({ add, act, ended })
+    // Une visite qui dure laisse poser une question, pas lancer un second crawl.
+    const slow = await add('https://pause.test/', Date.now() + 86400000)
+    await act('run', slow)
+    check((await read(slow)).state === 'running', 'visite prise en charge')
+    check((await api.ask(0, 'Montre les 301', 'local')).count === 2, 'chat pendant une visite')
+    const refused = await api.scan('https://sillage.test/', 20, { javascript: false }).catch(String)
+    check(String(refused).includes('Une visite planifiée est en cours.'), 'deux crawls à la fois')
+    await api.stop()
+    await act('stop', morning.id)
+    check((await read(slow)).state === 'running', 'visite arrêtée par un autre bouton')
+    await act('stop', slow)
+    check((await ended(slow)).message === 'Visite arrêtée.', 'arrêt de la visite')
+    // build-native.mjs a préparé l’historique, la planification et le tri d’une version classique.
+    const copy = async () => {
+      await dialogs('answer', 'Importer')
+      return JSON.stringify(await api.importHistory())
+    }
+    const copied = [await copy(), await copy()].join()
+    const [all, none] = [1, 0].map((n) => JSON.stringify({ audits: n, plans: n, sites: n }))
+    check(copied === all + ',' + none, 'import · ' + copied)
+    const [{ code }] = (await api.triage('https://classique.test/')).ignored
+    check(code === 'noindex', 'tri importé')
+    const imported = (await api.schedule()).filter((visit) => !visit.enabled)
+    check(imported.map((visit) => visit.seed).join() === 'https://classique.test/', 'import en pause')
+    // L’écran affiche ces trois visites, puis ouvre l’audit de la première.
+    await click('Outils')
+    await click('Planification')
+    await wait(() => document.querySelectorAll('.job').length === 3, 'visites affichées')
+    const shown = [...document.querySelectorAll('.job')].map((job) => job.textContent)
+    check(
+      shown.some((text) => /reveil\.test.*20 URL · Liste, Mobile.*Liste de 1 adresse/.test(text)),
+      'réglages affichés · ' + shown.join(' | '),
+    )
+    await click('Ouvrir l’audit')
+    await wait(() => address()?.value === 'https://reveil.test/', 'audit de la visite planifiée')
+  }
+  async function click(label) {
+    const match = () =>
+      [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label)
+    await wait(match, label)
+    match().click()
+  }
   try {
     await wait(
       () => document.querySelectorAll('button.row').length === 24,
@@ -102,15 +245,11 @@ window.addEventListener('DOMContentLoaded', async () => {
     )
     check(document.querySelector('.modelTrigger')?.textContent.includes('Analyse locale'), 'mode local')
     check(address().value === 'exemple.test', 'adresse saisie perdue')
-    async function click(label) {
-      const match = () =>
-        [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label)
-      await wait(match, label)
-      match().click()
-    }
+    // Seule une page de confiance peut copier. Ne rien écrire dans le presse-papiers de ce Mac.
+    check(isSecureContext && navigator.clipboard.writeText, 'boutons de copie')
     await click('Outils')
     await click('Audit technique')
-    await wait(() => document.querySelectorAll('.auditControl').length === 124, 'catalogue technique')
+    await wait(() => document.querySelectorAll('.auditControl').length === 126, 'catalogue technique')
     document.querySelector('.auditControl button').click()
     await wait(() => document.querySelectorAll('.proofItem').length === 4, 'preuves de liens cassés')
     check(
@@ -156,10 +295,15 @@ window.addEventListener('DOMContentLoaded', async () => {
     await click('Outils')
     await click('Rapports')
     await wait(() => client()?.value === 'Client fictif', 'saisie du rapport perdue')
+    // build-native.mjs relit ce PDF.
+    await click('Exporter PDF')
+    const status = () => document.querySelector('.reportPanel [role="status"]').textContent
+    await wait(() => !['', 'Création du rapport…'].includes(status()), 'rapport PDF')
+    check(status() === 'Rapport PDF exporté.', 'rapport PDF · ' + status())
     await click('Retour au crawl')
     // La case du rendu se retrouve dans la barre d’adresse.
     document.querySelector('[title^="Options du crawl"]').click()
-    const rendering = () => document.querySelector('dialog #js')
+    const rendering = () => document.querySelector('dialog #javascript')
     await wait(rendering, 'option du rendu JavaScript')
     rendering().click()
     await click('Appliquer')
@@ -174,10 +318,14 @@ window.addEventListener('DOMContentLoaded', async () => {
       (await api.ask(0, 'Quels liens vers des 404 sont nouveaux ?', 'local')).focus.baseline === -1,
       'comparaison',
     )
-    const scan = await api.scan('https://sillage.test/', 20, { javascript: false, resources: true })
+    const controls = { javascript: false, resources: true, external: true }
+    const scan = await api.scan('https://sillage.test/', 20, controls)
     check(scan.data.pages.length === 3 && scan.report.duplicates.length === 1, 'analyse du crawl')
     check(scan.data.pages[0].technical?.titleCount === 1, 'mesures HTML natives')
     check(scan.data.pages[0].resources?.checked[0].status === 404, 'contrôle des fichiers')
+    const [{ outbound }] = scan.data.pages
+    check(outbound?.checked[0].url === 'https://ailleurs.example/missing', 'liens externes contrôlés')
+    check(outbound.checked[0].status === 404, 'lien externe cassé')
     check((await api.list()).length === 1 && !(await api.pending()), 'historique')
     check((await api.open(scan.id)).data.pages[2].status === 404, 'lecture')
     check(
@@ -209,8 +357,18 @@ window.addEventListener('DOMContentLoaded', async () => {
     )
     const rendered = await api.scan('https://rendu.test/', 2, { javascript: true })
     check(rendered.data.javascript, 'mode de rendu enregistré')
-    const modes = await Promise.all(['https://rendu.test/', 'https://sillage.test/'].map(api.rendered))
-    check(modes.join('|') === rendered.id + '|', 'mode de rendu relu')
+    const phone = await api.scan('https://sillage.test/', 20, {
+      javascript: false,
+      mobile: true,
+      scope: { list: ['/second'], ignore: ['utm_*'] },
+    })
+    const read = phone.data.pages.map((page) => new URL(page.url).pathname)
+    check(read.join() === '/,/second' && phone.data.scope.list === 1, 'liste d’adresses')
+    const modes = await Promise.all(['https://rendu.test/', 'https://sillage.test/'].map(api.modes))
+    const expected = [[{ id: rendered.id, javascript: true }], [{ id: phone.id, mobile: true }]]
+    check(JSON.stringify(modes) === JSON.stringify(expected), 'modes de lecture relus')
+    const lists = (await api.list()).filter((entry) => entry.list).map((entry) => entry.id)
+    check(lists.join() === String(phone.id), 'liste reconnue dans l’historique')
     check(
       rendered.data.pages.every((page) => page.title === 'Titre du script'),
       'rendu JavaScript · ' + JSON.stringify(rendered.data.pages.map((page) => page.error)),
@@ -235,6 +393,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     check((await api.pending()).total === 1, 'point de reprise')
     const last = await api.resume()
     check(last.data.pages.length === 3 && !(await api.pending()), 'reprise native')
+    await planning()
     document.title = 'SILLAGE_TEST_OK'
   } catch (e) {
     document.title = 'SILLAGE_TEST_ERROR ' + String(e).slice(0, 200)

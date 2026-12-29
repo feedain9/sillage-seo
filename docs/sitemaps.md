@@ -4,7 +4,7 @@ Un sitemap permet de comparer les URL déclarées par un site aux pages que ses 
 
 ## Ce que le résultat permet de vérifier
 
-Le [moteur de crawl](../src/crawler.ts) donne la priorité aux liens trouvés sur les pages. Quand la file de navigation est épuisée, il lit le sitemap fourni et ajoute les URL encore inconnues dans la limite du budget de pages. Ces nouvelles URL entrent dans la file à la profondeur zéro. Cette valeur ne prouve donc pas qu’une page se trouve à un clic de l’accueil.
+Le [moteur de crawl](../src/crawler.ts) donne la priorité aux liens trouvés sur les pages. Quand la file de navigation est épuisée, il lit le sitemap fourni et ajoute les URL encore inconnues dans la limite du budget de pages. Ces nouvelles URL entrent dans la file à la profondeur zéro. Cette valeur ne prouve donc pas qu’une page se trouve à un clic de l’accueil. Une visite limitée à une [liste d’adresses](crawl.md#une-liste-dadresses) lit le sitemap pour s’y comparer, sans ajouter ses pages. Des dossiers choisis ou exclus s’appliquent aussi à elles.
 
 Le [calcul de couverture](../src/insights.ts) distingue plusieurs situations.
 

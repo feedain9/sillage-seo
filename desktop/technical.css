@@ -11,6 +11,17 @@
 .technicalPanel p {
   margin-top: 7px;
 }
+.technicalPanel p .plainAction,
+.tracking p .plainAction {
+  display: inline;
+  padding: 0;
+}
+.technicalHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
 .technicalPanel .partialAudit {
   color: var(--warning);
 }
@@ -80,6 +91,12 @@
   gap: 10px;
   font-weight: 480;
 }
+[data-dim] .auditCols > span:first-child,
+.auditControl[data-dim] b,
+.proofItem[data-dim] .proofLink {
+  color: var(--mute);
+  font-weight: 400;
+}
 .auditSeverity {
   display: flex;
 }
@@ -132,6 +149,12 @@ button.auditCols[aria-expanded='true'] {
 .proofHead h3 {
   font-size: 13px;
 }
+.proofHead small {
+  margin-left: 6px;
+  color: var(--mute);
+  font-size: 12px;
+  font-weight: 450;
+}
 .proofHead button {
   padding: 5px;
   border-radius: 6px;
@@ -146,6 +169,218 @@ button.auditCols[aria-expanded='true'] {
   padding: 10px 0;
   border-top: 1px solid var(--line);
   overflow-wrap: anywhere;
+}
+.proofItem[data-tools] {
+  grid-template-columns: 1.65fr 1fr 158px;
+}
+.proofTools {
+  display: flex;
+  align-items: center;
+  align-content: start;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+}
+.proofTools label,
+.proofTools > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.proofTools input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+}
+.proofTools .plainAction {
+  padding: 0;
+}
+.proofScopes {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 9px 11px;
+  background: var(--soft);
+  border-radius: 8px;
+}
+.proofScopes span:not(:first-child) {
+  margin-left: 8px;
+}
+.proofScopes .export {
+  height: auto;
+  min-height: 27px;
+  padding: 3px 11px;
+  max-width: 100%;
+  text-align: left;
+}
+.verdict {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  color: var(--mute);
+  font-size: 12px;
+  font-weight: 480;
+  white-space: nowrap;
+}
+.verdict[data-progress='pending'] {
+  color: var(--body);
+}
+.verdict[data-progress='present'] {
+  color: var(--warning);
+}
+.verdict[data-progress='fixed'] {
+  color: var(--success);
+}
+.technicalPanel p.verdict {
+  white-space: normal;
+}
+.auditActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 20px;
+  margin-top: 6px;
+}
+.triageError {
+  position: sticky;
+  top: 10px;
+  z-index: 2;
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 10px 13px;
+  background: var(--tint-danger);
+  border-radius: 9px;
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.decisions > .auditCols {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.decisions > .auditCols > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.decision {
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--mute);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.decision > div {
+  display: grid;
+  overflow-wrap: anywhere;
+}
+.decision strong {
+  color: var(--ink);
+  font-weight: 520;
+}
+.decision .plainAction {
+  padding: 0;
+  margin-left: 8px;
+}
+.decision > .plainAction:nth-child(3) {
+  grid-column: 4;
+}
+.ownRule {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+  margin-top: 18px;
+  padding: 17px 19px;
+  background: var(--surface);
+  border-radius: 11px;
+}
+.ownRule label {
+  display: grid;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 540;
+}
+.ownRule input,
+.ownRule select,
+.ownRule textarea {
+  appearance: auto;
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0 9px;
+  background: var(--field);
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 410;
+}
+.ownRule textarea {
+  height: auto;
+  min-height: 34px;
+  max-height: 160px;
+  padding: 7px 9px;
+  field-sizing: content;
+}
+.ownRule textarea:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.ownRule .wide {
+  grid-column: span 2;
+}
+.ownRule .full {
+  grid-column: 1 / -1;
+}
+.ownRule > div {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.ownRule > div p {
+  flex: 1;
+  margin: 0;
+}
+.ownRule [role='alert'] {
+  color: var(--danger);
+}
+.pageProblems > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 21px;
+}
+.detail .pageProblems h3 {
+  margin: 0;
+}
+.detail .pageProblems p {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+}
+.detail .pageProblems [role='alert'] {
+  color: var(--danger);
+}
+.pageProblems .target .auditSeverity {
+  flex: none;
+}
+.pageProblems .auditSeverity + span {
+  flex: 1;
+}
+.pageProblems .target small {
+  display: block;
+  margin-top: 1px;
+  color: var(--mute);
+  font-size: 12px;
 }
 .proofLink {
   display: inline-flex;

@@ -29,10 +29,12 @@ import {
   type Comparison,
 } from '../src/contracts.ts'
 import { evaluate } from '../src/compare.ts'
-import type { Entry } from '../src/history.ts'
-import { followers, latest, pickReference } from '../src/reference.ts'
+import type { Entry, Reading } from '../src/history.ts'
+import { withModes } from '../src/measure.ts'
+import { followers, latest, pickReference, sameMode, type Mode } from '../src/reference.ts'
 import { servedBy } from '../src/technical-server.ts'
 import type { Snapshot } from './bridge.ts'
+import { date, stamp } from './stamp.ts'
 import { useEscape, useEscapeDetail } from './use-escape.ts'
 import type { Focus } from '../src/comparison-chat.ts'
 import './comparison.css'
@@ -47,24 +49,10 @@ const states: Record<Change, string> = {
 const order = Object.keys(states) as Change[]
 const outcomes = { fail: 'Régression détectée', pass: 'Contrôle réussi', unknown: 'Résultat incertain' }
 const icons = { fail: ShieldAlert, pass: ShieldCheck, unknown: ShieldQuestion }
-const date = (v: string | null) =>
-  v
-    ? new Date(v).toLocaleString('fr-FR', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      })
-    : 'Date inconnue'
 const path = (v: string) => {
   const u = new URL(v)
   return u.pathname + u.search
 }
-const stamp = (e: Entry) =>
-  ['#' + e.id, date(e.created), e.total + ' URL', e.agent && 'via ' + e.agent]
-    .filter(Boolean)
-    .join(' · ')
 // Le serveur vient avant la date. À la fin, le menu fermé le couperait.
 const named = (e: Entry) =>
   [new URL(e.seed).host, servedBy(e.seed, e.server)].filter(Boolean).join(' sur ')
@@ -76,8 +64,11 @@ const makeRule = (check: Check): Rule =>
 const errorText = (e: unknown) =>
   String(e).split('Error: ').pop() || 'Impossible de terminer cette action.'
 
-const withModes = (entries: Entry[], rendered: number[] = []) =>
-  entries.map((e) => ({ ...e, javascript: rendered.includes(e.id) }))
+/** Ce qui empêche de choisir cet audit comme référence, quand les deux n’ont pas lu le site pareil. */
+const modeName = ({ javascript, mobile }: Mode) =>
+  [javascript ? 'Rendu JavaScript' : 'HTML initial', mobile && 'Version mobile']
+    .filter(Boolean)
+    .join(', ')
 
 type Props = { active: Snapshot; entries: Entry[]; focus: Focus; close: () => void }
 type Choice = { a?: number; b: number }
@@ -85,7 +76,7 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
   const [start, setStart] = useState<Choice>({ a: focus.baseline, b: active.id })
   const [chosen, setChosen] = useState<Choice>()
   const { a, b } = chosen ?? start
-  const [modes, setModes] = useState<{ seed: string; rendered: number[] }>()
+  const [modes, setModes] = useState<{ seed: string; readings: Reading[] }>()
   const [rule, setRule] = useState(() => makeRule(focus.check))
   const [threshold, setThreshold] = useState(String(rule.threshold))
   const [loaded, setLoaded] = useState<{ a: number; b: number; data: Comparison }>()
@@ -100,17 +91,16 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
   const position = entries.findIndex((e) => e.id === b)
   const seed = isDemo ? 'https://maison-orme.test/' : entries[position]?.seed || active.data.seed
   // Deux modes de rendu ne se comparent pas. Ceux des audits d’une adresse arrivent un peu après la liste.
-  const rendered = modes?.seed === seed ? modes.rendered : undefined
-  const javascript = !!rendered?.includes(b)
-  const audits = withModes(entries, rendered)
+  const readings = modes?.seed === seed ? modes.readings : undefined
+  const audits = withModes(entries, readings)
+  const shown = audits[position]
   // Native sorts by visit date. Imported audits can have newer identifiers.
   const earlier = audits.filter(
     (e, index) => e.seed === seed && (api.native ? position >= 0 && index > position : e.id < b),
   )
-  const older = earlier.filter((e) => e.javascript === javascript)
-  const { server, total = 0 } = entries[position] ?? {}
+  const older = shown ? earlier.filter((e) => sameMode(e, shown)) : []
   // Un audit d’un autre serveur n’est jamais choisi d’office.
-  const reference = rendered && pickReference(older, { total, server, javascript })
+  const reference = readings && shown && pickReference(older, shown)
   const before = isDemo ? -1 : (a ?? reference?.id)
   const fixed = isDemo || !older.length
   const later = before === undefined && followers(audits, b).length > 0
@@ -139,20 +129,20 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
   useEffect(() => {
     let cancelled = false
     void api
-      .rendered(seed)
-      .then((rendered) => {
+      .modes(seed)
+      .then((readings) => {
         if (cancelled) return
         // Le premier audit d’un site n’a pas de référence. Il en sert alors à la visite d’un agent.
         if (!modes && focus.baseline === undefined) {
-          const visits = followers(withModes(entries, rendered), active.id)
+          const visits = followers(withModes(entries, readings), active.id)
           const next = latest(visits.filter((e) => e.agent))
           if (next) setStart({ a: active.id, b: next.id })
         }
-        setModes({ seed, rendered })
+        setModes({ seed, readings })
       })
       .catch(() => {
         // Sans les modes, tout reste au choix. Deux audits incomparables donnent leur propre erreur.
-        if (!cancelled) setModes({ seed, rendered: [] })
+        if (!cancelled) setModes({ seed, readings: [] })
       })
     return () => {
       cancelled = true
@@ -251,9 +241,9 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
           <div>
             <h1>{new URL(seed).host}</h1>
             {isDemo && <span className="demo">Démo</span>}
-            {server && (
-              <span className="demo servedBy" title={server}>
-                {new URL(server).host}
+            {shown?.server && (
+              <span className="demo servedBy" title={shown.server}>
+                {new URL(shown.server).host}
               </span>
             )}
           </div>
@@ -279,15 +269,14 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
                   <>
                     {before === undefined && (
                       <option value="">
-                        {rendered && (older.length ? 'Choisir un audit' : 'Aucun audit comparable')}
+                        {readings && (older.length ? 'Choisir un audit' : 'Aucun audit comparable')}
                       </option>
                     )}
                     {earlier.map((e) => (
-                      <option key={e.id} value={e.id} disabled={e.javascript !== javascript}>
+                      <option key={e.id} value={e.id} disabled={!older.includes(e)}>
                         {e.server && new URL(e.server).host + ' · '}
                         {stamp(e)}
-                        {e.javascript !== javascript &&
-                          (e.javascript ? ' · Rendu JavaScript' : ' · HTML initial')}
+                        {!older.includes(e) && ' · ' + modeName(e)}
                       </option>
                     ))}
                   </>
@@ -328,7 +317,7 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
             </button>
           </div>
         )}
-        {before === undefined && rendered ? (
+        {before === undefined && readings ? (
           <div className="needsPair">
             <GitCompareArrows size={33} />
             <h2>
@@ -345,10 +334,12 @@ export function ComparisonScreen({ active, entries, focus, close }: Props) {
                 ? 'Choisis-en un autre dans le menu « Après ».'
                 : older.length
                   ? 'Les audits précédents viennent d’un autre serveur. Pour comparer quand même, choisis-en un dans le menu « Avant ».'
-                  : (earlier.length ? 'Les audits précédents n’ont pas le même mode de rendu. ' : '') +
+                  : (earlier.length
+                      ? 'Les audits précédents n’ont pas lu le site de la même façon. '
+                      : '') +
                     (later
                       ? 'Choisis un audit plus récent dans le menu « Après », ou relance le crawl depuis la même adresse de départ.'
-                      : (server
+                      : (shown?.server
                           ? 'Explore d’abord le site en ligne, puis relance le crawl de ce serveur. '
                           : 'Relance le crawl depuis la même adresse de départ. ') +
                         'Choisis ensuite l’audit le plus récent dans le menu « Après ».')}

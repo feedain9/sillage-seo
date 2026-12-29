@@ -11,6 +11,7 @@ use sillage_core::{
     http::{Error, Reply},
 };
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -22,8 +23,15 @@ fn live() -> Option<String> {
     std::env::var("SILLAGE_TEST_LIVE").ok()
 }
 
+/// Personne ne voit cette fenêtre. Sa page doit se croire regardée, sinon elle ne relit plus rien.
+const SHOWN: &str = "Object.defineProperty(document, 'hidden', { get: () => false });";
+
 pub fn script() -> String {
-    live().unwrap_or_else(|| include_str!("../../../tooling/native-web-test.js").into())
+    let steps = live();
+    SHOWN.to_owned()
+        + steps
+            .as_deref()
+            .unwrap_or(include_str!("../../../tooling/native-web-test.js"))
 }
 
 /// Chaque ligne reçue est un script, écrit comme une chaîne JSON. Il répond par la commande reply.
@@ -144,6 +152,13 @@ pub fn save(name: &str, extension: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+pub fn allow_notifications() {}
+pub fn notify(title: &str, text: &str) {
+    prepared()
+        .events
+        .push(json!({ "notified": title, "text": text }));
+}
+
 /// Google simulé, s’il est à côté du service. Node remplace alors ses propres demandes.
 pub fn preload(resources: &Path) -> Vec<PathBuf> {
     let fake = resources.join("google-fake.cjs");
@@ -154,31 +169,95 @@ pub fn preload(resources: &Path) -> Vec<PathBuf> {
     }
 }
 
-pub fn scan(program: &Path, path: &Path, args: Option<&Value>, job: &Job) -> Result<Value> {
+pub fn scan(
+    program: &Path,
+    path: &Path,
+    args: Option<&Value>,
+    login: Option<&str>,
+    job: &Job,
+) -> Result<Value> {
+    let (cancelled, progress) = (|| job.cancelled(), &mut |n: usize, url: &str| {
+        job.update(n, url)
+    });
     if live().is_some() {
-        let progress = &mut |n: usize, url: &str| job.update(n, url);
-        return crawl::scan(program, path, args, &|| job.cancelled(), progress);
+        return crawl::scan(program, path, args, login, &cancelled, progress);
     }
+    simulate(program, path, args, login, &cancelled, progress)
+}
+
+/// Une visite planifiée porte sur un site en ligne. Celle d’un essai passe donc toujours par le site
+/// simulé, même dans une fenêtre pilotée.
+pub fn visit(
+    program: &Path,
+    path: &Path,
+    args: &Value,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(usize, &str),
+) -> Result<Value> {
+    simulate(program, path, Some(args), None, cancelled, progress)
+}
+
+/// Le réseau de reveil.test revient après quelques vérifications, comme à la sortie de veille.
+static SILENT: AtomicUsize = AtomicUsize::new(0);
+pub fn online() -> bool {
+    true
+}
+pub fn resolves(seed: &str) -> bool {
+    !seed.contains("//reveil.test/") || SILENT.fetch_add(1, Ordering::Relaxed) > 2
+}
+
+/// Visites de casse.test. Sa seconde page disparaît dès la deuxième, de quoi faire naître une alerte.
+static BROKEN: AtomicUsize = AtomicUsize::new(0);
+/// pause.test retient sa seconde page jusqu’à l’arrêt de la visite, 20 s au plus. Redemandée ensuite, elle
+/// répond.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+fn simulate(
+    program: &Path,
+    path: &Path,
+    args: Option<&Value>,
+    login: Option<&str>,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(usize, &str),
+) -> Result<Value> {
     crawl::simulate(
         program,
         Some(path),
         args,
-        &|| job.cancelled(),
-        &mut |n, url| job.update(n, url),
+        login,
+        cancelled,
+        progress,
         &mut |url, _| {
-            if url.host_str() == Some("pause.test") && url.path() == "/second" {
-                for _ in 0..60 {
-                    if job.cancelled() {
+            if url.host_str() == Some("erreur.test") {
+                panic!("Erreur du programme, simulée");
+            }
+            // Ce site-là ne répond jamais. Sa visite échoue.
+            if url.host_str() == Some("muet.test") {
+                return Err(Error::Fetch);
+            }
+            let slow = url.host_str() == Some("pause.test") && url.path() == "/second";
+            if slow && !STOPPED.swap(false, Ordering::Relaxed) {
+                for _ in 0..800 {
+                    if cancelled() {
+                        STOPPED.store(true, Ordering::Relaxed);
                         return Err(Error::Cancelled);
                     }
                     std::thread::sleep(Duration::from_millis(25))
                 }
             }
+            let mut lost = false;
+            if url.host_str() == Some("casse.test") {
+                let visits = match url.path() {
+                    "/robots.txt" => BROKEN.fetch_add(1, Ordering::Relaxed) + 1,
+                    _ => BROKEN.load(Ordering::Relaxed),
+                };
+                lost = visits > 1 && url.path() == "/second";
+            }
             let mut reply = Reply {
                 status: 404,
                 ..Default::default()
             };
-            if !matches!(url.path(), "/robots.txt" | "/missing" | "/photo.jpg") {
+            if !lost && !matches!(url.path(), "/robots.txt" | "/missing" | "/photo.jpg") {
                 reply.status = 200;
                 reply
                     .headers
@@ -195,7 +274,7 @@ pub fn scan(program: &Path, path: &Path, args: Option<&Value>, job: &Job) -> Res
                 }
                 if url.path() == "/" {
                     html.push_str(
-                        r#"<a href="/second"></a><a href="/missing"></a><img src="/photo.jpg" alt="">"#,
+                        r#"<a href="/second"></a><a href="/missing"></a><img src="/photo.jpg" alt=""><a href="https://ailleurs.example/missing"></a>"#,
                     );
                 }
                 reply.body = html.into_bytes();

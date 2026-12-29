@@ -11,6 +11,8 @@ import { mapping, resolveUrl } from './urls.ts'
 export type Start = { seed: string; server?: Server }
 /** Message destiné à la personne. Il ne reprend aucun détail de l’erreur réseau. */
 export class ServerError extends Error {}
+/** Le site n’a rien laissé lire sans le bon mot de passe. */
+export class LockedError extends ServerError {}
 
 /** Ce qu’il faut vérifier quand un serveur ne répond pas. */
 export function silence({ origin, network }: Server, error: unknown) {
@@ -34,13 +36,32 @@ export function departure({ origin }: Server, address: string) {
   )
 }
 
+/** Le site attend un mot de passe, ou refuse celui qui vient de lui être envoyé. */
+export function locked(origin: string, sent: boolean) {
+  return new LockedError(
+    sent
+      ? `${origin} refuse cet identifiant ou ce mot de passe (HTTP 401).`
+      : `${origin} demande un mot de passe (HTTP 401).`,
+  )
+}
+
+/** Vérifier un identifiant avant de l’envoyer. Sur Internet, il ne part que par HTTPS. */
+export function checkLogin(login: string, { origin, network }: Server) {
+  if (login.length > 1000 || !/^[^:\0-\x1f\x7f]+:[^\0-\x1f\x7f]+$/.test(login))
+    throw new ServerError('Indique un identifiant et un mot de passe.')
+  if (network === 'public' && !origin.startsWith('https:'))
+    throw new ServerError(
+      `${origin} n’est pas en HTTPS. Le mot de passe passerait en clair sur Internet.`,
+    )
+}
+
 const path = (url: URL) => url.pathname.replace(/\/$/, '')
 
 /** Vérifier que le serveur répond. La canonique de sa page de départ annonce souvent le site. */
-async function publicOrigin(server: Server, start: string, signal?: AbortSignal) {
+async function publicOrigin(server: Server, start: string, signal?: AbortSignal, login?: string) {
   const { origin, network } = server
   const { home } = mapping(origin, server)
-  const { read } = transport({ trusted: () => true, reasons: new Set(), signal, network })
+  const { read } = transport({ trusted: () => true, reasons: new Set(), signal, network, login })
   let url = origin + start
   for (let hop = 0; hop <= 5; hop++) {
     const reply = await read(url, 'html').catch((error) => {
@@ -50,10 +71,9 @@ async function publicOrigin(server: Server, start: string, signal?: AbortSignal)
     })
     if (!reply) return
     const { status, headers, body } = reply
-    if (status === 401 || status === 403)
-      throw new ServerError(
-        `${origin} refuse l’accès à la page de départ (HTTP ${status}). Sillage n’envoie aucun identifiant.`,
-      )
+    if (status === 401) throw locked(origin, !!login)
+    if (status === 403)
+      throw new ServerError(`${origin} refuse l’accès à la page de départ (HTTP 403).`)
     if (redirectCodes.has(status)) {
       const target = resolveUrl(headers.location, url)
       if (!target) return
@@ -79,7 +99,13 @@ async function publicOrigin(server: Server, start: string, signal?: AbortSignal)
 }
 
 /** Dernière étape avant la visite. Un serveur local ou privé reçoit ici sa première requête. */
-export async function open(server: Server, url?: string, signal?: AbortSignal): Promise<Start> {
+export async function open(
+  server: Server,
+  url?: string,
+  signal?: AbortSignal,
+  login?: string,
+): Promise<Start> {
+  if (login) checkLogin(login, server)
   const start = resolveUrl(url ?? server.origin)
   if (!start) throw new ServerError('Une URL HTTP ou HTTPS sans identifiants est requise.')
   const asked = start.pathname + start.search
@@ -88,7 +114,8 @@ export async function open(server: Server, url?: string, signal?: AbortSignal): 
   else if (server.network === 'public')
     throw new ServerError('Le serveur et le site ont la même adresse. Garde seulement celle du site.')
   // Sur Internet, seul robots.txt autorise une lecture. La visite commence par lui.
-  const site = server.network === 'public' ? undefined : await publicOrigin(server, asked, signal)
+  const site =
+    server.network === 'public' ? undefined : await publicOrigin(server, asked, signal, login)
   if (!alone) return { seed: start.href, server }
   return site
     ? { seed: site + asked, server: { ...server, declared: true } }
@@ -117,8 +144,13 @@ export function continues({ seed, server }: Start, url: string, address?: string
 }
 
 /** Départ d’une visite. address est le serveur qui répond à la place de url. */
-export async function target(url: string, address?: string, signal?: AbortSignal): Promise<Start> {
-  if (address !== undefined) return open(await locate(serverOrigin(address)), url, signal)
+export async function target(
+  url: string,
+  address?: string,
+  signal?: AbortSignal,
+  login?: string,
+): Promise<Start> {
+  if (address !== undefined) return open(await locate(serverOrigin(address)), url, signal, login)
   let server
   try {
     server = await locate(url)
@@ -130,5 +162,5 @@ export async function target(url: string, address?: string, signal?: AbortSignal
       throw error
     }
   }
-  return server.network === 'public' ? { seed: url } : open(server, url, signal)
+  return server.network === 'public' ? { seed: url } : open(server, url, signal, login)
 }

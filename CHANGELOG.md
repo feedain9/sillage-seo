@@ -1,5 +1,33 @@
 # Historique des versions
 
+## Sillage Native 0.5.0-beta.9 · 29 décembre 2026
+
+- **Les mesures Google disent quoi reprendre.** **Outils → Google** tire huit tableaux de Search Console, GA4 et PageSpeed. Ils montrent les requêtes presque en première page, les pages peu cliquées, celles qui se font concurrence ou perdent des clics, et celles que Google connaît hors du crawl. Une page en perte affiche d’abord la raison lue dans le crawl, comme une 404. Le [guide](docs/google.md#les-huit-tableaux) donne la règle de chaque tableau.
+- **Visibilité dans les IA.** Un tableau réunit les impressions et les clics de chaque page dans les AI Overviews et le Mode IA de Google, et les sessions venues de ChatGPT, Gemini, Copilot ou d’un autre assistant.
+- **Vraie indexation.** Coche des pages et demande à Search Console si Google les a indexées, sinon pourquoi. Leur adresse part seulement après ton accord, sans paramètres. PageSpeed ajoute l’avis des vrais visiteurs de Chrome.
+- Le chat répond à ces questions, comme « Quelles pages ont perdu des clics ? ». Un assistant externe ne reçoit que des comptes.
+- **Dix agents IA suivis dans robots.txt.** L’audit GEO ajoute les visites demandées par une personne à ChatGPT, Claude ou Perplexity, `Google-Extended` et la préférence commune contre l’entraînement, `__usage_ai-training`. Un nouveau contrôle signale une page que l’assistant d’une personne ne pourrait pas ouvrir. Un audit plus ancien garde ces décisions « inconnues » jusqu’au prochain crawl. Le [guide](docs/geo.md) dit quels éditeurs respectent robots.txt.
+- **Choisir ce que lit un crawl.** **Options du crawl** accepte une liste d’adresses, des dossiers à lire ou à exclure, des paramètres à ignorer et la version mobile. Les agents et le terminal ont les mêmes réglages. L’audit d’une partie du site ne conclut pas sur le reste. Le [guide](docs/crawl.md) décrit chaque option.
+- **Vérifier une correction sans tout relire.** Donne la liste des pages corrigées, ou laisse un agent le faire. Sillage les compare au dernier audit qui a exploré le site, même après plusieurs vérifications.
+- **Liens cassés vers d’autres sites.** Une option, éteinte par défaut, demande une fois chaque adresse liée, 500 au plus. C’est le 126ᵉ contrôle. Sans elle, Sillage ne sort jamais du site exploré.
+- **Site protégé par un mot de passe.** Sillage ouvre une préproduction en authentification HTTP simple. Le mot de passe ne part que vers elle. Il n’est jamais enregistré, ni donné à un agent.
+- **Rapports en PDF.** **Outils → Rapports → Exporter PDF** imprime le rapport sur des pages A4, comme dans Sillage classique.
+- **Visites planifiées.** **Outils → Planification** refait un crawl chaque jour ou chaque semaine, avec tous ses réglages. Le chat et les audits restent utilisables pendant ce temps. Une visite manquée se rattrape à la réouverture, ou quand le réseau revient. **Importer les audits** copie aussi celles de Sillage classique, en pause. Le [guide](docs/automatisation.md) décrit le fonctionnement.
+- **Suivre un site dans le temps.** **Outils → Suivi** trace la santé du site d’un audit à l’autre, ou n’importe quel contrôle. Entre deux visites, il montre les problèmes apparus ou résolus et les pages ajoutées, retirées ou modifiées, avec leur titre avant et après. Une page que la visite n’a pas relue n’est jamais dite supprimée. Le [guide](docs/suivi.md) explique comment lire la courbe.
+- **Alertes.** Une visite planifiée prévient d’une nouvelle erreur, de pages fermées aux moteurs ou d’un site qui ne répond plus, dans la fenêtre et par une notification du Mac. L’alerte attend d’être vue. Le [guide](docs/automatisation.md#être-prévenu) dit ce qui la déclenche.
+- **Trier les problèmes.** Dans l’audit technique, ignore un constat, une page, un dossier ou un contrôle entier. Coche ce que tu as corrigé, et le crawl suivant le confirme ou le signale encore. La santé, le suivi, les alertes et les rapports suivent. **Copier en ticket** prépare le texte pour GitHub ou un courriel. Le [guide](docs/tri.md) décrit chaque choix.
+- **Créer ses propres contrôles.** Choisis une donnée et une condition, comme un titre qui ne contient pas le nom de la marque. Sillage annonce combien de pages il signale avant de l’enregistrer, puis l’applique à tous les audits du site.
+- La fiche d’une page liste ses problèmes et mène à chacun dans l’audit technique.
+- **Liens internes à ajouter.** Un nouvel écran montre les pages qui en citent une autre sans la lier, avec les mots où poser le lien. Celles que Google affiche beaucoup et que ton site relie peu passent d’abord. Le chat, les agents et le terminal les donnent aussi. Le [guide](docs/maillage.md) explique comment Sillage reconnaît une page.
+- **Un agent suit aussi le site.** `page_changes` donne les pages ajoutées, retirées ou modifiées. `audit_changes` ne compte plus comme inconnu un défaut parti avec sa page. `list_audits` peut donner la santé de chaque audit.
+- Le chat répond à « Qu’est-ce qui a changé ? » et à « Quelle est la santé du site ? ».
+- Le Mac ne se met plus en veille tout seul pendant un crawl.
+- Sillage Native fait maintenant tout ce que fait la version classique.
+- Correction d’une visite refusée par un mot de passe (HTTP 401), qui restait en pause et bloquait la suivante.
+- Un site qui ne répond pas est annoncé comme tel. Sillage parlait seulement de son robots.txt.
+- Dans le chat, « à 2 clics ou plus » ne donnait que les pages à 2 clics exactement. Même correction pour « ou moins », « minimum » et « maximum ».
+- **Mise à niveau.** Un site déjà autorisé le reste. Ses agents lisent aussi ton tri et tes contrôles, sans pouvoir les changer. L’accord revient une fois si un agent veut contrôler les liens vers d’autres sites. Un ancien audit ne garde pas les mots des pages. Relance un crawl pour savoir quels liens ajouter. Une session d’agent déjà ouverte garde la bêta 8 et ne lit pas les nouveaux audits. En ouvrir une nouvelle.
+
 ## Sillage Native 0.5.0-beta.8 · 28 décembre 2026
 
 - **Mesures Google.** **Outils → Google** affiche les clics Search Console, les sessions GA4 et les scores PageSpeed en face de chaque URL, comme dans Sillage classique. L’accès importé reste en mémoire et disparaît à la fermeture. Rien ne part chez Google sans confirmation. Le [guide](docs/google.md) explique comment préparer l’accès.

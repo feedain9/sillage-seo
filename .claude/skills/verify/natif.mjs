@@ -8,7 +8,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { lines } from '../../../src/lines.ts'
-import { overflowing, screenText } from './ecran.mjs'
+import { clipboard, overflowing, screenText } from './ecran.mjs'
 
 const root = resolve(import.meta.dirname, '../../..')
 const wait = 8000
@@ -154,7 +154,7 @@ export async function open(profile, shots) {
       CFFIXED_USER_HOME: profile,
       PATH: '/usr/bin:/bin',
       LANG: 'fr_FR.UTF-8',
-      SILLAGE_TEST_LIVE: `(${prepare})()`,
+      SILLAGE_TEST_LIVE: `(${prepare})();(${clipboard})()`,
       SILLAGE_TEST_SAVE: shots,
     },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -268,16 +268,19 @@ export async function open(profile, shots) {
     focus: () => run(() => void dispatchEvent(new Event('focus'))),
     reply: (button) => pilot('answer', button),
     pick: (path) => pilot('file', resolve(path)),
+    copies: () => run(() => window.sillageCopies.splice(0)),
     async events() {
       await collect()
       const events = await pilot('events')
       if (failures().length) throw new Error('Une erreur est survenue pendant cette étape.')
-      return events.map(({ question, button, saved, opened }) =>
+      return events.map(({ question, button, notified, text, saved, opened }) =>
         question
           ? `boîte de dialogue « ${question} » → ${button}`
-          : saved
-            ? 'fichier enregistré · ' + saved
-            : 'sélecteur de fichier → ' + (opened ?? 'annulé'),
+          : notified
+            ? `notification « ${notified} » → ${text}`
+            : saved
+              ? 'fichier enregistré · ' + saved
+              : 'sélecteur de fichier → ' + (opened ?? 'annulé'),
       )
     },
     unused: () => pilot('unused'),

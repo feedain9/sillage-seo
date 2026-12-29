@@ -1,12 +1,15 @@
 import { useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 
-export function CopyAction({ text, label }: { text: string; label: string }) {
-  const [last, setLast] = useState<{ text: string; ok: boolean }>()
+/** Un long texte peut n’être écrit qu’au moment de le copier. */
+type Text = string | (() => string)
+
+export function CopyAction({ text, label }: { text: Text; label: string }) {
+  const [last, setLast] = useState<{ text: Text; ok: boolean }>()
   const done = last?.text === text && last.ok
   async function copy() {
     try {
-      await navigator.clipboard.writeText(text)
+      await navigator.clipboard.writeText(typeof text === 'string' ? text : text())
       setLast({ text, ok: true })
     } catch {
       setLast({ text, ok: false })

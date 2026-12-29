@@ -3,14 +3,14 @@ use crate::html::WORD;
 
 const MIN_WORDS: usize = 50;
 const MAX_WORDS: usize = 20_000;
-const SEEDS: [u32; 2] = [0x811c_9dc5, 0x9747_b28c];
+pub(crate) const SEEDS: [u32; 2] = [0x811c_9dc5, 0x9747_b28c];
 
-fn hash(word: &str, seed: u32) -> u32 {
+pub(crate) fn hash(word: &str, seed: u32) -> u32 {
     word.bytes()
         .fold(seed, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
 }
 
-fn mix(mut h: u32) -> u32 {
+pub(crate) fn mix(mut h: u32) -> u32 {
     h = (h ^ (h >> 16)).wrapping_mul(0x85eb_ca6b);
     h = (h ^ (h >> 13)).wrapping_mul(0xc2b2_ae35);
     h ^ (h >> 16)

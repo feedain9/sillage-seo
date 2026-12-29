@@ -4,13 +4,21 @@ use crate::html::space;
 use serde_json::{json, Value};
 use url::{Origin, Url};
 
-const GEO: [&str; 5] = [
+/// Même liste que geoBots dans src/geo.ts.
+const GEO: [&str; 10] = [
     "OAI-SearchBot",
     "Claude-SearchBot",
     "PerplexityBot",
+    "ChatGPT-User",
+    "Claude-User",
+    "Perplexity-User",
     "GPTBot",
     "ClaudeBot",
+    "Google-Extended",
+    SHARED,
 ];
+/// Préférence commune à plusieurs éditeurs. Les règles pour tous les robots ne la concernent pas.
+const SHARED: &str = "__usage_ai-training";
 /// Moteurs dont le refus empêche l’exploration. Même liste que searchEngines dans src/geo.ts.
 pub(crate) const ENGINES: [&str; 2] = ["Googlebot", "Bingbot"];
 const GROUPS: usize = GEO.len() + ENGINES.len() + 2;
@@ -21,7 +29,7 @@ fn mask(index: usize) -> u16 {
     4 << index
 }
 
-// Only the nine groups we actually consult need to be retained. Use one bit
+// Only the groups we actually consult need to be retained. Use one bit
 // per group so a long list of User-agent lines never multiplies pattern storage.
 fn agent(value: &str) -> u16 {
     if value.starts_with('*') {
@@ -305,7 +313,11 @@ impl Rules {
         let best = self.winners(url);
         let mut bots = json!({});
         for (index, name) in GEO.iter().enumerate() {
-            let rule = best[self.group(mask(index))];
+            let named = self.declared & mask(index) != 0;
+            // Une règle pour tous les robots ne dit rien de la préférence commune. Seul son
+            // refus compte.
+            let rule = best[self.group(mask(index))]
+                .filter(|rule| *name != SHARED || (named && !rule.allow));
             bots[*name] = json!({
                 "allowed": rule.is_none_or(|r| r.allow),
                 "line": rule.map(|r| r.line)
@@ -401,6 +413,29 @@ mod tests {
                 json!({"robots": 200, "invalid": case["invalid"], "sitemaps": case["sitemaps"]}),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn refuses_the_same_ai_agents_as_the_node_engine() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/technical.json")).unwrap();
+        for case in fixture["bots"].as_array().unwrap() {
+            let text = case["text"].as_str().unwrap();
+            let path = case["path"].as_str().unwrap();
+            let bots = rules(text).bots(&format!("https://exemple.test{path}"));
+            let refused: serde_json::Map<_, _> = bots
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(|(_, rule)| rule["allowed"] == false)
+                .map(|(agent, rule)| (agent.clone(), rule["line"].clone()))
+                .collect();
+            assert_eq!(Value::Object(refused), case["refused"], "{text}{path}");
+            // Sans règle à son nom, la préférence commune ne cite aucune ligne.
+            if case["refused"].get(SHARED).is_none() {
+                assert_eq!(bots[SHARED], json!({"allowed": true, "line": null}));
+            }
         }
     }
 

@@ -10,7 +10,8 @@ import type { Work, ToWorker } from './runner.ts'
 const port = parentPort!
 const stop = new AbortController()
 const work = workerData as Work
-const { limit, checkpoint, historyPath, javascript, sitemap, resources } = work
+const { limit, checkpoint, historyPath, javascript, sitemap, scope, login } = work
+const { resources, external, mobile } = work
 let number = 0
 let render:
   | { id: number; read: ReadResource; resolve: (html: string) => void; reject: (err: Error) => void }
@@ -64,7 +65,7 @@ async function run() {
     saved ??
     (work.planned
       ? { seed: work.seed, server: undefined }
-      : await target(work.seed, work.server, stop.signal))
+      : await target(work.seed, work.server, stop.signal, login))
   // L’adresse vraiment demandée. Celle du site ferait croire à une visite en ligne.
   const { address } = mapping(new URL(seed).origin, server)
   let total = saved?.total ?? 0
@@ -83,7 +84,11 @@ async function run() {
     limit,
     checkpoint,
     sitemap,
+    scope,
     resources,
+    external,
+    mobile,
+    login,
     render: javascript ? requestRender : undefined,
     signal: stop.signal,
     onPage: (page) => {

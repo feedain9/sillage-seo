@@ -1,6 +1,7 @@
 //! Read a sitemap and its indexes in breadth-first order, independent of the page frontier.
 use crate::http::{self, Error, Reply, MAX_BYTES};
 use crate::robots::Rules;
+use crate::scope::Cleaner;
 use crate::server::{home, Links};
 use regex::Regex;
 use roxmltree::{Document, Node, ParsingOptions};
@@ -19,7 +20,8 @@ const BAD_ENCODING: &str = "Sitemap attendu en UTF-8.";
 const TOO_LARGE: &str = "Document de plus de 2 Mio.";
 const BAD_TRANSPORT: &str = "Encodage de transport non pris en charge.";
 
-fn location(raw: &str, scope: &Scope, base: Option<&Url>) -> Option<Url> {
+/// page est vrai pour une page annoncée, explorée sans les paramètres ignorés.
+fn location(raw: &str, scope: &Scope, base: Option<&Url>, page: bool) -> Option<Url> {
     if raw.is_empty()
         || raw.encode_utf16().take(4097).count() > 4096
         || raw
@@ -40,6 +42,9 @@ fn location(raw: &str, scope: &Scope, base: Option<&Url>) -> Option<Url> {
     };
     let mut url = home(scope.server, url);
     url.set_fragment(None);
+    if page {
+        url = scope.cleaner.clean(url);
+    }
     (scope.rules.same_origin(&url) && url.as_str().len() <= 4096).then_some(url)
 }
 
@@ -171,6 +176,7 @@ pub struct Scope<'a> {
     pub rules: &'a Rules,
     /// Présent quand un serveur local ou une préproduction répond à la place du site.
     pub(crate) server: Option<&'a Links>,
+    pub(crate) cleaner: &'a Cleaner,
 }
 
 struct Parsed {
@@ -332,7 +338,7 @@ impl Report {
                         .get("location")
                         .map_or("", String::as_str)
                         .trim();
-                    url = location(raw, scope, Some(&url))
+                    url = location(raw, scope, Some(&url), false)
                         .ok_or("Redirection invalide ou hors origine.")?;
                 }
                 200 => return Ok(Some(parse(&decode(&url, response)?)?)),
@@ -391,7 +397,7 @@ pub fn read(
         };
         report.skipped += doc.skipped;
         for raw in doc.locations {
-            let Some(target) = location(&raw, scope, None) else {
+            let Some(target) = location(&raw, scope, None, !doc.index) else {
                 report.skipped += 1;
                 continue;
             };
@@ -430,9 +436,11 @@ mod tests {
     }
 
     fn online(rules: &Rules) -> Scope<'_> {
+        static KEEP: LazyLock<Cleaner> = LazyLock::new(Cleaner::default);
         Scope {
             rules,
             server: None,
+            cleaner: &KEEP,
         }
     }
 

@@ -1,13 +1,12 @@
 import { google, googleReport, forgetGoogle } from './google-main.ts'
-import { googleForChat } from '../src/google-session.ts'
+import { googleForChat } from '../src/google-chat.ts'
 import type { GoogleBridge } from '../src/google-types.ts'
 import { reportHtml, type ReportOptions } from '../src/report.ts'
 import { writeReport } from './print.ts'
 import { ollamaModels } from '../src/ollama.ts'
-import { Schedules, type ScheduleAction } from '../src/schedule.ts'
-import { defaultRule } from '../src/contracts.ts'
-import { evaluate } from '../src/compare.ts'
-import { app, BrowserWindow, dialog, ipcMain, session } from 'electron'
+import { alertTitle, outcome } from '../src/outcome.ts'
+import { Schedules, type Alert, type Job, type ScheduleAction } from '../src/schedule.ts'
+import { app, BrowserWindow, dialog, ipcMain, net, Notification, session } from 'electron'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { readFile, stat } from 'node:fs/promises'
@@ -15,13 +14,18 @@ import { pathToFileURL } from 'node:url'
 import { demo, demoBefore } from '../src/demo.ts'
 import { checks, maxRuleBytes, parseRule, type Check } from '../src/contracts.ts'
 import { compare } from '../src/compare.ts'
+import { evolution, evolve } from '../src/evolution.ts'
 import { exportComparison } from '../src/exports.ts'
+import { measure, type Measure } from '../src/measure.ts'
 import { writePrivate } from '../src/private-file.ts'
 import { History } from '../src/history.ts'
 import { answerQuestion } from '../src/chat.ts'
-import { pending } from '../src/checkpoint.ts'
-import { clearCheckpoint, runScan } from './runner.ts'
+import { clearCheckpoint, pending } from '../src/checkpoint.ts'
+import { runScan } from './runner.ts'
 import { providers, modelCatalog } from '../src/providers.ts'
+import { scopeOptions } from '../src/scope.ts'
+import { parseTriage } from '../src/triage.ts'
+import { readTriage, storedTriage, triagePath, writeTriage } from '../src/triage-store.ts'
 import type { Mode, Pair, ScanConfig } from './bridge.ts'
 
 process.env.PATH = [
@@ -49,14 +53,28 @@ const snapshot = async (id: number) => {
   return { id, data: id === 0 ? await sample : history.read(id) }
 }
 
+/** La démonstration a son propre audit d’avant, qui porte le numéro -1. */
+const read = async (id: number) => (id === -1 ? previous : (await snapshot(id)).data)
+async function both(pair: Pair) {
+  const demo = pair?.a === -1 && pair.b === 0
+  if (!demo && (!pair || pair.a <= 0 || pair.b <= pair.a))
+    throw new Error('Choisis deux audits dans l’ordre chronologique.')
+  return [await read(pair.a), await read(pair.b)] as const
+}
 async function differences(pair: Pair, check: Check) {
   if (typeof check !== 'string' || !Object.hasOwn(checks, check)) throw new Error('Contrôle inconnu.')
-  if (pair?.a === -1 && pair.b === 0) return compare(await previous, await sample, check)
-  if (!pair || pair.a <= 0 || pair.b <= pair.a)
-    throw new Error('Choisis deux audits dans l’ordre chronologique.')
-  const { data: a } = await snapshot(pair.a)
-  const { data: b } = await snapshot(pair.b)
-  return compare(a, b, check)
+  return compare(...(await both(pair)), check)
+}
+async function measures(ids: number[], chosen?: unknown) {
+  const triage = parseTriage(chosen)
+  const found: (Measure | null)[] = []
+  for (const id of ids) {
+    // La fenêtre répond entre deux gros audits. Un audit supprimé manque seulement à la courbe.
+    await new Promise((resolve) => setImmediate(resolve))
+    const crawl = await read(id).catch(() => null)
+    found.push(crawl && measure(crawl, triage))
+  }
+  return found
 }
 
 async function saveText(name: string, format: 'json' | 'csv', contents: string) {
@@ -82,6 +100,7 @@ async function exclusive<T>(fn: (signal: AbortSignal) => Promise<T>) {
 function register() {
   const checkpoint = join(app.getPath('userData'), 'en-cours.sqlite')
   const historyPath = join(app.getPath('userData'), 'sillage.sqlite')
+  const sorted = triagePath(historyPath)
   const run = (seed: string, limit: number, config: ScanConfig, signal: AbortSignal) => {
     if (
       typeof seed !== 'string' ||
@@ -90,73 +109,73 @@ function register() {
       limit < 1 ||
       limit > 10000 ||
       typeof config?.javascript !== 'boolean' ||
-      [config.sitemap, config.server].some(
+      [config.sitemap, config.server, config.login].some(
         (value) => value !== undefined && (typeof value !== 'string' || value.length > 4096),
       ) ||
-      (config.resources !== undefined && typeof config.resources !== 'boolean')
+      [config.resources, config.external, config.mobile].some(
+        (value) => value !== undefined && typeof value !== 'boolean',
+      )
     )
       throw new Error('Paramètres invalides.')
-    const { javascript, sitemap, resources, server } = config
-    return runScan(
-      { seed, limit, javascript, sitemap, resources, server, checkpoint, historyPath },
-      signal,
-      (total, url) => win?.webContents.send('progress', total, url),
+    const { javascript, sitemap, resources, external, mobile, server, login } = config
+    const scope = scopeOptions(config.scope)
+    const chosen = { javascript, sitemap, scope, resources, external, mobile, server, login }
+    return runScan({ ...chosen, seed, limit, checkpoint, historyPath }, signal, (total, url) =>
+      win?.webContents.send('progress', total, url),
     )
   }
-  const changed = () => win?.webContents.send('schedule-update')
+  let told = 0
+  let done = 0
+  const changed = () => {
+    told = Date.now()
+    win?.webContents.send('schedule-update')
+  }
+  /** Prévenir la personne si elle fait autre chose. Un même problème ne se répète pas chaque jour. */
+  const tell = (job: Job, known?: Alert) => {
+    if (!job.alert || job.alert.text === known?.text || win?.isFocused()) return
+    const notification = new Notification({ title: alertTitle(job), body: job.alert.text })
+    notification.on('click', () => win?.show())
+    notification.show()
+  }
   const launch = (id: number) =>
     exclusive(async (signal) => {
-      const job = schedules.claim(id)
+      const { seed, limit, javascript, sitemap, resources, external, mobile, scope, alert } =
+        schedules.claim(id)
+      const chosen = { seed, limit, javascript, sitemap, resources, external, mobile, scope }
+      done = 0
       changed()
       const auto = join(app.getPath('userData'), 'automatique.sqlite')
       try {
         await clearCheckpoint(auto)
-        const current = await runScan(
-          {
-            seed: job.seed,
-            limit: job.limit,
-            javascript: job.javascript,
-            sitemap: job.sitemap,
-            checkpoint: auto,
-            historyPath,
-            planned: true,
-          },
+        const { id: saved, data } = await runScan(
+          { ...chosen, checkpoint: auto, historyPath, planned: true },
           signal,
-          () => {},
+          (total) => {
+            done = total
+            if (Date.now() - told > 2000) changed()
+          },
         )
         if (exiting) return
-        const { id: saved, data } = current
-        const before = history.baseline(job.seed, job.javascript, saved, undefined, data.pages.length)
-        let info = 'Première mesure dans ce mode de rendu'
-        if (before) {
-          try {
-            const verdict = evaluate(
-              compare(history.read(before), data, defaultRule.check),
-              defaultRule,
-            )
-            info =
-              (verdict.status === 'unknown' ? 'Comparaison partielle · ' : '') +
-              verdict.count +
-              ' nouveaux liens vers des 404'
-          } catch (e) {
-            info = e instanceof Error ? e.message : 'Comparaison indisponible'
-          }
+        const wanted = alert?.pair?.a
+        let before: number | undefined
+        const reference = () => {
+          const kept = history.list().find((entry) => entry.id === wanted)
+          before = kept?.id ?? history.baseline(data.seed, data, saved, undefined, data.pages.length)
+          return before === undefined ? undefined : history.read(before)
         }
-        schedules.finish(
-          id,
-          data.pages.length + ' URL' + (data.truncated ? ' · partiel' : '') + ' · ' + info,
-          saved,
-        )
+        const triage = () => readTriage(sorted, data.seed)
+        const { alert: text, ...summary } = outcome(data, reference, triage)
+        // Comparé à un autre audit, celui-ci ne dit rien du problème déjà signalé.
+        if (wanted !== undefined && before !== wanted) summary.uncertain = true
+        const pair = before === undefined ? undefined : { a: before, b: saved }
+        const found = text === undefined ? undefined : { text, pair }
+        tell(schedules.finish(id, { ...summary, auditId: saved, alert: found }), alert)
       } catch (error) {
-        if (!exiting)
-          schedules.finish(
-            id,
-            signal.aborted
-              ? 'Visite arrêtée.'
-              : error instanceof Error
-                ? error.message
-                : 'Échec du crawl.',
-          )
+        if (exiting) return
+        const text = error instanceof Error ? error.message : 'Échec du crawl.'
+        const failed = { message: text, alert: { text } }
+        const stopped = { message: 'Visite arrêtée.' }
+        tell(schedules.finish(id, signal.aborted ? stopped : failed), alert)
       } finally {
         try {
           await clearCheckpoint(auto)
@@ -166,18 +185,29 @@ function register() {
       }
     })
   const tick = () => {
-    if (!win || exiting || task) return
-    const due = schedules.due()
-    if (due) void launch(due.id).catch(() => {})
+    // Sans réseau, l’échéance attend. Elle ne se perd pas dans un échec.
+    if (!win || exiting || task || !net.isOnline()) return
+    try {
+      schedules.recover()
+      const due = schedules.due()
+      if (due) void launch(due.id).catch(() => {})
+    } catch {
+      // Base occupée ou disque plein. La prochaine vérification réessaiera.
+    }
   }
   setTimeout(tick, 2000).unref()
   setInterval(tick, 30000).unref()
   const commands = {
     schedule: async (input?: ScheduleAction) => {
-      if (input?.action === 'run') await launch(input.id)
-      else if (input !== undefined) schedules.update(input)
+      if (input?.action === 'run') {
+        // La visite continue sans cette demande. Un refus, lui, est immédiat.
+        await Promise.race([launch(input.id), new Promise((resolve) => setImmediate(resolve))])
+      } else if (input?.action === 'stop') {
+        if (schedules.list().some((job) => job.id === input.id && job.state === 'running'))
+          task?.abort()
+      } else if (input !== undefined) schedules.update(input)
       if (input) changed()
-      return schedules.list()
+      return schedules.visits().map((job) => (job.state === 'running' ? { ...job, read: done } : job))
     },
     mcpPaths: () => ({
       server: app.isPackaged
@@ -187,12 +217,25 @@ function register() {
     }),
     google: (...args: Parameters<GoogleBridge['google']>) =>
       google(win!, async (id) => (await snapshot(id)).data, ...args),
-    saveReportFile: async (id: number, options: ReportOptions, format: 'html' | 'pdf') =>
-      writeReport(win!, reportHtml((await snapshot(id)).data, options), format),
+    googleReport: (id: number) => googleReport(win!, id),
+    saveReportFile: async (
+      id: number,
+      options: ReportOptions,
+      format: 'html' | 'pdf',
+      triage?: unknown,
+    ) => {
+      const { data } = await snapshot(id)
+      return writeReport(win!, reportHtml(data, options, parseTriage(triage)), format)
+    },
+    triage: (seed: string, next?: unknown) =>
+      next === undefined ? storedTriage(sorted, seed) : writeTriage(sorted, seed, next),
     ollamaModels: () => ollamaModels().catch(() => []),
     list: () => history.list(),
-    rendered: (seed: string) => history.rendered(seed),
+    modes: (seed: string) => history.modes(seed),
     open: snapshot,
+    measures,
+    evolution: async (pair: Pair, triage?: unknown) =>
+      evolution(evolve(...(await both(pair)), parseTriage(triage))),
     differences,
     saveRule: (input: unknown) =>
       saveText('sillage-regle', 'json', JSON.stringify(parseRule(input), null, 2) + '\n'),
@@ -255,13 +298,15 @@ function register() {
         await clearCheckpoint(checkpoint)
         return true
       }),
-    resume: () =>
+    resume: (login?: string) =>
       exclusive(async (signal) => {
         const active = pending(checkpoint)
         if (!active) throw new Error('Aucun crawl à reprendre.')
         // Le worker retrouve le serveur dans la progression.
-        const { seed, limit, javascript, sitemap, resources } = active
-        return run(seed, limit, { javascript, sitemap, resources }, signal)
+        const { seed, limit, server: _, login: locked, ...config } = active
+        if (locked && !login)
+          throw new Error('Ce crawl a besoin de l’identifiant et du mot de passe du site.')
+        return run(seed, limit, { ...config, login: locked && login }, signal)
       }),
     scan: (seed: string, limit: number, config: ScanConfig) =>
       exclusive(async (signal) => {
@@ -269,7 +314,14 @@ function register() {
           throw new Error('Reprends ou supprime le crawl en pause avant de lancer une autre visite.')
         return run(seed, limit, config, signal)
       }),
-    ask: (id: number, question: string, mode: Mode, model: string = '', effort: string = '') =>
+    ask: (
+      id: number,
+      question: string,
+      mode: Mode,
+      model: string = '',
+      effort: string = '',
+      triage?: unknown,
+    ) =>
       exclusive(async (signal) => {
         const { data } = await snapshot(id)
         return answerQuestion(
@@ -277,13 +329,14 @@ function register() {
             data,
             signal,
             previous: async () => {
-              const { seed, javascript, server, pages } = data
+              const { seed, server, pages } = data
               const prior =
-                id === 0 ? -1 : history.baseline(seed, !!javascript, id, server?.origin, pages.length)
+                id === 0 ? -1 : history.baseline(seed, data, id, server?.origin, pages.length)
               if (prior === undefined) return
               return { id: prior, data: prior === -1 ? await previous : history.read(prior) }
             },
-            google: googleForChat(googleReport(win!, id), question),
+            google: googleForChat(data, googleReport(win!, id), question),
+            triage: parseTriage(triage),
           },
           question,
           mode,

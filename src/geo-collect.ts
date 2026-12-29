@@ -1,17 +1,21 @@
 import type { DefaultTreeAdapterTypes as Dom } from 'parse5'
 import type robotsParser from 'robots-parser'
 import tables from './audit-tables.json' with { type: 'json' }
-import { geoBots, searchEngines, type GeoDocument, type GeoPage } from './geo.ts'
+import { geoBots, searchEngines, sharedPreference, type GeoDocument, type GeoPage } from './geo.ts'
+import { inline, silent } from './prose.ts'
 import type { Home } from './urls.ts'
 
 type Rules = ReturnType<typeof robotsParser>
 /** Sans règles, la décision de chaque robot reste inconnue. */
 export function botRules(rules: Rules | undefined, url: string): GeoPage['bots'] {
-  const bots = {} as GeoPage['bots']
+  const bots: GeoPage['bots'] = {}
   for (const agent of geoBots) {
     const allowed = rules?.isAllowed(url, agent)
     const line = rules?.getMatchingLineNumber(url, agent) ?? 0
-    bots[agent] = allowed == null ? null : { allowed, line: line > 0 ? line : null }
+    // Une règle pour tous les robots ne dit rien de la préférence commune. Seul son refus compte.
+    const silent = agent === sharedPreference && !rules?.isExplicitlyDisallowed(url, agent)
+    bots[agent] =
+      allowed == null ? null : { allowed: silent || allowed, line: silent || line <= 0 ? null : line }
   }
   return bots
 }
@@ -128,22 +132,34 @@ export function collectGeo(root: Dom.Document, origin: string, base: string, hom
   let complete = true
   // Texte hors navigation, en-têtes, encadrés et pied de page, pour comparer les contenus.
   const words: string[] = []
+  // Même texte, sans ses titres, ses boutons ni ses liens. Une barre sépare deux blocs.
+  const running: string[] = []
+  let blocks = 1
+  let last = 0
   const sources = new Set<string>()
   const paragraphs: { text: string }[] = []
   type Item = {
     node: Dom.ChildNode
     body: boolean
     editorial: boolean
+    /** Bloc dont le texte fait partie. Nul dans une balise dont le texte ne se lit pas. */
+    block: number
     paragraph?: { text: string }
     citation: boolean
   }
   const stack: Item[] = root.childNodes
-    .map((node) => ({ node, body: false, editorial: true, citation: false }))
+    .map((node) => ({ node, body: false, editorial: true, block: blocks, citation: false }))
     .reverse()
   while (stack.length) {
-    let { node, body, editorial, paragraph, citation } = stack.pop()!
+    let { node, body, editorial, block, paragraph, citation } = stack.pop()!
     if ('value' in node && paragraph) paragraph.text += node.value
-    if ('value' in node && body && editorial) words.push(node.value)
+    if ('value' in node && body && editorial) {
+      words.push(node.value)
+      if (block) {
+        running.push(block === last ? '' : '|', node.value)
+        last = block
+      }
+    }
     if (!('tagName' in node) || node.namespaceURI !== 'http://www.w3.org/1999/xhtml') continue
     const el = node
     const attr = (name: string) => el.attrs.find((a) => a.name === name)?.value
@@ -154,6 +170,10 @@ export function collectGeo(root: Dom.Document, origin: string, base: string, hom
       continue
     }
     if (['template', 'style', 'noscript'].includes(tag)) continue
+    if (!inline.has(tag)) {
+      block = block && !silent.has(tag) ? ++blocks : 0
+      last = 0
+    }
     body ||= tag === 'body'
     editorial &&= !['nav', 'header', 'aside', 'footer'].includes(tag) && attr('hidden') === undefined
     if (body && editorial) {
@@ -186,7 +206,7 @@ export function collectGeo(root: Dom.Document, origin: string, base: string, hom
       }
     } else paragraph = undefined
     for (let i = el.childNodes.length - 1; i >= 0; i--) {
-      stack.push({ node: el.childNodes[i], body, editorial, paragraph, citation })
+      stack.push({ node: el.childNodes[i], body, editorial, block, paragraph, citation })
     }
   }
   for (const { text } of paragraphs) {
@@ -199,5 +219,5 @@ export function collectGeo(root: Dom.Document, origin: string, base: string, hom
   // Sans propriété manquante relevée, un graphe trop grand laisse le contrôle inconnu.
   const { missing, ...rest } = doc
   const data: GeoDocument = missing.length || complete ? doc : rest
-  return { data, editorial: words.join(' ') }
+  return { data, editorial: words.join(' '), running: running.join('') }
 }

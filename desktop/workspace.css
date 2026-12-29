@@ -134,7 +134,7 @@
   font-weight: 540;
 }
 .planner select,
-.planner input:not([type='checkbox']) {
+.planner input {
   appearance: auto;
   width: 100%;
   min-width: 0;
@@ -145,15 +145,12 @@
   font-weight: 410;
   padding: 0 9px;
 }
-.planner input[type='checkbox'] {
-  accent-color: var(--accent);
-  width: auto;
+.planner .configure {
+  grid-column: span 3;
+  justify-self: start;
 }
-.planner .jsOption {
-  display: flex;
-  grid-column: span 2;
-  align-items: center;
-  height: 34px;
+.planner .configure span {
+  display: inline;
 }
 .scheduleButton {
   height: 34px;
@@ -167,6 +164,13 @@
 }
 .scheduleButton:enabled:hover {
   background: var(--primary-hover);
+}
+.integration .jobAlert {
+  color: var(--warning);
+}
+.jobAlert svg {
+  margin-right: 6px;
+  vertical-align: -2px;
 }
 .job .jobButtons {
   justify-content: flex-start;
@@ -251,10 +255,4 @@
   padding: 15px;
   line-height: 1.55;
   border-radius: 8px;
-}
-.nativeTools {
-  margin: 20px 12px;
-  color: var(--mute);
-  font-size: 12px;
-  line-height: 1.55;
 }

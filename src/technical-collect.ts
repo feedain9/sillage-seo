@@ -1,6 +1,6 @@
 import tables from './audit-tables.json' with { type: 'json' }
 import type { PageHttp, PageResource, TechnicalPage } from './types.ts'
-import { resolveUrl, written, type Home } from './urls.ts'
+import { resolveUrl, unowned, written, type Home } from './urls.ts'
 
 // Ces listes servent à valider un import et à choisir ce qu’un agent peut lire.
 // Un champ ajouté au type sans y figurer ne passe pas la compilation.
@@ -103,8 +103,15 @@ function decoded(fragment: string) {
 
 type Attribute = (name: string) => string | undefined
 
-/** Fichiers du même site, dans l’ordre du document, et nombre de fichiers hébergés ailleurs. */
-export type FoundResources = { files: Map<string, PageResource['kind']>; external: number }
+/** Ce que la page appelle et désigne, dans l’ordre du document. */
+export type FoundResources = {
+  /** Fichiers du même site. */
+  files: Map<string, PageResource['kind']>
+  /** Nombre de fichiers hébergés ailleurs. */
+  external: number
+  /** Liens vers d’autres sites. */
+  outbound: Set<string>
+}
 
 // Reuse the HTML walk. No asset, social preview or alternate enters the crawl queue.
 export function technicalCollector(page: URL, server?: Home) {
@@ -150,6 +157,7 @@ export function technicalCollector(page: URL, server?: Home) {
   }
   const files: FoundResources['files'] = new Map()
   const external = new Set<string>()
+  const outbound = new Set<string>()
   const ids = new Set<string>()
   const fragments = new Set<string>()
   let shared: string | undefined
@@ -342,6 +350,19 @@ export function technicalCollector(page: URL, server?: Home) {
       fragments.add(fragment)
   }
 
+  /** Un bouton de partage porte l’adresse de la page. Il change partout et n’a rien à vérifier. */
+  const shares = (url: URL) =>
+    [...url.searchParams.values()].some((value) =>
+      value.split(/\s+/).some((word) => {
+        const target = URL.parse(word)
+        return !!target && home(target).origin === page.origin
+      }),
+    )
+  /** Lien vers un autre site, quand son nom peut exister sur Internet. */
+  function leave(url: URL) {
+    if (!unowned(url) && !shares(url)) outbound.add(url.href)
+  }
+
   /** Texte d’un lien interne tel qu’un lecteur d’écran l’annonce. */
   function anchor(name: string) {
     if (!name) data.emptyAnchors++
@@ -367,10 +388,12 @@ export function technicalCollector(page: URL, server?: Home) {
     ids,
     files,
     external,
+    outbound,
     base,
     announce,
     inspect,
     link,
+    leave,
     anchor,
     finish,
     get served() {

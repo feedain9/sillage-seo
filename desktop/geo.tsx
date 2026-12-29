@@ -9,6 +9,7 @@ import {
   type GeoBot,
   type GeoRow,
 } from '../src/geo.ts'
+import { scopeNotes } from '../src/scope.ts'
 import { accessNotes } from '../src/technical-server.ts'
 import type { Crawl } from '../src/types.ts'
 import './geo.css'
@@ -140,7 +141,7 @@ export function GeoPanel(props: Props) {
 }
 function Audit({ data, inspect }: Props) {
   const { summary: s, robots, rows } = useMemo(() => geoAudit(data), [data])
-  const limits = accessNotes(data)
+  const limits = [...scopeNotes(data), ...accessNotes(data)]
   const [agent, setAgent] = useState<GeoBot>('OAI-SearchBot')
   const [filter, setFilter] = useState<Filter>('all')
   const [term, setTerm] = useState('')
@@ -178,6 +179,11 @@ function Audit({ data, inspect }: Props) {
         <p className="geoMissing">
           Signaux GEO inconnus pour {s.total - s.observed} URL. Relance le crawl avec les règles 0.4
           pour les mesurer.
+        </p>
+      )}
+      {s.observed > 0 && rows.every(({ bots }) => !bots || !(agent in bots)) && (
+        <p className="geoMissing">
+          Cet audit est plus ancien que le suivi de {agent}. Relance le crawl pour connaître sa règle.
         </p>
       )}
       {data.truncated && (
@@ -296,9 +302,11 @@ function Audit({ data, inspect }: Props) {
         {active && <Evidence row={active} agent={agent} inspect={inspect} />}
       </div>
       <p className="geoMethod">
-        Les refus peuvent être intentionnels. Sillage lit les règles sans se faire passer pour ces
-        robots. Il contrôle la syntaxe JSON, sans valider le schéma. Les paragraphes de 20 à 120 mots et
-        les liens externes dans le texte servent à orienter la relecture.
+        Les refus peuvent être intentionnels. ChatGPT-User et Perplexity-User passent parfois outre.
+        __usage_ai-training est la préférence commune contre l’entraînement des IA. Sillage lit les
+        règles sans se faire passer pour ces robots. Il contrôle la syntaxe JSON, sans valider le
+        schéma. Les paragraphes de 20 à 120 mots et les liens externes dans le texte servent à orienter
+        la relecture.
       </p>
     </section>
   )

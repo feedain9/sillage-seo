@@ -45,22 +45,35 @@ export function servedOrigin(value: string) {
   return origin
 }
 
-/** Un accord donné avant le rendu JavaScript n’annonçait pas les demandes des scripts. Il ne les couvre pas. */
-type Scripts = { scripts?: boolean }
+const additions = ['scripts', 'external'] as const
+/** Demandes qui s’ajoutent aux pages. Un accord plus ancien n’en couvre aucune qu’il n’annonçait pas. */
+export type Additions = { [key in (typeof additions)[number]]?: boolean }
+const everything: Additions = { scripts: true, external: true }
+const added = {
+  scripts: 'l’exécution des scripts',
+  external: 'le contrôle des liens vers d’autres sites',
+} as const satisfies Record<keyof Additions, string>
+/** Ce que l’accord n’annonçait pas, en toutes lettres. */
+export const uncovered = (wanted: Additions, grant?: Additions) =>
+  additions
+    .filter((key) => wanted[key] && !grant?.[key])
+    .map((key) => added[key])
+    .join(' ni ')
 /** Site en ligne choisi pour le projet. */
-export type Grant = { origin: string; maxPages: number } & Scripts
+export type Grant = { origin: string; maxPages: number } & Additions
 /**
  * Serveur ouvert aux agents du projet. Sans origine, tous ceux de ce Mac, parce que chaque
  * worktree a son port. Sinon, une origine exacte et le réseau où la personne l’a acceptée.
  */
-export type Served = ({ network: 'local' } | (Server & { maxPages: number })) & Scripts
+export type Served = ({ network: 'local' } | (Server & { maxPages: number })) & Additions
 type Access = { site?: Grant; servers: Served[] }
 
 /** Demandes qui s’ajoutent aux pages. Les mêmes mots les annoncent avant et après l’accord. */
-export function extras(network: Server['network'], scripts = true) {
-  const files = `plus ${maxResources} images, CSS et JavaScript si leur contrôle est demandé`
+export function extras(network: Server['network'], { scripts, external }: Additions = everything) {
+  const links = external ? ` et ${maxResources} liens vers d’autres sites` : ''
+  const files = `plus ${maxResources} images, CSS et JavaScript${links} si leur contrôle est demandé`
   const { requests } = renderBudget(network !== 'public')
-  return files + (scripts ? ` et ${requests} fichiers par page si ses scripts sont exécutés` : '')
+  return files + (scripts ? `, et ${requests} fichiers par page si ses scripts sont exécutés` : '')
 }
 
 const pageLimit = (value: unknown): value is number =>
@@ -69,18 +82,21 @@ const fields = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error()
   return value as Record<string, unknown>
 }
-const covered = (scripts: unknown): Scripts => (scripts === true ? { scripts } : {})
-function siteOf({ origin, maxPages, scripts }: Record<string, unknown>): Grant {
+const covered = (data: Record<string, unknown>): Additions =>
+  Object.fromEntries(additions.filter((key) => data[key] === true).map((key) => [key, true]))
+function siteOf(data: Record<string, unknown>): Grant {
+  const { origin, maxPages } = data
   if (typeof origin !== 'string' || !pageLimit(maxPages)) throw new Error()
-  return { origin: allowedOrigin(origin), maxPages, ...covered(scripts) }
+  return { origin: allowedOrigin(origin), maxPages, ...covered(data) }
 }
 function serverOf(value: unknown): Served {
-  const { network: found, origin, maxPages, scripts } = fields(value)
-  if (found === 'local' && origin === undefined) return { network: found, ...covered(scripts) }
+  const data = fields(value)
+  const { network: found, origin, maxPages } = data
+  if (found === 'local' && origin === undefined) return { network: found, ...covered(data) }
   const network = networks.find((name) => name === found)
   if (!network || !pageLimit(maxPages)) throw new Error()
   if (typeof origin !== 'string' || servedOrigin(origin) !== origin) throw new Error()
-  return { origin, network, maxPages, ...covered(scripts) }
+  return { origin, network, maxPages, ...covered(data) }
 }
 
 function smallFile(path: string) {
@@ -163,7 +179,7 @@ export function workspace(directory = process.cwd(), home = homedir()) {
     return maxPages
   }
   function site(value: string, maxPages = defaultProjectPages): Grant {
-    const grant = { origin: allowedOrigin(value), maxPages: limited(maxPages), scripts: true }
+    const grant = { origin: allowedOrigin(value), maxPages: limited(maxPages), ...everything }
     // Un choix devenu illisible est remplacé. Il n’accorde déjà plus rien.
     let servers: Served[] = []
     try {
@@ -177,8 +193,8 @@ export function workspace(directory = process.cwd(), home = homedir()) {
     // localhost vaut pour tous les ports. Un nom de domaine qui mène à ce Mac ne vaut que pour lui.
     const added: Served =
       network === 'local' && unowned(new URL(origin))
-        ? { network, scripts: true }
-        : { origin, network, maxPages: limited(maxPages), scripts: true }
+        ? { network, ...everything }
+        : { origin, network, maxPages: limited(maxPages), ...everything }
     const { site, servers } = access()
     const place = (s: Served) => ('origin' in s ? s.origin : undefined)
     const others = servers.filter((s) => place(s) !== place(added))
@@ -236,18 +252,15 @@ export async function projectCommand([command, ...args]: string[]) {
   const open = [
     ...(site
       ? [
-          `${site.origin}, ${site.maxPages} URL au plus par crawl, ${extras('public', site.scripts ?? false)}, et lire ses audits enregistrés dans Sillage`,
+          `${site.origin}, ${site.maxPages} URL au plus par crawl, ${extras('public', site)}, et lire ses audits enregistrés dans Sillage, avec ton tri des problèmes`,
         ]
       : []),
     ...(local
       ? [
-          `tous les serveurs web de ce Mac, ${maxProjectPages} URL au plus par crawl, ${extras('local', local.scripts ?? false)}`,
+          `tous les serveurs web de ce Mac, ${maxProjectPages} URL au plus par crawl, ${extras('local', local)}`,
         ]
       : []),
-    ...others.map(
-      (s) =>
-        `${s.origin}, ${s.maxPages} URL au plus par crawl, ${extras(s.network, s.scripts ?? false)}`,
-    ),
+    ...others.map((s) => `${s.origin}, ${s.maxPages} URL au plus par crawl, ${extras(s.network, s)}`),
   ]
   return {
     project: project.name,

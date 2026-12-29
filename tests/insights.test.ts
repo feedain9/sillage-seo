@@ -175,4 +175,9 @@ test('le sitemap distingue les réponses, les exclusions, les liens vers soi et 
     skipped: 1,
     errors: ['Fichier illisible'],
   })
+  // Une page jamais lue peut contenir le lien qui manque.
+  for (const scope of [{ list: 2 }, { only: ['/seule'] }, { exclude: ['/hors'] }])
+    assert.equal(insights({ ...data, scope }).sitemap!.orphans, null)
+  const { orphans } = insights({ ...data, scope: { ignore: ['utm_*'] } }).sitemap!
+  assert.deepEqual(orphans, [seed + 'seule'])
 })

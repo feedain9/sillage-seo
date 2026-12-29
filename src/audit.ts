@@ -1,3 +1,4 @@
+import { narrowed } from './scope.ts'
 import type { Crawl, Page } from './types.ts'
 
 export const labels = {
@@ -141,6 +142,8 @@ export function promptFor(crawl: Crawl, question: string) {
     'Analyse les compteurs uniquement. Aucun outil, aucun fichier, aucune recherche.',
     'Ne donne aucun chiffre absent, ne crée aucune URL. Si un détail manque, signale-le.',
     (crawl.javascript ? 'Rendu JavaScript demandé. ' : 'HTML initial. ') +
+      (crawl.mobile ? 'Version mobile du site. ' : '') +
+      (narrowed(crawl) ? 'Seule une partie choisie du site a été explorée. ' : '') +
       (place ? `Pages lues sur ${place}, pas sur le site en ligne. ` : '') +
       'Les groupes peuvent se recouper. Erreurs HTTP = 4xx et 5xx.',
     JSON.stringify({ stats, tronqué: crawl.truncated }),

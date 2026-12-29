@@ -287,3 +287,65 @@ test('ne valide pas une comparaison entre modes de rendu ou sources sitemap diff
   assert.equal(diff.partial, true)
   assert.equal(evaluate(diff, { ...defaultRule, check: 'title' }).status, 'unknown')
 })
+
+test('une page laissée de côté par les deux visites ne rend pas la comparaison partielle', () => {
+  const away = seed + 'contact'
+  const links = [away, target.url]
+  const pages = [page('', { links }), page('blog/a', { links }), page('cible')]
+  const scope = { only: ['/blog/', '/cible'] }
+  const a = { ...snapshot(...pages), scope }
+  const same = compare(a, { ...a }, 'linksBroken')
+  assert.deepEqual([same.rows, same.partial], [[], false])
+  assert.equal(evaluate(same, { ...defaultRule, check: 'linksBroken' }).status, 'pass')
+
+  // Le même lien n’a pas été vérifié alors qu’il aurait dû l’être.
+  const open = compare(snapshot(...pages), snapshot(...pages), 'linksBroken')
+  assert.equal(open.partial, true)
+  assert.deepEqual(new Set(open.rows.map((row) => row.target)), new Set([away]))
+
+  const other = compare(a, { ...a, scope: { only: ['/blog/'] } }, 'linksBroken')
+  assert.match(other.notes[0], /ne devaient pas lire les mêmes pages/)
+  assert.equal(evaluate(other, { ...defaultRule, check: 'linksBroken' }).status, 'unknown')
+  // Une régression prouvée compte quand même.
+  const broken = snapshot(...pages.slice(0, 2), { ...target })
+  const fresh = compare(a, { ...broken, scope: { list: 2 } }, 'links404')
+  assert.deepEqual(evaluate(fresh, defaultRule), { status: 'fail', count: 2, threshold: 0 })
+})
+
+test('deux listes se comparent si elles contiennent les mêmes adresses, dans n’importe quel ordre', () => {
+  const [home, a, b] = [page('', { links: [seed + 'z'] }), page('a'), page('b')]
+  const first = { ...snapshot(home, a, b), scope: { list: 2 } }
+  assert.equal(compare(first, { ...first, pages: [home, b, a] }, 'title').partial, false)
+  assert.equal(compare(first, { ...first, pages: [home, a, page('c')] }, 'title').partial, true)
+})
+
+test('un lien dont seuls les paramètres changent n’est ni corrigé ni nouveau', () => {
+  const tracked = { ...target, url: target.url + '?utm_source=menu' }
+  const before = snapshot(page('', { links: [tracked.url] }), tracked)
+  const after = { ...snapshot(source, target), scope: { ignore: ['utm_*'] } }
+  for (const [a, b] of [
+    [before, after],
+    [after, before],
+  ]) {
+    const diff = compare(a, b, 'links404')
+    assert.deepEqual(
+      diff.rows.map((row) => row.change),
+      ['unknown', 'unknown'],
+    )
+    assert.ok(diff.notes.some((note) => /mêmes paramètres/.test(note)))
+  }
+  // Un lien sans rapport avec ces paramètres garde son verdict.
+  const removed = compare(
+    broken,
+    { ...snapshot(page(''), target), scope: { ignore: ['utm_*'] } },
+    'links404',
+  )
+  assert.equal(removed.rows[0].change, 'resolved')
+})
+
+test('signale une comparaison entre la version mobile et celle pour ordinateur', () => {
+  const a = snapshot(page(''))
+  const { notes, partial } = compare({ ...a, mobile: true }, a, 'title')
+  assert.deepEqual([notes[0], partial], ['Seul le premier crawl a lu la version mobile.', true])
+  assert.equal(compare({ ...a, mobile: true }, { ...a, mobile: true }, 'title').partial, false)
+})

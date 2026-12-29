@@ -198,13 +198,34 @@ test('automatic comparisons use the closest earlier visit of the same URL with t
     const html = db.archive(data)
     const js = db.archive({ ...data, javascript: true })
     const second = db.archive({ ...data, javascript: false })
-    assert.equal(db.baseline(data.seed, false, second), html)
-    assert.equal(db.baseline(data.seed, true, second), js)
-    assert.equal(db.baseline(data.seed, false), second)
-    assert.equal(db.baseline(data.seed + '?foo', false), undefined)
-    assert.equal(db.baseline(data.seed, true, js), undefined)
-    assert.deepEqual(db.rendered(data.seed), [js])
-    assert.deepEqual(db.rendered(data.seed + '?foo'), [])
+    assert.equal(db.baseline(data.seed, {}, second), html)
+    assert.equal(db.baseline(data.seed, { javascript: true }, second), js)
+    assert.equal(db.baseline(data.seed, {}), second)
+    assert.equal(db.baseline(data.seed + '?foo', {}), undefined)
+    assert.equal(db.baseline(data.seed, { javascript: true }, js), undefined)
+    assert.deepEqual(db.modes(data.seed), [{ id: js, javascript: true }])
+    assert.deepEqual(db.modes(data.seed + '?foo'), [])
+    // La version mobile a sa propre suite d’audits, avec ou sans scripts.
+    const phone = db.save({ ...data, mobile: true })
+    const both = db.save({ ...data, javascript: true, mobile: true })
+    assert.equal(db.baseline(data.seed, {}), second)
+    assert.equal(db.baseline(data.seed, { mobile: true }), phone)
+    assert.equal(db.baseline(data.seed, { mobile: true }, phone), undefined)
+    assert.equal(db.baseline(data.seed, { javascript: true, mobile: true }), both)
+    assert.deepEqual(db.modes(data.seed), [
+      { id: js, javascript: true },
+      { id: phone, mobile: true },
+      { id: both, javascript: true, mobile: true },
+    ])
+    // Une liste n’a suivi aucun lien. Elle ne sert de référence que faute d’un autre audit.
+    const list = db.save({ ...data, scope: { list: 2 } })
+    assert.equal(db.baseline(data.seed, {}), second)
+    assert.deepEqual(
+      db.list().flatMap((entry) => (entry.list ? [entry.id, entry.partial] : [])),
+      [list, true],
+    )
+    for (const id of [html, second]) db.remove(id)
+    assert.equal(db.baseline(data.seed, {}), list)
   } finally {
     db.close()
   }
@@ -241,12 +262,12 @@ test('un serveur se compare au site en ligne, et le site jamais à un serveur', 
       ],
     )
     assert.deepEqual(db.read(second).server, { origin: 'http://localhost:3000', network: 'local' })
-    assert.equal(db.baseline(data.seed, false), online)
-    assert.equal(db.baseline(data.seed, false, second, 'http://localhost:3000'), online)
+    assert.equal(db.baseline(data.seed, {}), online)
+    assert.equal(db.baseline(data.seed, {}, second, 'http://localhost:3000'), online)
     db.remove(online)
-    assert.equal(db.baseline(data.seed, false), undefined)
-    assert.equal(db.baseline(data.seed, false, second, 'http://localhost:3000'), first)
-    assert.equal(db.baseline(data.seed, false, other, 'http://localhost:4000'), undefined)
+    assert.equal(db.baseline(data.seed, {}), undefined)
+    assert.equal(db.baseline(data.seed, {}, second, 'http://localhost:3000'), first)
+    assert.equal(db.baseline(data.seed, {}, other, 'http://localhost:4000'), undefined)
   } finally {
     db.close()
   }
@@ -381,7 +402,7 @@ test('un audit de moins de la moitié des pages passe après un audit plus large
   try {
     const { seed, pages, ...rest } = await demo()
     const total = pages.length
-    const find = (total: number) => db.baseline(seed, false, undefined, null, total)
+    const find = (total: number) => db.baseline(seed, {}, undefined, null, total)
     const wide = db.save({ ...rest, seed, pages })
     // Coupée ou allée au bout, comme pendant une panne, une petite visite laisse trop d’inconnues.
     const cut = db.save({ ...rest, seed, pages: pages.slice(0, 5), truncated: true })

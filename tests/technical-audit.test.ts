@@ -57,6 +57,7 @@ test('la démo conserve les dénominateurs et une preuve unique par règle, sour
     title_missing: 1,
     duplicate_content: 2,
     search_bot_blocked: 3,
+    user_bot_blocked: 1,
     jsonld_invalid: 1,
     image_alt_missing: 1,
     image_broken: 1,
@@ -98,7 +99,7 @@ test('liens internes uniques, cibles hors capture et listes incomplètes', () =>
   const { stats, state, findings } = technicalAudit(data)
   assert.deepEqual(
     stats.find((s) => s.code === 'broken_link'),
-    { code: 'broken_link', checked: 2, affected: 1, unknown: 2 },
+    { code: 'broken_link', checked: 2, affected: 1, ignored: 0, unknown: 2 },
   )
   assert.deepEqual(
     findings.filter((f) => f.code === 'broken_link').map((f) => f.target),
@@ -242,6 +243,7 @@ test('les anciennes captures restent inconnues et les images décoratives ne son
     'hreflang_return_missing',
     'jsonld_invalid',
     'search_bot_blocked',
+    'user_bot_blocked',
   ])
     assert.equal(state(code, old.url), 'unknown', code)
   for (const code of [

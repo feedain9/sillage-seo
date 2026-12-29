@@ -52,6 +52,8 @@ La priorité concerne les constats et les actions. Les compteurs de synthèse et
 
 Ces priorités servent au tri. Une exclusion volontaire peut être parfaitement adaptée. Les seules restrictions d’entraînement ne déclenchent aucune action. Une ligne sans constat priorisé est indiquée comme observation quand toutes les priorités sont affichées.
 
+Dans la fenêtre, un constat [ignoré](tri.md) ne figure pas dans le rapport. L’en-tête en donne le nombre. Les contrôles créés pour ce site rejoignent les constats et le plan d’action, avec une priorité haute, moyenne ou basse selon leur gravité. En ligne de commande, `report` lit un fichier et ne connaît pas ce tri.
+
 Le plan d’action regroupe les conseils par nombre d’URL dans le tableau exporté. Il respecte les sections de contrôle sélectionnées. Si seule la section d’actions est choisie, les contrôles SEO et GEO alimentent ensemble le plan.
 
 ## Confidentialité

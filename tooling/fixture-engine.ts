@@ -16,6 +16,11 @@ const site: Transport = async (raw) => {
         (n < 9999 ? '<a href="/' + (n + 1) + '">Suivant</a>' : ''),
     }
   }
+  // scan-smoke.mjs a archivé un audit où /second répondait encore.
+  if (hostname === 'casse.test')
+    return pathname === '/'
+      ? { status: 200, body: '<title>Accueil</title><a href="/second">Suite</a>' }
+      : { status: 404 }
   if (hostname !== 'hydratation.test') throw new Error('Domaine hors test.')
   if (pathname === '/sitemap.xml')
     return {

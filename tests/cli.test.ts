@@ -122,6 +122,9 @@ test('les commandes de démonstration et la comparaison fonctionnent sans résea
   const single = run('demo', 'Pages 404')
   assert.equal(single.status, 0, single.stderr)
   assert.equal(JSON.parse(single.stdout).count, 2)
+  // Le terminal répond comme le chat, avec les liens à ajouter.
+  const few = run('demo', 'Quelles pages ont peu de liens ?')
+  assert.equal(JSON.parse(few.stdout).section, 'links', few.stderr)
   const sample = run('compare', '--demo')
   assert.equal(sample.status, 0, sample.stderr)
   const report = JSON.parse(sample.stdout)
@@ -169,6 +172,81 @@ test('crawl --server lit le serveur local et nomme les pages d’après le site'
   assert.match(alone.stdout, new RegExp(origin + '/absente'))
   assert.deepEqual([refused.code, refused.stdout], [1, ''])
   assert.match(refused.stderr, /sans chemin/)
+})
+
+test('crawl lit une liste ou des dossiers d’un site protégé, sans jamais afficher le mot de passe', async (t) => {
+  const seen: { url: string; login?: string; agent?: string }[] = []
+  const expected = 'Basic ' + Buffer.from('essai:passe fictif').toString('base64')
+  const server = createServer((req, res) => {
+    const { authorization: login, 'user-agent': agent } = req.headers
+    seen.push({ url: req.url!, login, agent })
+    if (login !== expected) return res.writeHead(401, { 'WWW-Authenticate': 'Basic' }).end()
+    if (req.url === '/robots.txt') return res.writeHead(404).end()
+    res.setHeader('Content-Type', 'text/html; charset=utf-8')
+    res.end(
+      '<!doctype html><title>Page</title><a href="/blog/">Blog</a><a href="/blog/auteurs/a">A</a>' +
+        '<a href="/guide?utm_source=essai">Guide</a><a href="https://autre.test/">Autre</a>',
+    )
+  })
+  await new Promise<void>((resolve) => server.listen(0, resolve))
+  t.after(() => server.close())
+  const origin = `http://localhost:${(server.address() as AddressInfo).port}`
+  const file = files(t)
+  const cli = join(import.meta.dirname, '../src/cli.ts')
+  const crawl = async (login: string | undefined, ...args: string[]) => {
+    const { SILLAGE_LOGIN, ...env } = process.env
+    const child = spawn(process.execPath, [cli, 'crawl', origin, ...args], {
+      env: login === undefined ? env : { ...env, SILLAGE_LOGIN: login },
+    })
+    const output = { stdout: '', stderr: '' }
+    child.stdout.setEncoding('utf8').on('data', (chunk) => (output.stdout += chunk))
+    child.stderr.setEncoding('utf8').on('data', (chunk) => (output.stderr += chunk))
+    const [code] = await once(child, 'close')
+    return { code, ...output }
+  }
+  const good = 'essai:passe fictif'
+  const refused = await Promise.all([
+    crawl(undefined),
+    // La variable seule ne suffit pas. Elle partirait vers tous les sites explorés ensuite.
+    crawl(good),
+    crawl(undefined, '--login'),
+    crawl('essai:autre', '--login'),
+    crawl(good, '--login', '--list', file('\n \n')),
+    crawl(good, '--login', '--list', file('https://autre.test/guide')),
+  ])
+  for (const [i, message] of [
+    /demande un mot de passe \(HTTP 401\)\. Ajoute --login\./,
+    /demande un mot de passe \(HTTP 401\)\. Ajoute --login\./,
+    /dans la variable SILLAGE_LOGIN avant d’utiliser --login/,
+    /refuse cet identifiant ou ce mot de passe \(HTTP 401\)\.$/m,
+    /Cette liste d’adresses est vide/,
+    /autre\.test\/guide » n’est pas sur localhost/,
+  ].entries()) {
+    assert.deepEqual([refused[i].code, refused[i].stdout], [1, ''], String(message))
+    assert.match(refused[i].stderr, message)
+  }
+  assert.ok(seen.every(({ login }) => login !== expected))
+
+  const [list, folders] = await Promise.all([
+    crawl(good, '--login', '--list', file(`${origin}/guide?utm_source=a&p=2\n/blog/`), '--mobile'),
+    crawl(good, '--login', ...['--only', 'blog/', '--only', '/guide', '--exclude', '/blog/auteurs/']),
+  ])
+  const read = ({ stdout }: { stdout: string }) => JSON.parse(stdout) as Crawl
+  const paths = (data: Crawl) => data.pages.map((page) => page.url.slice(origin.length))
+  assert.deepEqual(paths(read(list)), ['/', '/guide?utm_source=a&p=2', '/blog/'])
+  assert.deepEqual([read(list).scope, read(list).mobile], [{ list: 2 }, true])
+  assert.match(list.stderr, /Liste de 2 adresses, sans suivre leurs liens\.\nVersion mobile\./)
+  assert.deepEqual(paths(read(folders)), ['/', '/blog/', '/guide?utm_source=essai'])
+  assert.match(folders.stderr, /Seulement \/blog\/ et \/guide\.\nSans \/blog\/auteurs\/\./)
+  assert.ok(seen.some(({ agent }) => /Mobile.*SillageBot/.test(agent ?? '')))
+  const more = read(await crawl(good, '3', '--login', '--ignore', 'utm_*', '--external'))
+  assert.deepEqual(paths(more), ['/', '/blog/', '/blog/auteurs/a'])
+  assert.ok(more.pages[0].links.includes(origin + '/guide'))
+  // Un nom en .test ne peut mener qu’à un réseau local. Il n’est jamais demandé.
+  assert.deepEqual(more.pages[0].outbound, { checked: [], used: [], unchecked: 0 })
+  for (const { stdout, stderr } of [...refused, list, folders])
+    for (const secret of ['passe fictif', expected.slice(6)])
+      assert.ok(!(stdout + stderr).includes(secret))
 })
 
 test('une visite suspendue reprend au même endroit, même si la page de départ a changé', async (t) => {
@@ -233,4 +311,27 @@ test('insights analyse les données de la démo et les captures 0.3 volumineuses
   assert.equal(run('insights', large).status, 0)
   assert.equal(run('check', large, large).status, 0)
   assert.equal(run('insights', save({ ...data, sitemap: { urls: 'no' } })).status, 3)
+})
+
+test('links donne les liens à ajouter de la démo et dit ce qu’une ancienne capture ne sait pas', (t) => {
+  const result = run('links', '--demo')
+  assert.equal(result.status, 0, result.stderr)
+  const { ranked, unread, unsure, notes, targets } = JSON.parse(result.stdout)
+  assert.deepEqual([ranked, unread, unsure, notes], [15, 0, 0, []])
+  const [first, second, ...rest] = targets
+  assert.deepEqual([rest, first.ideas.length, second.ideas.length], [[], 3, 2])
+  assert.deepEqual([first.url, first.incoming], ['https://maison-orme.test/banc-aube', 1])
+  assert.deepEqual(first.ideas[0], {
+    url: 'https://maison-orme.test/collection',
+    words: 'Banc Aube',
+    times: 1,
+  })
+  // Sans Search Console, rien ne dit quelle page compte.
+  assert.ok(!('priority' in first) && !('measured' in JSON.parse(result.stdout)))
+  const save = files(t)
+  const old = run('links', save(snapshot(200)))
+  assert.equal(old.status, 0, old.stderr)
+  assert.match(JSON.parse(old.stdout).notes[0], /ne garde pas les mots/)
+  assert.equal(run('links').status, 3)
+  assert.equal(run('links', save({ ...snapshot(200), pages: [{ prose: 'a' }] })).status, 3)
 })

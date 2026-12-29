@@ -11,6 +11,7 @@ import {
   type Rule,
   type Verdict,
 } from './contracts.ts'
+import { cleaner, outside, sameParameters, sameScope } from './scope.ts'
 import { sealed, serverName } from './technical-server.ts'
 import type { Crawl, Page } from './types.ts'
 
@@ -48,6 +49,22 @@ function recovery(code: number): Finding {
   return { change: 'unknown', reason: `HTTP ${code}, rétablissement non confirmé.` }
 }
 
+/**
+ * Deux visites qui n’ignorent pas les mêmes paramètres écrivent un même lien de deux façons. Vrai quand
+ * target, présent d’un seul côté, a peut-être son équivalent parmi les liens de l’autre.
+ */
+function rewritten(a: Crawl, b: Crawl) {
+  if (sameParameters(a, b)) return () => false
+  const [cleanA, cleanB] = [a, b].map(({ scope }) => {
+    const clean = cleaner(scope?.ignore)
+    return (url: string) => clean(new URL(url)).href
+  })
+  return (target: string, before: Set<string>, after: Set<string>) =>
+    before.has(target)
+      ? cleanB(target) !== target || [...after].some((url) => cleanA(url) === target)
+      : cleanA(target) !== target || [...before].some((url) => cleanB(url) === target)
+}
+
 function linkRows(
   a: Crawl,
   b: Crawl,
@@ -58,6 +75,8 @@ function linkRows(
 ) {
   const isError = (code: number | null) =>
     code !== null && (check === 'links404' ? code === 404 : code >= 400)
+  const [beyondA, beyondB] = [outside(a), outside(b)]
+  const other = rewritten(a, b)
   const rows: Difference[] = []
   for (const source of new Set([...left.keys(), ...right.keys()])) {
     const oldSource = left.get(source)
@@ -74,14 +93,21 @@ function linkRows(
       const has = newLinks.has(target)
       const previousIssue = had && isError(before)
       const currentIssue = has && isError(after)
-      // Une exclusion robots stable reste en dehors du périmètre observé.
-      const excluded = oldTarget?.error === 'robots' && newTarget?.error === 'robots'
+      // Une exclusion stable, par robots.txt ou par les réglages, reste en dehors du périmètre observé.
+      const excluded =
+        (oldTarget?.error === 'robots' && newTarget?.error === 'robots') ||
+        (!oldTarget && !newTarget && beyondA(target) && beyondB(target))
       const unverified = has && after === null && !excluded
       if (!previousIssue && !currentIssue && !unverified) continue
 
       let finding: Finding
       if ((had && status(oldSource) === null) || (has && status(newSource) === null)) {
         finding = { change: 'unknown', reason: 'Source non vérifiée.' }
+      } else if (had !== has && other(target, oldLinks, newLinks)) {
+        finding = {
+          change: 'unknown',
+          reason: 'Lien écrit avec d’autres paramètres dans un des audits.',
+        }
       } else if (!has) {
         finding = exhaustive(b, newSource)
           ? { change: 'resolved', reason: 'Lien retiré de la source.' }
@@ -197,6 +223,20 @@ export function incomplete(crawl: Crawl) {
   )
 }
 
+/** Ce qui empêche deux audits de se répondre page à page, en phrases courtes. */
+export function limits(a: Crawl, b: Crawl) {
+  const notes: string[] = []
+  if (a.sitemap?.url !== b.sitemap?.url)
+    notes.push('Les deux crawls utilisent des sitemaps différents.')
+  if (!sameScope(a, b)) notes.push('Les deux crawls ne devaient pas lire les mêmes pages.')
+  if (!sameParameters(a, b)) notes.push('Les deux crawls n’ignorent pas les mêmes paramètres.')
+  if (!a.mobile !== !b.mobile)
+    notes.push(`Seul le ${a.mobile ? 'premier' : 'second'} crawl a lu la version mobile.`)
+  if (incomplete(a)) notes.push(coverage(a, 'premier'))
+  if (incomplete(b)) notes.push(coverage(b, 'second'))
+  return notes
+}
+
 export function compare(a: Crawl, b: Crawl, check: Check): Comparison {
   if (!Object.hasOwn(checks, check)) throw new Error('Contrôle inconnu.')
   const seed = comparableSeed(a, b)
@@ -212,11 +252,7 @@ export function compare(a: Crawl, b: Crawl, check: Check): Comparison {
     ? linkRows(a, b, left, right, seed.origin, check)
     : pageRows(a, b, left, right, check, changedExclusions)
 
-  const notes: string[] = []
-  if (a.sitemap?.url !== b.sitemap?.url)
-    notes.push('Les deux crawls utilisent des sitemaps différents.')
-  if (incomplete(a)) notes.push(coverage(a, 'premier'))
-  if (incomplete(b)) notes.push(coverage(b, 'second'))
+  const notes = limits(a, b)
   if (isLinkCheck(check) || htmlChecks.has(check)) {
     if (!a.pages.some(html)) notes.push('Aucune page HTML en HTTP 200 vérifiée dans le premier audit.')
     if (!b.pages.some(html)) notes.push('Aucune page HTML en HTTP 200 vérifiée dans le second audit.')

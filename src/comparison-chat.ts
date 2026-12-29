@@ -18,10 +18,22 @@ export type ChatReply = Reply & {
   evidence?: { label: string; urls: string[] }
   focus?: Focus
   map?: import('./insight-chat.ts').MapTab
+  track?: import('./evolution-chat.ts').Track
 }
+/** Question sans accents, ni adresse, ni texte cité. Ceux-là disent où chercher, pas quoi faire. */
+export const wording = (question: string) =>
+  question
+    .replace(/[«“"][^»”"]*[»”"]/g, ' ')
+    .replace(/(^|[\s('])(?:https?:\/\/|\/)\S*/gi, '$1')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+/** Participes et noms seulement. « Comment changer un titre ? » demande un conseil. */
+export const changed = /\bchang(?:e|es|ee|ees|ements?)\b|\bmodifi(?:e|es|ee|ees|cations?)\b/
 export function comparisonIntent(question: string, filter: Filter): Focus | undefined {
-  const q = question.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+  const q = wording(question)
   if (
+    !changed.test(q) &&
     !/compar|precedent|dernier crawl|depuis|nouve(?:au|lle)|persist|resolu|corrige(?:e|s|\b)|non verifie|regress|evolu|entre (?:les )?deux/.test(
       q,
     )

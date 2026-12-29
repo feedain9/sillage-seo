@@ -7,28 +7,30 @@ import {
   reportPriorities,
   type ReportOptions,
 } from '../src/report.ts'
+import type { Triage } from '../src/triage.ts'
 import type { Crawl } from '../src/types.ts'
 import { useDraft } from './use-draft.ts'
 import { useEscapeHold } from './use-escape.ts'
+import { audited } from './use-triage.ts'
 import './report.css'
 
-type Props = { data: Crawl; id: number; inspect: (url: string) => void }
+type Props = { data: Crawl; id: number; triage: Triage; inspect: (url: string) => void }
 type Section = ReportOptions['sections'][number]
 export function ReportPanel(props: Props) {
   return <Editor key={props.id} {...props} />
 }
-function Editor({ data, id, inspect }: Props) {
+function Editor({ data, id, triage, inspect }: Props) {
   const [options, setOptions] = useDraft<ReportOptions>(id, 'report', defaultReportOptions)
   const [status, setStatus] = useState('')
   const [saving, setSaving] = useState(false)
   useEscapeHold(saving)
   const { model, error } = useMemo(() => {
     try {
-      return { model: reportModel(data, options) }
+      return { model: reportModel(data, options, triage, () => audited(data, triage)) }
     } catch (e) {
       return { error: e instanceof Error ? e.message : 'Aperçu indisponible.' }
     }
-  }, [data, options])
+  }, [data, options, triage])
   function edit(changes: Partial<ReportOptions>) {
     setOptions({ ...options, ...changes })
     setStatus('')
@@ -38,10 +40,12 @@ function Editor({ data, id, inspect }: Props) {
     setSaving(true)
     setStatus('Création du rapport…')
     try {
-      const saved = await window.sillage.saveReportFile(id, options, format)
+      const saved = await window.sillage.saveReportFile(id, options, format, triage)
       setStatus(saved ? 'Rapport ' + format.toUpperCase() + ' exporté.' : 'Export annulé.')
-    } catch {
-      setStatus('Export impossible. Vérifie le dossier de destination.')
+    } catch (e) {
+      // Sillage Native dit ce qui a manqué. Electron rend l’erreur du système, en anglais.
+      const reason = window.sillage.native && String(e)
+      setStatus(reason || 'Export impossible. Vérifie le dossier de destination.')
     } finally {
       setSaving(false)
     }
@@ -54,12 +58,10 @@ function Editor({ data, id, inspect }: Props) {
           <Download size={15} />
           Exporter HTML
         </button>
-        {!window.sillage.native && (
-          <button className="primary" disabled={!model || saving} onClick={() => save('pdf')}>
-            <FileText size={15} />
-            Exporter PDF
-          </button>
-        )}
+        <button className="primary" disabled={!model || saving} onClick={() => save('pdf')}>
+          <FileText size={15} />
+          Exporter PDF
+        </button>
       </div>
       <p>
         Prépare un rapport autonome à partir de {id ? 'l’audit n° ' + id : 'la démonstration'}. Le
@@ -174,7 +176,7 @@ function Editor({ data, id, inspect }: Props) {
               </p>
               <p>{model.coverage}</p>
               <p>{model.scope}</p>
-              {model.server && <p>{model.server}</p>}
+              {model.notes && <p>{model.notes}</p>}
               {model.summary && (
                 <>
                   <h3>Synthèse</h3>

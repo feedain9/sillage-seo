@@ -15,7 +15,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 rfd = { version = "0.15", default-features = false }
 block2 = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSObjCRuntime", "NSProcessInfo", "NSString"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 
 [dependencies.objc2-app-kit]
 version = "0.3"

@@ -1,8 +1,8 @@
 # Audit technique
 
-**Sillage applique 124 contrôles à chaque crawl.** Ils reprennent ce qu’un crawler peut constater seul sur un site, comme les audits d’Ahrefs, de Semrush, de Sitebulb ou de Screaming Frog. Les données propres à ces services, comme le trafic, les positions et les backlinks, restent hors du périmètre.
+**Sillage applique 126 contrôles à chaque crawl.** Ils reprennent ce qu’un crawler peut constater seul sur un site, comme les audits d’Ahrefs, de Semrush, de Sitebulb ou de Screaming Frog. Les données propres à ces services, comme le trafic, les positions et les backlinks, restent hors du périmètre.
 
-Les mêmes résultats s’affichent dans **Outils → Audit technique**, dans le [serveur MCP](mcp.md) et en ligne de commande. Pour essayer sur la démonstration, sans réseau, depuis la racine du dépôt :
+Les mêmes résultats s’affichent dans **Outils → Audit technique**, dans la fiche de chaque page, dans le [serveur MCP](mcp.md) et en ligne de commande. Le [tri](tri.md) permet d’en écarter, de suivre une correction et d’ajouter tes propres contrôles. Pour essayer sur la démonstration, sans réseau, depuis la racine du dépôt :
 
 ```sh
 node src/cli.ts mcp call audit_overview
@@ -17,7 +17,7 @@ node src/cli.ts mcp call audit_findings '{"code":"broken_link"}'
 | `affected` | URL avec au moins un constat. |
 | `unknown` | URL dont une donnée manque. Elle n’est présentée ni comme correcte, ni comme corrigée. |
 | Gravité | **Erreur** pour ce qui est cassé, **avertissement** pour ce qui gêne la lecture du site par un moteur, **information** pour ce qui dépend du contexte. |
-| `health` | Part des pages lues sans aucune erreur. Les avertissements et les informations n’y comptent pas, [comme chez Ahrefs](https://ahrefs.com/academy/how-to-use-ahrefs/site-audit/sa-overview). |
+| `health` | Part des pages lues sans aucune erreur. Les avertissements et les informations n’y comptent pas, [comme chez Ahrefs](https://ahrefs.com/academy/how-to-use-ahrefs/site-audit/sa-overview). Une seule erreur la garde sous 100. Une erreur [ignorée](tri.md) n’y compte plus. Le [suivi](suivi.md) la montre d’un audit à l’autre. |
 
 Sur un serveur local ou une préproduction, les contrôles qui dépendent de l’hébergement restent [« inconnus »](serveurs.md#ce-quun-serveur-ne-permet-pas-daffirmer).
 
@@ -30,7 +30,7 @@ Le code entre parenthèses filtre `audit_findings`, `audit_changes` et la recher
 ### Exploration et liens
 
 - **Exploration** · erreurs 4xx (`http_4xx`) et 5xx (`http_5xx`), lecture impossible (`crawl_failed`), refus de robots.txt (`robots_blocked`), robots.txt absent (`robots_missing`) ou avec des lignes ignorées (`robots_invalid`), sitemap non déclaré (`robots_sitemap_missing`).
-- **Liens internes** · lien en erreur (`broken_link`), vers une redirection (`redirected_link`), en HTTP (`link_insecure`), mal formé (`link_malformed`), vers une adresse locale (`local_url`), en nofollow (`nofollow_link`, `nofollow_only_incoming`), sans texte (`anchor_empty`) ou au texte générique (`anchor_generic`), ancre sans cible (`fragment_missing`), page profonde (`deep_page`), un seul lien entrant (`single_incoming_link`), aucun lien sortant (`no_outgoing_links`).
+- **Liens** · lien interne en erreur (`broken_link`), vers une redirection (`redirected_link`), en HTTP (`link_insecure`), mal formé (`link_malformed`), vers une adresse locale (`local_url`), en nofollow (`nofollow_link`, `nofollow_only_incoming`), sans texte (`anchor_empty`) ou au texte générique (`anchor_generic`), ancre sans cible (`fragment_missing`), page profonde (`deep_page`), un seul lien entrant (`single_incoming_link`), aucun lien sortant (`no_outgoing_links`). Lien cassé vers un autre site (`broken_external`), si son contrôle est demandé.
 - **Adresses** · longueur (`url_long`), majuscules (`url_uppercase`), tirets bas (`url_underscore`), double barre (`url_double_slash`), espace (`url_space`), paramètres nombreux (`url_params`) ou de suivi (`url_tracking`), segment répété (`url_repeated`).
 - **Redirections** · sans cible (`redirect_missing_target`), boucle (`redirect_loop`), chaîne (`redirect_chain`), vers une erreur (`redirect_target_error`), temporaire (`redirect_temporary`), par balise meta (`meta_refresh`).
 
@@ -40,7 +40,7 @@ Le code entre parenthèses filtre `audit_findings`, `audit_changes` et la recher
 - **Canoniques** · absente (`canonical_missing`), multiple (`canonical_multiple`), vers un autre domaine (`canonical_external`), en HTTP (`canonical_insecure`), vers l’accueil (`canonical_homepage`), vers une erreur (`canonical_target_error`), une redirection (`canonical_target_redirect`), une page en noindex (`canonical_target_noindex`) ou une autre canonique (`canonical_chain`).
 - **Sitemap** · URL en erreur (`sitemap_http_error`), redirigée (`sitemap_redirect`), bloquée (`sitemap_blocked`), en noindex (`sitemap_noindex`), avec une autre canonique (`sitemap_noncanonical`), sans lien entrant (`sitemap_unlinked`), page absente du sitemap (`sitemap_missing`), fichier illisible (`sitemap_unreadable`), entrées ignorées (`sitemap_skipped`).
 - **International** · langue de la page absente (`html_lang_missing`) ou invalide (`html_lang_invalid`), hreflang invalide (`hreflang_invalid`), sans référence à soi-même (`hreflang_self_missing`), en conflit (`hreflang_conflict`), partagé entre langues (`hreflang_shared`), différent de la langue HTML (`hreflang_lang_mismatch`), sans x-default (`hreflang_x_default_missing`), sans lien de retour (`hreflang_return_missing`), vers une erreur (`hreflang_target_error`), une redirection (`hreflang_target_redirect`), une page en noindex (`hreflang_target_noindex`) ou une autre canonique (`hreflang_noncanonical`).
-- **Moteurs IA** · recherche IA restreinte par robots.txt (`search_bot_blocked`). L’[audit GEO](geo.md) détaille chaque robot.
+- **Moteurs IA** · recherche IA (`search_bot_blocked`) ou visite demandée par une personne à son assistant (`user_bot_blocked`) restreintes par robots.txt. L’[audit GEO](geo.md) détaille chaque robot.
 
 ### Contenu et balises
 
@@ -67,6 +67,10 @@ Ce contrôle est facultatif, car il ajoute une requête par fichier. Il s’acti
 - Un fichier en panne n’arrête pas la visite. Si le serveur demande de ralentir (429) ou répond trois fois de suite 503, Sillage laisse les fichiers restants et continue les pages.
 - Sans l’option, les huit contrôles concernés restent « inconnus ». Une comparaison n’annonce donc ni panne, ni correction. Garde le même réglage entre deux visites à comparer.
 
+## Liens vers d’autres sites
+
+Ce contrôle est facultatif lui aussi, car il sort du site exploré. Chaque adresse liée est demandée une fois à son site, 500 au plus. `broken_external` signale une réponse 404 ou 410 et un domaine introuvable. Tout le reste est « inconnu », y compris un refus, car beaucoup de sites repoussent les robots. Le [guide des réglages](crawl.md#liens-vers-dautres-sites) dit comment l’activer et ce que les autres sites voient.
+
 ## Repères chiffrés
 
 Aucun de ces repères n’est un critère de classement publié. Ils servent à trier ce qui mérite une lecture.
@@ -84,11 +88,11 @@ Aucun de ces repères n’est un critère de classement publié. Ils servent à 
 
 ## Couverture face aux autres outils
 
-Relevé du 26 décembre 2026 sur les listes publiques des éditeurs. Il compare des intitulés, pas la qualité des résultats sur un même site.
+Relevé du 26 décembre 2026 sur les listes publiques des éditeurs, complété avec les contrôles ajoutés depuis à Sillage. Il compare des intitulés, pas la qualité des résultats sur un même site.
 
 | Liste publique | Équivalent dans Sillage | En partie | Absent |
 |---|---:|---:|---:|
-| [Semrush](https://www.semrush.com/kb/542-site-audit-issues-list), 100 contrôles nommés | 63 | 7 | 30 |
+| [Semrush](https://www.semrush.com/kb/542-site-audit-issues-list), 100 contrôles nommés | 64 | 7 | 29 |
 | [Centre d’aide d’Ahrefs](https://help.ahrefs.com/en/collections/1539899-issues), 54 fiches de problèmes | 47 | 2 | 5 |
 
 Ces listes sont incomplètes. Semrush annonce plus de 140 contrôles et Ahrefs plus de 180 dans leurs outils. Les [conseils de Sitebulb](https://sitebulb.com/hints/), plus de 300, ont surtout inspiré les contrôles d’adresses, de canoniques et de balises mal placées. La liste de Screaming Frog refuse la lecture automatique et n’a pas été comparée.
@@ -109,11 +113,12 @@ Ces listes sont incomplètes. Semrush annonce plus de 140 contrôles et Ahrefs p
 
 | Contrôle | Raison |
 |---|---|
-| Trafic, positions, mots-clés, backlinks, pages orphelines d’après Google Analytics | Données propres à ces services. [Search Console et GA4](google.md) se branchent dans **Outils → Google**. |
-| Liens, images et scripts externes | Sillage visite une seule origine. |
-| Versions `http` et `www`, autres sous-domaines | Même raison. Lance un crawl par origine. |
+| Trafic, positions et requêtes du site, pages que Google connaît hors du crawl | [**Outils → Google**](google.md) les tire de Search Console et de GA4. |
+| Backlinks, mots-clés et trafic d’un concurrent | Données propres à ces services. |
+| Images et scripts d’autres sites | Ils sont comptés, jamais demandés. |
+| Versions `http` et `www`, autres sous-domaines | Sillage visite une seule origine. Lance un crawl pour chacune. |
 | Protocoles TLS, algorithmes de chiffrement, SNI | La connexion refuse un certificat invalide. Le détail du chiffrement n’est pas relevé. |
-| Core Web Vitals, ressources bloquantes, code inutilisé ou non minifié | Demandent un navigateur. [PageSpeed Insights](google.md) les mesure dans **Outils → Google**. |
+| Core Web Vitals, ressources bloquantes, code inutilisé ou non minifié | Demandent un navigateur. [**Outils → Google**](google.md) donne les Core Web Vitals d’une page, avec PageSpeed Insights. |
 | Accessibilité complète | Seuls le texte alternatif, le zoom, la langue et l’ordre des titres sont contrôlés. |
 | `llms.txt`, contenu « optimisé pour l’IA » | Google Search [ignore `llms.txt`](https://developers.google.com/search/docs/fundamentals/ai-optimization-guide) et ne demande aucune écriture particulière. |
 | AMP, cadres, plugins | Formats en fin de vie, rares sur un site maintenu. |
@@ -121,7 +126,7 @@ Ces listes sont incomplètes. Semrush annonce plus de 140 contrôles et Ahrefs p
 
 ## Limites
 
-- Un crawl partiel ne prouve pas une absence. Les contrôles d’unicité et de liens entrants passent alors en « inconnu ».
+- Un crawl partiel ne prouve pas une absence, ni une visite limitée à [une liste ou à des dossiers](crawl.md#ce-que-laudit-peut-encore-affirmer). Les contrôles d’unicité et de liens entrants passent alors en « inconnu ».
 - Le HTML initial est analysé par défaut. `js_dependent` signale les pages presque vides avant l’exécution des scripts. Le [rendu JavaScript](serveurs.md#applications-en-javascript) permet de les lire.
 - Un seul sitemap est lu, index compris. Si robots.txt en déclare plusieurs, `sitemap_missing` reste « inconnu ».
 - Les textes proches sont comparés par une [empreinte SimHash](../src/similarity.ts) de 64 bits. Vérifie chaque paire avant de regrouper deux pages.

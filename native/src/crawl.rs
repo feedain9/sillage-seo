@@ -1,46 +1,53 @@
 //! A complete crawl runs on the blocking worker. Only UI progress and the final
 //! snapshot leave Rust. Network and simulated responses use the same pipeline.
-pub use crate::checkpoint::pending;
-use crate::checkpoint::{Checkpoint, Restore, Settings, MAX_BYTES, VERSION};
+pub use crate::checkpoint::{clear, pending};
+use crate::checkpoint::{now, Checkpoint, Restore, Settings, MAX_BYTES, VERSION};
 use crate::frontier::{Job, State};
 use crate::http::{
-    inflate, lookup, size_limit, start_url, web_address, Error, Http, Kind, Network, Reply,
-    MAX_BYTES as MAX_BODY,
+    inflate, lookup, size_limit, start_url, web_address, Error, Http, Identity, Kind, Network,
+    Reply, MAX_BYTES as MAX_BODY,
 };
 use crate::robots::{self, Access, Rules};
-use crate::server::{home, served, Links, Server};
-use crate::{html, html::technical::Found, sitemap};
-use chrono::{SecondsFormat, Utc};
+use crate::scope::{Cleaner, Folders, Options};
+use crate::server::{check_login, home, locked, served, Links, Server};
+use crate::{html, html::technical::Found, prose, sitemap};
 use encoding_rs::{Encoding, UTF_8};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use url::Url;
 
+#[path = "crawl_links.rs"]
+mod outbound;
 #[path = "crawl_render.rs"]
 mod render;
 #[path = "crawl_resources.rs"]
 mod resources;
 #[path = "crawl_server.rs"]
 mod start;
+use outbound::Outbound;
 use render::Renderer;
 use resources::Resources;
 
 const PAUSED: &str = "Crawl suspendu.";
 const INVALID: &str = "Paramètres de crawl invalides.";
+const INVALID_SCOPE: &str = "Réglages des pages à lire invalides.";
 type Fetch<'a> = dyn FnMut(&Url, Kind) -> Result<Reply, Error> + 'a;
 
 /// Pourquoi la visite n’a rien pu lire. Mêmes messages que failure() dans src/coverage.ts.
 fn failure(error: &str, server: Option<&str>) -> String {
     match (error, server) {
-        ("robots-unavailable", Some(origin)) => format!("robots.txt de {origin} est inaccessible ou demande un délai trop long. Un accès protégé par mot de passe n’est pas pris en charge."),
+        ("robots-unavailable", Some(origin)) => {
+            format!("{origin} ne répond pas, ou son robots.txt est illisible ou demande un délai trop long.")
+        }
         ("robots-unavailable", None) => {
-            "robots.txt est inaccessible ou demande un délai trop long.".into()
+            "Le site ne répond pas, ou son robots.txt est illisible ou demande un délai trop long."
+                .into()
         }
         ("tls", Some(origin)) => format!("Le certificat HTTPS de {origin} n’est pas vérifiable."),
         ("tls", None) => "Le certificat HTTPS du site n’est pas vérifiable.".into(),
@@ -49,16 +56,33 @@ fn failure(error: &str, server: Option<&str>) -> String {
     }
 }
 
-/// Paramètres contrôlés. Avec un serveur, les pages gardent l’adresse du site.
-fn config(
-    path: Option<&Path>,
-    args: Option<&Value>,
-) -> Result<(Settings, Url, Option<Links>), String> {
+/// Le site n’a rien laissé lire sans le bon mot de passe.
+fn refusal(start: &Url, links: Option<&Links>, sent: bool) -> String {
+    let contacted = links.map_or(start, |links| &links.server);
+    locked(&contacted.origin().ascii_serialization(), sent)
+}
+
+/// Réglages contrôlés d’une visite. Avec un serveur, les pages gardent l’adresse du site.
+struct Plan {
+    opts: Settings,
+    start: Url,
+    links: Option<Links>,
+    cleaner: Cleaner,
+    /// Page de départ, puis celles de la liste.
+    first: Vec<String>,
+}
+
+/// login accompagne une visite neuve comme une reprise. Il n’est écrit nulle part.
+fn config(path: Option<&Path>, args: Option<&Value>, login: Option<&str>) -> Result<Plan, String> {
     let mut opts = if let Some(args) = args {
         let given = |key: &str| args[2].get(key).filter(|v| !v.is_null());
-        if given("sitemap").is_some_and(|s| !s.is_string())
-            || given("resources").is_some_and(|s| !s.is_boolean())
-        {
+        let flag = |key: &str| given(key).map_or(Ok(false), |v| v.as_bool().ok_or(INVALID));
+        let scope = given("scope").map(Options::deserialize).transpose();
+        let scope = scope.map_err(|_| INVALID_SCOPE)?;
+        if scope.as_ref().is_some_and(|scope| !scope.valid()) {
+            return Err(INVALID_SCOPE.into());
+        }
+        if given("sitemap").is_some_and(|s| !s.is_string()) {
             return Err(INVALID.into());
         }
         let server = given("server").map(Server::deserialize).transpose();
@@ -67,7 +91,11 @@ fn config(
             limit: args[1].as_u64().ok_or(INVALID)? as usize,
             javascript: args[2]["javascript"].as_bool().ok_or(INVALID)?,
             sitemap: args[2]["sitemap"].as_str().map(String::from),
-            resources: args[2]["resources"] == true,
+            resources: flag("resources")?,
+            external: flag("external")?,
+            mobile: flag("mobile")?,
+            login: login.is_some(),
+            scope: scope.filter(|scope| *scope != Options::default()),
             server: server.map_err(|_| INVALID)?,
         }
     } else {
@@ -86,7 +114,40 @@ fn config(
         Some(server) => served(&opts.seed, server).map(|(start, links)| (start, Some(links)))?,
         None => (start_url(&opts.seed)?, None),
     };
+    let scope = opts.scope.clone().unwrap_or_default();
+    let cleaner = Cleaner::new(&scope);
+    let start = cleaner.clean(start);
     opts.seed = start.to_string();
+    if opts.login {
+        let origin = start.origin().ascii_serialization();
+        let (origin, network) = match &opts.server {
+            Some(server) => (&server.origin, server.network),
+            None => (&origin, Network::Public),
+        };
+        let needed = "Ce crawl a besoin de l’identifiant et du mot de passe du site.";
+        check_login(login.ok_or(needed)?, origin, network)?;
+    }
+    let mut first = vec![opts.seed.clone()];
+    if let Some(list) = &scope.list {
+        let folders = Folders::new(&scope, &start);
+        let site = start.origin().ascii_serialization();
+        let mut known = HashSet::from([opts.seed.clone()]);
+        for path in list {
+            let url = web_address(&format!("{site}{path}"))
+                .map(|url| home(links.as_ref(), url))
+                .filter(|url| url.origin() == start.origin())
+                .map(|url| String::from(cleaner.clean(url)))
+                .filter(|url| folders.keep(url, false));
+            first.extend(url.filter(|url| known.insert(url.clone())));
+        }
+    }
+    if first.len() > opts.limit {
+        return Err(format!(
+            "La liste demande {} URL avec la page de départ. Augmente la limite, fixée à {}.",
+            first.len(),
+            opts.limit
+        ));
+    }
     if let Some(raw) = &opts.sitemap {
         let xml = web_address(raw)
             .map(|url| home(links.as_ref(), url))
@@ -94,14 +155,58 @@ fn config(
             .ok_or("Le sitemap doit avoir la même origine que le site.")?;
         opts.sitemap = Some(xml.into());
     }
-    Ok((opts, start, links))
+    Ok(Plan {
+        opts,
+        start,
+        links,
+        cleaner,
+        first,
+    })
+}
+
+/// Réglages d’une visite à venir, contrôlés et écrits comme à son lancement.
+pub(crate) fn settings(args: &Value) -> Result<Settings, String> {
+    config(None, Some(args), None).map(|plan| plan.opts)
+}
+
+/// Pause entre deux requêtes d’un même site.
+struct Pace {
+    delay: Duration,
+    last: Option<Instant>,
+}
+
+impl Pace {
+    /// Sur cet ordinateur, rien à ménager. Un site en ligne reçoit deux requêtes par seconde.
+    fn on(network: Network) -> Self {
+        let delay = if network == Network::Local { 0 } else { 500 };
+        Self {
+            delay: Duration::from_millis(delay),
+            last: None,
+        }
+    }
+
+    fn slow(&mut self, ms: u64) {
+        self.delay = self.delay.max(Duration::from_millis(ms));
+    }
+
+    fn wait(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
+        if let Some(last) = self.last {
+            while let Some(left) = self.delay.checked_sub(last.elapsed()) {
+                if cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                std::thread::sleep(left.min(Duration::from_millis(25)));
+            }
+        }
+        self.last = Some(Instant::now());
+        Ok(())
+    }
 }
 
 struct Transport<'a> {
     read: &'a mut Fetch<'a>,
     cancelled: &'a dyn Fn() -> bool,
-    last: Option<Instant>,
-    delay: Duration,
+    pace: Pace,
     live: bool,
     network: Network,
     stop: Option<&'static str>,
@@ -109,6 +214,8 @@ struct Transport<'a> {
     gone: Option<Url>,
     /// Avec un serveur, les pages gardent l’adresse du site et les requêtes prennent la sienne.
     links: Option<&'a Links>,
+    /// Chaque requête porte un identifiant et un mot de passe.
+    login: bool,
 }
 
 /// Ce que robots.txt permet à cette visite.
@@ -139,18 +246,16 @@ impl<'a> Transport<'a> {
         live: bool,
         network: Network,
     ) -> Self {
-        // Sur cet ordinateur, rien à ménager. Un site en ligne reçoit deux requêtes par seconde.
-        let delay = if network == Network::Local { 0 } else { 500 };
         Self {
             read,
             cancelled,
-            last: None,
-            delay: Duration::from_millis(delay),
+            pace: Pace::on(network),
             live,
             network,
             stop: None,
             gone: None,
             links: None,
+            login: false,
         }
     }
 
@@ -159,15 +264,7 @@ impl<'a> Transport<'a> {
             return Err(Error::Fetch);
         }
         if self.live {
-            if let Some(last) = self.last {
-                while let Some(left) = self.delay.checked_sub(last.elapsed()) {
-                    if (self.cancelled)() {
-                        return Err(Error::Cancelled);
-                    }
-                    std::thread::sleep(left.min(Duration::from_millis(25)));
-                }
-            }
-            self.last = Some(Instant::now());
+            self.pace.wait(self.cancelled)?;
         }
         if (self.cancelled)() {
             return Err(Error::Cancelled);
@@ -209,6 +306,7 @@ impl<'a> Transport<'a> {
         for _ in 0..=5 {
             let reply = self.get(&url, Kind::Resource)?;
             let text = match reply.status {
+                401 => return Err(Error::Locked),
                 404 | 410 => "".into(),
                 200..=299 => decode(&reply.body, "")?,
                 status => {
@@ -224,6 +322,10 @@ impl<'a> Transport<'a> {
             return Ok(Some((Rules::parse(start, &text), report)));
         }
         Ok(None)
+    }
+
+    fn refusal(&self, start: &Url) -> String {
+        refusal(start, self.links, self.login)
     }
 
     /// Les pages restantes attendent une reprise. Elles n’ont pas échoué.
@@ -243,6 +345,7 @@ impl<'a> Transport<'a> {
         let found = match (self.published(start), own) {
             (Ok(found), _) => found,
             (Err(Error::Cancelled), _) => return Err(PAUSED.into()),
+            (Err(Error::Locked), _) => return Err(self.refusal(start)),
             (Err(error @ (Error::Fetch | Error::Tls)), Some(server)) => {
                 return Err(server.silence(error));
             }
@@ -284,7 +387,7 @@ impl<'a> Transport<'a> {
             if delay > 30_000 {
                 return Err(refused());
             }
-            self.delay = self.delay.max(Duration::from_millis(delay));
+            self.pace.slow(delay);
         }
         Ok(robots)
     }
@@ -418,8 +521,9 @@ fn fill(
     html: Option<String>,
     reasons: &mut BTreeSet<String>,
     links: Option<&Links>,
+    cleaner: &Cleaner,
 ) -> Result<Option<Found>, Error> {
-    html.map(|html| html::extract_at(page, &html, reasons, url, links))
+    html.map(|html| html::extract_at(page, &html, reasons, url, links, cleaner))
         .transpose()
         .map_err(|_| Error::Body)
 }
@@ -430,6 +534,7 @@ fn visit(
     client: &mut Transport,
     renderer: Option<&mut Renderer>,
     reasons: &mut BTreeSet<String>,
+    cleaner: &Cleaner,
     first: bool,
 ) -> Result<(Value, Option<Found>), String> {
     let url = Url::parse(&job.url).map_err(|_| INVALID)?;
@@ -456,6 +561,9 @@ fn visit(
     let read = client
         .get(&url, Kind::Html)
         .and_then(|r| receive(&mut page, &url, &r));
+    if first && page["status"] == 401 {
+        return Err(client.refusal(&url));
+    }
     // Vers HTTPS ou vers le site en ligne, cette redirection désigne ici la même page.
     if first && links.is_some() && page["redirect"] == job.url {
         return Err(format!(
@@ -472,7 +580,8 @@ fn visit(
         }
         (read, _) => read,
     };
-    let reason = match html.and_then(|html| fill(&mut page, &url, html, reasons, links)) {
+    let found = html.and_then(|html| fill(&mut page, &url, html, reasons, links, cleaner));
+    let reason = match found {
         Ok(found) => return Ok((page, found)),
         Err(Error::Cancelled) => return Err(PAUSED.into()),
         Err(_) if scripted => "render",
@@ -488,42 +597,74 @@ fn visit(
     Ok((page, None))
 }
 
-fn connect(server: &Server) -> Result<Http, String> {
+fn connect(server: &Server, identity: Identity) -> Result<Http, String> {
     let (_, links) = served(&server.origin, server)?;
-    Http::new(&links.server, server.network)
+    Http::new(&links.server, server.network, identity)
 }
 
-/// program affiche les pages quand le rendu JavaScript est demandé.
+/// program affiche les pages quand le rendu JavaScript est demandé. login porte identifiant:mot de
+/// passe d’un site protégé. Une reprise, sans args, le demande aussi.
 pub fn scan(
     program: &Path,
     path: &Path,
     args: Option<&Value>,
+    login: Option<&str>,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(usize, &str),
 ) -> Result<Value, String> {
     // Une reprise retrouve son serveur dans les réglages, sans relire la page de départ.
     let prepared = args.map(|args| {
         let find = |host: &str| lookup(host, cancelled);
+        // Ce premier contact cherche l’adresse publique du serveur. Il n’a pas besoin d’un téléphone.
+        let identity = Identity {
+            mobile: false,
+            login,
+        };
         start::prepare(args, &find, |server, url| {
-            let http = connect(&server)?;
+            let http = connect(&server, identity)?;
             let read = &mut |url: &Url, kind: Kind| http.get(url, kind, cancelled);
-            start::open(server, url, cancelled, read)
+            start::open(server, url, login, cancelled, read)
         })
     });
     if cancelled() {
         return Err(PAUSED.into());
     }
     let prepared = prepared.transpose()?;
-    let (opts, start, links) = config(Some(path), prepared.as_ref())?;
-    let http = match &opts.server {
-        Some(server) => connect(server)?,
-        None => Http::new(&start, Network::Public)?,
+    launch(program, path, prepared.as_ref(), login, cancelled, progress)
+}
+
+/// Visite planifiée. Personne ne la suit, elle reste donc sur Internet. Un nom qui mène à un réseau
+/// privé n’est pas pris pour un serveur de la personne.
+pub fn planned(
+    program: &Path,
+    path: &Path,
+    args: &Value,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(usize, &str),
+) -> Result<Value, String> {
+    launch(program, path, Some(args), None, cancelled, progress)
+}
+
+fn launch(
+    program: &Path,
+    path: &Path,
+    args: Option<&Value>,
+    login: Option<&str>,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(usize, &str),
+) -> Result<Value, String> {
+    let plan = config(Some(path), args, login)?;
+    let identity = Identity {
+        mobile: plan.opts.mobile,
+        login: login.filter(|_| plan.opts.login),
+    };
+    let http = match &plan.opts.server {
+        Some(server) => connect(server, identity)?,
+        None => Http::new(&plan.start, Network::Public, identity)?,
     };
     run(
         JobConfig {
-            opts,
-            start,
-            links,
+            plan,
             program,
             path: Some(path),
             resume: args.is_none(),
@@ -540,6 +681,7 @@ pub fn simulate(
     program: &Path,
     path: Option<&Path>,
     args: Option<&Value>,
+    login: Option<&str>,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(usize, &str),
     read: &mut Fetch,
@@ -550,16 +692,13 @@ pub fn simulate(
             return Ok(args.clone());
         }
         start::prepare(args, &|_| Err(Error::Fetch), |server, url| {
-            start::open(server, url, cancelled, read)
+            start::open(server, url, login, cancelled, read)
         })
     });
     let prepared = prepared.transpose()?;
-    let (opts, start, links) = config(path, prepared.as_ref())?;
     run(
         JobConfig {
-            opts,
-            start,
-            links,
+            plan: config(path, prepared.as_ref(), login)?,
             program,
             path,
             resume: args.is_none(),
@@ -572,9 +711,7 @@ pub fn simulate(
 }
 
 struct JobConfig<'a> {
-    opts: Settings,
-    start: Url,
-    links: Option<Links>,
+    plan: Plan,
     program: &'a Path,
     path: Option<&'a Path>,
     resume: bool,
@@ -587,25 +724,49 @@ fn run(
     read: &mut Fetch,
     live: bool,
 ) -> Result<Value, String> {
+    let fresh = config.path.filter(|_| !config.resume);
+    let plan = &config.plan;
+    let refused = refusal(&plan.start, plan.links.as_ref(), plan.opts.login);
+    let result = follow(config, cancelled, progress, read, live);
+    // Rien n’a été lu. La visite recommencera avec un identifiant, elle n’attend pas une reprise.
+    if let Some(path) = fresh.filter(|_| result.as_ref().is_err_and(|error| *error == refused)) {
+        clear(path)?;
+    }
+    result
+}
+
+fn follow(
+    config: JobConfig,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(usize, &str),
+    read: &mut Fetch,
+    live: bool,
+) -> Result<Value, String> {
     if cancelled() {
         return Err(PAUSED.into());
     }
     let JobConfig {
-        opts,
-        start,
-        links,
+        plan,
         program,
         path,
         resume,
     } = config;
-    let render = || Renderer::start(program, cancelled);
+    let Plan {
+        opts,
+        start,
+        links,
+        cleaner,
+        first,
+    } = plan;
+    let given = first.len() - 1;
+    let render = || Renderer::start(program, opts.mobile, cancelled);
     // Avant le point de reprise. Une visite neuve refusée n’en laisse pas.
     let mut renderer = (opts.javascript && !resume).then(render).transpose()?;
     let (mut db, saved) = if let Some(path) = path {
-        let (db, saved) = Checkpoint::open(path, &opts, resume)?;
+        let (db, saved) = Checkpoint::open(path, &opts, (!resume).then_some(first))?;
         (Some(db), saved)
     } else {
-        (None, Restore::fresh(&opts))
+        (None, Restore::fresh(first))
     };
     let Restore {
         mut pages,
@@ -614,8 +775,10 @@ fn run(
         mut bytes,
         spent,
         mut sitemap,
+        started,
         finished,
     } = saved;
+    let scope = opts.scope.clone().unwrap_or_default();
     let mut queue = State::restore(
         opts.seed.clone(),
         opts.limit,
@@ -623,17 +786,27 @@ fn run(
         pages.len(),
         spent,
         opts.sitemap.is_some() && sitemap.is_none(),
-    )?;
+    )?
+    .choose(Folders::new(&scope, &start), scope.list.is_some());
+    for page in &pages {
+        let [url, redirect] = ["url", "redirect"].map(|key| page[key].as_str().unwrap_or_default());
+        queue.arrive(url, redirect);
+    }
+    let mut prosed: usize = pages.iter().map(prose::size).sum();
     let server = opts.server.as_ref();
     // L’adresse vraiment demandée. Celle du site ferait croire à une visite en ligne.
     let progress = &mut |total: usize, url: &str| {
-        let page = links.as_ref().zip(Url::parse(url).ok());
-        let asked = page.and_then(|(links, url)| links.address(&url));
+        let page = Url::parse(url)
+            .ok()
+            .filter(|page| page.origin() == start.origin());
+        let asked = links.as_ref().zip(page);
+        let asked = asked.and_then(|(links, page)| links.address(&page));
         progress(total, asked.as_ref().map_or(url, Url::as_str));
     };
     let network = server.map_or(Network::Public, |server| server.network);
     let mut client = Transport::new(read, cancelled, live, network);
     client.links = links.as_ref();
+    client.login = opts.login;
     let complete = queue.next().is_none() && (opts.sitemap.is_none() || sitemap.is_some());
     if finished.is_none()
         && !complete
@@ -648,8 +821,11 @@ fn run(
         let scope = sitemap::Scope {
             rules: &robots.rules,
             server: links.as_ref(),
+            cleaner: &cleaner,
         };
         let mut resources = opts.resources.then(|| Resources::restore(&pages));
+        let outbound = opts.external.then(|| Outbound::restore(&pages, live));
+        let mut outbound = outbound.transpose()?;
         loop {
             if cancelled() {
                 return Err(PAUSED.into());
@@ -682,14 +858,26 @@ fn run(
                 continue;
             };
             let first = pages.is_empty();
-            let renderer = renderer.as_mut();
-            let visited = visit(job, &robots, &mut client, renderer, &mut reasons, first);
+            let visited = visit(
+                job,
+                &robots,
+                &mut client,
+                renderer.as_mut(),
+                &mut reasons,
+                &cleaner,
+                first,
+            );
             client.check_presence(server)?;
             let (mut page, found) = visited?;
-            if let Some((resources, found)) = resources.as_mut().zip(found) {
+            if let Some(found) = found {
                 let visiting = &mut |url: &str| progress(pages.len(), url);
-                resources.check(&mut page, found, &robots, &mut client, visiting)?;
-                client.check_presence(server)?;
+                if let Some(resources) = resources.as_mut() {
+                    resources.check(&mut page, &found, &robots, &mut client, visiting)?;
+                    client.check_presence(server)?;
+                }
+                if let Some(outbound) = outbound.as_mut() {
+                    outbound.check(&mut page, &found.outbound, &start, &mut client, visiting)?;
+                }
             }
             if let Some(stop) = client.stop {
                 reasons.insert(stop.into());
@@ -703,8 +891,10 @@ fn run(
                 }
                 reasons.insert("link-budget".into());
             }
+            prosed = prose::fit(&mut page, prosed);
             let raw = page.to_string();
-            bytes += raw.len();
+            // Les relevés de mots ont leur propre place. La visite va aussi loin que sans eux.
+            bytes += raw.len() - prose::size(&page);
             if bytes > MAX_BYTES {
                 reasons.insert("storage-budget".into());
                 break;
@@ -729,8 +919,7 @@ fn run(
     if cancelled() {
         return Err(PAUSED.into());
     }
-    let created =
-        finished.unwrap_or_else(|| Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true));
+    let created = finished.unwrap_or_else(now);
     if let Some(db) = db {
         db.finish(&created, &reasons)?
     }
@@ -738,6 +927,19 @@ fn run(
         "seed": opts.seed, "limit": opts.limit, "rulesVersion": VERSION,
         "javascript": opts.javascript, "truncated": !reasons.is_empty(), "reasons": reasons, "created": created
     });
+    if let Some(started) = started {
+        data["started"] = started.into();
+    }
+    if opts.mobile {
+        data["mobile"] = true.into();
+    }
+    if opts.scope.is_some() {
+        data["scope"] = json!(scope);
+        // Le nombre suffit à l’audit. Les adresses y suivent déjà la page de départ.
+        if scope.list.is_some() {
+            data["scope"]["list"] = given.into();
+        }
+    }
     data["pages"] = Value::Array(pages);
     if let Some(xml) = sitemap {
         data["sitemap"] = xml
@@ -767,7 +969,8 @@ mod tests {
         progress: &mut dyn FnMut(usize, &str),
         read: &mut Fetch,
     ) -> Result<Value, String> {
-        super::simulate(Path::new("/absent"), path, args, cancelled, progress, read)
+        let program = Path::new("/absent");
+        super::simulate(program, path, args, None, cancelled, progress, read)
     }
     pub(super) fn reply(status: u16, text: &str) -> Reply {
         Reply {
@@ -782,7 +985,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "sillage-crawl-{}-{}-{}",
             std::process::id(),
-            Utc::now().timestamp_micros(),
+            chrono::Utc::now().timestamp_micros(),
             ID.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&dir).unwrap();
@@ -799,6 +1002,10 @@ mod tests {
                 json!([SEED, 3, {}]),
                 json!([SEED,3,{"javascript":false,"sitemap":"https://else.test/map.xml"}]),
                 json!([SEED,3,{"javascript":false,"resources":"oui"}]),
+                json!([SEED,3,{"javascript":false,"external":"oui"}]),
+                json!([SEED,3,{"javascript":false,"mobile":1}]),
+                json!([SEED,3,{"javascript":false,"scope":{"only":["blog"]}}]),
+                json!([SEED,3,{"javascript":false,"scope":{"autre":["/a"]}}]),
                 json!(["http://169.254.169.254/",10,{"javascript":false}]),
                 json!([SEED,10,{"javascript":false,"server":"http://10.0.0.5/fr"}]),
                 json!([SEED,10,{"javascript":false,"server":{"origin":"http://10.0.0.5","network":"local"}}]),
@@ -814,6 +1021,256 @@ mod tests {
                 assert!(!path.exists());
             }
         });
+    }
+
+    fn moved(to: &str) -> Reply {
+        let mut reply = reply(301, "");
+        reply.headers.insert("location".into(), to.into());
+        reply
+    }
+
+    fn urlset(paths: &[&str]) -> Reply {
+        let entries = paths
+            .iter()
+            .map(|path| format!("<url><loc>https://site.test{path}</loc></url>"));
+        reply(
+            200,
+            &format!("<urlset>{}</urlset>", entries.collect::<String>()),
+        )
+    }
+
+    /// Une visite de 30 URL au plus et les chemins demandés. Une adresse inconnue répond 404.
+    fn explore(
+        path: Option<&Path>,
+        args: Option<&Value>,
+        cancelled: &dyn Fn() -> bool,
+        routes: &[(&str, Reply)],
+    ) -> (Result<Value, String>, Vec<String>) {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let read = &mut |url: &Url, _: Kind| {
+            let asked = url[url::Position::BeforePath..].to_owned();
+            let found = routes.iter().find(|(path, _)| *path == asked);
+            calls.borrow_mut().push(asked);
+            Ok(found.map_or_else(|| reply(404, ""), |(_, reply)| reply.clone()))
+        };
+        let result = simulate(path, args, cancelled, &mut |_, _| {}, read);
+        (result, calls.into_inner())
+    }
+
+    fn scoped(limit: usize, scope: Value) -> Value {
+        json!([SEED, limit, {"javascript": false, "scope": scope}])
+    }
+
+    fn paths(crawl: &Value) -> Vec<&str> {
+        let pages = crawl["pages"].as_array().unwrap().iter();
+        pages
+            .map(|page| &page["url"].as_str().unwrap()[SEED.len() - 1..])
+            .collect()
+    }
+
+    #[test]
+    fn a_list_is_read_with_its_redirects_and_no_link() {
+        let routes = [
+            ("/", reply(200, "<a href='/lien'></a>")),
+            ("/a", reply(200, "<a href='/b'></a><a href='/lien'></a>")),
+            ("/b", moved("/c")),
+            ("/c", reply(200, "<a href='/lien'></a>")),
+            ("/plan.xml", urlset(&["/a", "/oubli"])),
+        ];
+        let mut args = scoped(30, json!({"list": ["/a", "/b", "/", "/a"]}));
+        args[2]["sitemap"] = json!("https://site.test/plan.xml");
+        let (crawl, calls) = explore(None, Some(&args), &|| false, &routes);
+        let crawl = crawl.unwrap();
+        assert_eq!(calls, ["/robots.txt", "/", "/a", "/b", "/c", "/plan.xml"]);
+        let depths: Vec<_> = (0..4).map(|i| crawl["pages"][i]["depth"].clone()).collect();
+        assert_eq!(depths, [0, 0, 0, 1]);
+        assert_eq!(crawl["scope"], json!({"list": 2}));
+        assert_eq!(crawl["sitemap"]["urls"].as_array().unwrap().len(), 2);
+        assert_eq!(crawl["truncated"], false);
+        let args = scoped(2, json!({"list": ["/a", "/b"]}));
+        let (refused, calls) = explore(None, Some(&args), &|| false, &routes);
+        let message =
+            "La liste demande 3 URL avec la page de départ. Augmente la limite, fixée à 2.";
+        assert_eq!((refused.unwrap_err().as_str(), calls.len()), (message, 0));
+    }
+
+    #[test]
+    fn a_visit_stays_in_its_folders_whatever_leads_out_of_them() {
+        let routes = [
+            ("/", moved("/fr/")),
+            (
+                "/fr/",
+                reply(200, "<a href='/blog/a'></a><a href='/contact'></a>"),
+            ),
+            (
+                "/blog/a",
+                reply(
+                    200,
+                    "<a href='/blog/b'></a><a href='/blog/prive'></a><a href='/blog/sortie'></a>",
+                ),
+            ),
+            ("/blog/b", reply(200, "<a href='/fr/'></a>")),
+            ("/blog/sortie", moved("/contact")),
+            ("/plan.xml", urlset(&["/contact", "/blog/c"])),
+        ];
+        let scope = json!({"only": ["/blog/"], "exclude": ["/blog/prive"]});
+        let mut args = scoped(6, scope.clone());
+        args[2]["sitemap"] = json!("https://site.test/plan.xml");
+        let (crawl, calls) = explore(None, Some(&args), &|| false, &routes);
+        let crawl = crawl.unwrap();
+        let expected = [
+            "/robots.txt",
+            "/",
+            "/fr/",
+            "/blog/a",
+            "/blog/b",
+            "/blog/sortie",
+            "/plan.xml",
+            "/blog/c",
+        ];
+        assert_eq!(calls, expected);
+        // Une adresse écartée ne prend pas de place dans la limite.
+        assert_eq!(crawl["reasons"], json!([]));
+        assert_eq!(crawl["scope"], scope);
+        // Un départ écarté reste lu. Ses redirections ne mènent pas dans un dossier exclu.
+        let args = scoped(30, json!({"exclude": ["/fr/", "/$"]}));
+        let (closed, _) = explore(None, Some(&args), &|| false, &routes);
+        assert_eq!(paths(&closed.unwrap()), ["/"]);
+    }
+
+    #[test]
+    fn ignored_parameters_leave_one_address_for_each_page() {
+        let html = "<a href='/a?utm_source=x'></a><a href='/a'></a><a href='/a?p=2&utm_medium=y'></a><a href='/go'></a>";
+        let routes = [
+            ("/", reply(200, html)),
+            ("/a", reply(200, "")),
+            ("/a?p=2", reply(200, "")),
+            ("/go", moved("/a?utm_source=go")),
+            ("/a?utm_source=go", reply(200, "")),
+            ("/plan.xml", urlset(&["/a?utm_campaign=z"])),
+        ];
+        let mut args = scoped(30, json!({"ignore": ["utm_*"]}));
+        args[0] = json!(format!("{SEED}?utm_source=mail"));
+        args[2]["sitemap"] = json!("https://site.test/plan.xml");
+        let (crawl, _) = explore(None, Some(&args), &|| false, &routes);
+        let crawl = crawl.unwrap();
+        // Le site choisit lui-même la destination de ses redirections.
+        let expected = ["/", "/a", "/a?p=2", "/go", "/a?utm_source=go"];
+        assert_eq!(
+            (crawl["seed"].as_str(), paths(&crawl)),
+            (Some(SEED), expected.into())
+        );
+        assert_eq!(crawl["sitemap"]["urls"], json!([format!("{SEED}a")]));
+    }
+
+    #[test]
+    fn a_paused_list_resumes_with_its_remaining_addresses() {
+        temp(|path| {
+            let routes = ["/", "/a", "/b"].map(|path| (path, reply(200, "")));
+            let scope = json!({"list": ["/a", "/b"], "ignore": ["x"]});
+            let mut args = scoped(10, scope.clone());
+            args[2]["mobile"] = json!(true);
+            let stop = || path.exists() && pending(path).unwrap()["total"] == 1;
+            let (paused, calls) = explore(Some(path), Some(&args), &stop, &routes);
+            assert_eq!(paused.unwrap_err(), PAUSED);
+            assert_eq!(calls, ["/robots.txt", "/"]);
+            let saved = pending(path).unwrap();
+            assert_eq!((&saved["scope"], &saved["mobile"]), (&scope, &json!(true)));
+            let (crawl, calls) = explore(Some(path), None, &|| false, &routes);
+            let crawl = crawl.unwrap();
+            assert_eq!(calls, ["/robots.txt", "/a", "/b"]);
+            assert_eq!(crawl["scope"], json!({"list": 2, "ignore": ["x"]}));
+            assert_eq!(crawl["mobile"], true);
+        });
+    }
+
+    #[test]
+    fn a_login_is_required_again_to_resume_and_never_written() {
+        const LOGIN: &str = "été:mot de:passe";
+        temp(|path| {
+            let run = |args: Option<&Value>, login: Option<&str>, stop: &dyn Fn() -> bool| {
+                let read = &mut |url: &Url, _: Kind| {
+                    Ok(match url.path() {
+                        "/robots.txt" => reply(404, ""),
+                        "/" => reply(200, "<a href='/a'></a>"),
+                        _ => reply(200, ""),
+                    })
+                };
+                let program = Path::new("/absent");
+                super::simulate(program, Some(path), args, login, stop, &mut |_, _| {}, read)
+            };
+            let half = || path.exists() && pending(path).unwrap()["total"] == 1;
+            let paused = run(Some(&args()), Some(LOGIN), &half);
+            assert_eq!(paused.unwrap_err(), PAUSED);
+            assert_eq!(pending(path).unwrap()["login"], true);
+            let folder = path.parent().unwrap();
+            for file in fs::read_dir(folder).unwrap() {
+                let bytes = fs::read(file.unwrap().path()).unwrap();
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(!text.contains("passe") && !text.contains("été"));
+            }
+            let needed = "Ce crawl a besoin de l’identifiant et du mot de passe du site.";
+            assert_eq!(run(None, None, &|| false).unwrap_err(), needed);
+            // Un autre mot de passe à la reprise laisse les pages déjà lues.
+            let closed = &mut |_: &Url, _: Kind| Ok(reply(401, ""));
+            let (program, silent) = (Path::new("/absent"), &mut |_: usize, _: &str| {});
+            let other = Some("a:b");
+            let refused =
+                super::simulate(program, Some(path), None, other, &|| false, silent, closed);
+            let refused = refused.unwrap_err();
+            assert!(refused.contains("refuse cet identifiant"), "{refused}");
+            assert_eq!(pending(path).unwrap()["total"], 1);
+            let crawl = run(None, Some(LOGIN), &|| false).unwrap();
+            assert_eq!(paths(&crawl), ["/", "/a"]);
+            assert!(!crawl.to_string().contains("passe"));
+        });
+        let visit = |seed: &str, login: Option<&str>, robots: u16| {
+            let args = json!([seed, 10, {"javascript": false}]);
+            let read = &mut |url: &Url, _: Kind| {
+                let status = if url.path() == "/robots.txt" {
+                    robots
+                } else {
+                    401
+                };
+                Ok(reply(status, ""))
+            };
+            let program = Path::new("/absent");
+            let mut result = Ok(Value::Null);
+            temp(|path| {
+                let progress = &mut |_: usize, _: &str| {};
+                let args = Some(&args);
+                result =
+                    super::simulate(program, Some(path), args, login, &|| false, progress, read);
+                // Un crawl en pause empêcherait de recommencer avec le bon mot de passe.
+                assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 0);
+            });
+            result
+        };
+        // Un mot de passe ne part jamais en clair sur Internet.
+        for (seed, login, robots, message) in [
+            ("http://site.test/", Some("a:b"), 401, "n’est pas en HTTPS"),
+            (SEED, Some("a:b"), 401, "refuse cet identifiant"),
+            (SEED, None, 401, "https://site.test demande un mot de passe"),
+            // robots.txt ouvert, page de départ fermée. Aucun audit d’une seule page 401.
+            (SEED, None, 200, "https://site.test demande un mot de passe"),
+            (SEED, Some("a"), 200, "un identifiant et un mot de passe"),
+            (
+                SEED,
+                Some("a:b\r\nX: y"),
+                200,
+                "un identifiant et un mot de passe",
+            ),
+        ] {
+            let error = visit(seed, login, robots).unwrap_err();
+            assert!(error.contains(message), "{error}");
+        }
+        // Une autre page fermée reste un constat ordinaire.
+        let routes = [
+            ("/", reply(200, "<a href='/compte'></a>")),
+            ("/compte", reply(401, "")),
+        ];
+        let (crawl, _) = explore(None, Some(&args()), &|| false, &routes);
+        assert_eq!(crawl.unwrap()["pages"][1]["status"], 401);
     }
 
     #[test]
@@ -1274,6 +1731,37 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_visit_keeps_its_first_start_without_inventing_one() {
+        for known in [true, false] {
+            temp(|path| {
+                let stop = Cell::new(false);
+                let read = &mut |_: &Url, _: Kind| Ok(reply(200, "<a href='/second'>x</a>"));
+                let pause = &mut |_: usize, _: &str| stop.set(true);
+                let paused = simulate(Some(path), Some(&args()), &|| stop.get(), pause, read);
+                assert_eq!(paused.unwrap_err(), PAUSED);
+                let db = rusqlite::Connection::open(path).unwrap();
+                let started: String = db
+                    .query_row("SELECT started FROM session", [], |row| row.get(0))
+                    .unwrap();
+                // Une version plus ancienne n’a pas cette colonne.
+                if !known {
+                    db.execute_batch("ALTER TABLE session DROP COLUMN started")
+                        .unwrap();
+                }
+                drop(db);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                let mut resume =
+                    || simulate(Some(path), None, &|| false, &mut |_, _| {}, read).unwrap();
+                let data = resume();
+                let expected = known.then(|| json!(started));
+                assert_eq!(data.get("started"), expected.as_ref());
+                assert!(data["created"].as_str().unwrap() > started.as_str());
+                assert_eq!(resume(), data);
+            });
+        }
+    }
+
+    #[test]
     fn a_checkpoint_from_another_version_can_only_be_deleted() {
         temp(|path| {
             let stop = Cell::new(false);
@@ -1383,7 +1871,7 @@ mod tests {
         let mut client = Transport::new(&mut read, &stop, true, Network::Public);
         let robots = client.robots(&start, None).unwrap();
         assert_eq!(robots.site.unwrap()["robots"], 200);
-        assert_eq!(client.delay, Duration::from_secs(2));
+        assert_eq!(client.pace.delay, Duration::from_secs(2));
         cancel.set(true);
         assert_eq!(
             client.get(&start, Kind::Html).unwrap_err(),

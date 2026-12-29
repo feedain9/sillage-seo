@@ -45,7 +45,7 @@ test('Les visites d’agents qui se suivent sur un même site forment un groupe'
 test('La référence est le site en ligne, puis un audit assez large, puis le plus récent', () => {
   const [near, far] = ['http://localhost:3000', 'http://localhost:4000']
   const short = { total: 5 }
-  const pick = (others: { total: number; server?: string }[], server?: string) => {
+  const pick = (others: { total: number; server?: string; list?: boolean }[], server?: string) => {
     const found = pickReference(others, { total: 20, server })
     return found && others.indexOf(found)
   }
@@ -55,6 +55,10 @@ test('La référence est le site en ligne, puis un audit assez large, puis le pl
   // La moitié des pages suffit. Un site qui a grandi garde sa dernière visite.
   assert.equal(pick([{ total: 10 }, { total: 20 }]), 0)
   assert.equal(pick([short, { total: 9 }]), 0)
+  // Une liste n’a suivi aucun lien, même si elle compte autant de pages.
+  const list = { total: 20, list: true }
+  assert.equal(pick([list, { total: 20 }]), 1)
+  assert.equal(pick([list, short]), 0)
   // Faute de mieux, une visite courte du site en ligne vaut plus qu’un serveur.
   assert.equal(pick([{ total: 20, server: near }, short], near), 1)
   assert.equal(pick([{ total: 20, server: far }, short, { total: 20, server: near }], near), 1)
@@ -82,7 +86,14 @@ test('La référence est le site en ligne, puis un audit assez large, puis le pl
 test('La vérification d’un agent ne remplace pas un audit plus parlant', () => {
   const [server, agent] = ['http://localhost:3000', 'Codex']
   const [seed, other] = ['https://exemple.test/', 'https://autre.test/']
-  type Saved = { total: number; seed?: string; partial?: boolean; server?: string; agent?: string }
+  type Saved = {
+    total: number
+    seed?: string
+    partial?: boolean
+    server?: string
+    agent?: string
+    list?: boolean
+  }
   const pick = (visits: Saved[], allowed?: number) => {
     const entries = visits.map((visit) => ({ seed, ...visit }))
     return entries.indexOf(latest(entries, allowed)!)
@@ -95,6 +106,13 @@ test('La vérification d’un agent ne remplace pas un audit plus parlant', () =
   assert.equal(pick([{ total: 100, server, agent }, own]), 1)
   assert.equal(pick([{ total: 100, agent }, own]), 0)
   assert.equal(pick([cut(50, agent), own]), 0)
+  // Relire presque toutes les pages d’un petit site, sans leurs liens, ne l’explore pas.
+  const some = (total: number, by?: string) => ({ ...cut(total, by), list: true })
+  assert.equal(pick([some(90, agent), own]), 1)
+  assert.equal(pick([some(9, agent), some(9, agent)]), 0)
+  assert.equal(pick([some(9, agent), some(9)]), 0)
+  assert.equal(pick([cut(9, agent), some(9, agent)]), 0)
+  assert.equal(pick([some(3), own]), 0)
   // Le site a rétréci. Une page sans lien vers les autres ne dit rien de tel.
   assert.equal(pick([{ total: 40, agent }, own]), 0)
   assert.equal(pick([{ total: 1, agent, seed: seed + 'offre' }, own]), 1)

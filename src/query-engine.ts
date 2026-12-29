@@ -6,7 +6,8 @@ import { graphIndex, insights } from './insights.ts'
 import { httpFields, technicalFields } from './technical-collect.ts'
 import { judgedResources } from './technical-resources.ts'
 import { canonicalElsewhere, serverNotes } from './technical-server.ts'
-import type { Crawl, Page } from './types.ts'
+import type { Crawl, Page, PageLink } from './types.ts'
+import { scopeNotes } from './scope.ts'
 import { mapping } from './urls.ts'
 
 const extraLabels = {
@@ -154,6 +155,8 @@ function trim(value: string, limit = 512) {
 function finding(code: Issue) {
   return { code, label: queryLabels[code], recommendation: advice[code] }
 }
+const unlinked =
+  'Cette visite ne suivait pas tous les liens du site. Elle ne peut pas dire quelles pages n’en reçoivent aucun.'
 
 /** Index partagé par les outils et le chat. Les identifiants sont locaux à une capture. */
 export function createQuery(data: Crawl, includeQuery = false) {
@@ -199,6 +202,7 @@ export function createQuery(data: Crawl, includeQuery = false) {
     includeQuery ? value : value.replace(/(?:https?:\/\/|\/)\S+/giu, urlOf)
   const excerpt = (value: string, n?: number) => trim(visible(value), n)
   const { server } = data
+  const notes = scopeNotes(data, !includeQuery)
   const { home } = mapping(new URL(data.seed).origin, server)
   const meta = {
     seed: urlOf(data.seed),
@@ -207,6 +211,7 @@ export function createQuery(data: Crawl, includeQuery = false) {
     partial,
     redacted: !includeQuery,
     coverage: partialReasons(data),
+    ...(notes.length ? { scope: notes } : {}),
   }
   function locate(value: string) {
     if (/^p[1-9]\d*$/.test(value)) {
@@ -244,6 +249,10 @@ export function createQuery(data: Crawl, includeQuery = false) {
       for (const position of page.resources?.used ?? []) resources[position]?.pages.push(page.url)
     return resources
   }
+  let outbound: PageLink[] | undefined
+  /** Liens contrôlés vers d’autres sites. Les pages les désignent par leur position. */
+  const outboundList = () => (outbound ??= data.pages.flatMap((page) => page.outbound?.checked ?? []))
+  const outboundRow = ({ url, status, error }: PageLink) => ({ url: urlOf(url), status, error })
   const problems = ({ verdicts }: Resource) =>
     verdicts.filter(([, failed]) => failed).map(([code]) => code)
   function resourceRow(entry: Resource) {
@@ -291,16 +300,25 @@ export function createQuery(data: Crawl, includeQuery = false) {
     }
     const s = report.sitemap
     const checked = data.pages.flatMap((p) => p.resources ?? [])
+    const controls = data.pages.flatMap((p) => p.outbound ?? [])
     return {
       ...meta,
       ...(server ? { notes: serverNotes(data) } : {}),
       javascript: !!data.javascript,
+      mobile: !!data.mobile,
       resources: checked.length
         ? {
             checked: resourceList().length,
             withProblems: resourceList().filter((entry) => problems(entry).length).length,
             pagesWithUnchecked: checked.filter((r) => r.unchecked > 0).length,
             pagesWithExternal: checked.filter((r) => r.external > 0).length,
+          }
+        : null,
+      externalLinks: controls.length
+        ? {
+            checked: outboundList().length,
+            unverified: outboundList().filter((link) => link.status === null).length,
+            pagesWithUnchecked: controls.filter((o) => o.unchecked > 0).length,
           }
         : null,
       pages: data.pages.length,
@@ -314,7 +332,7 @@ export function createQuery(data: Crawl, includeQuery = false) {
       sitemap: s && {
         total: s.total,
         covered: s.covered,
-        orphans: s.orphans.length,
+        orphans: s.orphans?.length ?? null,
         unverified: s.unverified.length,
         outside: s.outside.length,
         issues: s.issues.length,
@@ -347,6 +365,7 @@ export function createQuery(data: Crawl, includeQuery = false) {
       (q.inSitemap !== undefined || used.some((key) => key === 'orphan' || key === 'outsideSitemap'))
     )
       throw new Error('Aucun sitemap disponible pour ce crawl.')
+    if (sitemap && !report.sitemap?.orphans && used.includes('orphan')) throw new Error(unlinked)
     if (!report.hashed && used.includes('duplicateContent'))
       throw new Error('Aucune empreinte de texte disponible pour ce crawl.')
     const matches = data.pages.filter((p) => {
@@ -448,6 +467,18 @@ export function createQuery(data: Crawl, includeQuery = false) {
             problems: faulty.slice(0, 10).map(resourceRow),
           }
         : null,
+      externalLinks: page.outbound
+        ? {
+            checked: page.outbound.used.length,
+            unchecked: page.outbound.unchecked,
+            links: page.outbound.used
+              .flatMap((position) => outboundList()[position] ?? [])
+              // Les réponses normales n’apprennent rien.
+              .filter(({ status }) => status === null || status >= 300)
+              .slice(0, 10)
+              .map(outboundRow),
+          }
+        : null,
       ...(site
         ? { robotsTxt: { status: site.robots, invalid: site.invalid, sitemaps: site.sitemaps } }
         : {}),
@@ -534,10 +565,12 @@ export function createQuery(data: Crawl, includeQuery = false) {
       }
     }
     if (!report.sitemap) throw new Error('Aucun sitemap disponible pour ce crawl.')
+    const urls = report.sitemap[section]
+    if (!urls) throw new Error(unlinked)
     return {
       ...meta,
       section,
-      ...paginate(report.sitemap[section], q, (value) =>
+      ...paginate(urls, q, (value) =>
         section === 'errors' ? { error: excerpt(value) } : reference(value),
       ),
     }
@@ -577,6 +610,7 @@ export function createQuery(data: Crawl, includeQuery = false) {
     graph,
     partial,
     reference,
+    excerpt,
     meta,
   }
 }

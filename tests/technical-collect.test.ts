@@ -5,8 +5,11 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { gzipSync } from 'node:zlib'
+import robotsParser from 'robots-parser'
 import { pending } from '../src/checkpoint.ts'
 import { crawlWithTransport, robotsReport, type Transport } from '../src/crawler.ts'
+import { botRules } from '../src/geo-collect.ts'
+import { code, fitProse, maxProse, prose, proseBudget } from '../src/prose.ts'
 import { distance, fingerprint, neighbours } from '../src/similarity.ts'
 import { isCrawl } from '../src/snapshot.ts'
 import { technicalAudit } from '../src/technical-audit.ts'
@@ -52,6 +55,12 @@ test('chaque cas du jeu commun donne les mêmes relevés dans les deux moteurs',
   }
   for (const { text, invalid, sitemaps } of fixture.robots)
     assert.deepEqual(robotsReport(200, text), { robots: 200, invalid, sitemaps })
+  for (const { text, path, refused } of fixture.bots) {
+    const rules = robotsParser(seed + 'robots.txt', text)
+    const bots = Object.entries(botRules(rules, new URL(path, seed).href))
+    const found = bots.flatMap(([agent, rule]) => (rule!.allowed ? [] : [[agent, rule!.line]]))
+    assert.deepEqual(Object.fromEntries(found), refused, text + path)
+  }
 })
 
 test('l’empreinte rapproche deux textes presque identiques et ignore la navigation', async () => {
@@ -67,6 +76,32 @@ test('l’empreinte rapproche deux textes presque identiques et ignore la naviga
   assert.equal(page.pages[0].similarity, expected.base)
   assert.doesNotMatch(JSON.stringify(page), /chêne massif/)
   assert.equal((await parse('<p>' + short + '</p>')).pages[0].similarity, '')
+})
+
+test('chaque page garde les mots de son texte courant sous une forme commune aux deux moteurs', async () => {
+  const written = (lines: string[]) => lines.map((line) => line.split(' ').map(code).join('')).join('.')
+  for (const [word, expected] of Object.entries(fixture.prose.codes)) assert.equal(code(word), expected)
+  for (const { name, html, words } of fixture.prose.cases) {
+    const data = await parse(html, seed, 1)
+    assert.equal(data.pages[0].prose, written(words), name)
+    assert.ok(isCrawl(data), name)
+  }
+  assert.equal((await parse('')).pages[0].prose, '')
+  // Une page très longue garde le début de son texte, même sans la moindre ponctuation.
+  assert.equal(prose('mot '.repeat(maxProse + 500)).length, 4 * maxProse)
+  const pairs = prose('deux mots. '.repeat(maxProse))
+  assert.equal(pairs.split('.').length, maxProse / 2)
+  assert.ok(isCrawl({ ...(await parse('')), pages: [{ ...(await parse('')).pages[0], prose: pairs }] }))
+  assert.equal(prose('un. '.repeat(3) + 'mot '.repeat(maxProse - 1) + '. deux mots').length, 7996)
+})
+
+test('les relevés de mots ont leur propre place, puis manquent sans raccourcir la visite', () => {
+  const page = { prose: 'a'.repeat(8) }
+  assert.equal(fitProse(page, proseBudget - 8), proseBudget)
+  assert.ok(page.prose)
+  assert.equal(fitProse(page, proseBudget - 7), proseBudget - 7)
+  assert.ok(!('prose' in page))
+  assert.equal(fitProse(page, 12), 12)
 })
 
 test('un texte proche d’un seul autre est signalé quel que soit l’ordre de la visite', () => {
@@ -396,7 +431,7 @@ test('la limite fait état des variantes non conservées, sans les qualifier de 
 test('les anciennes captures restent lisibles et les signaux importés sont bornés et validés', async () => {
   const data = await parse(fixture.markup.join(''))
   const page = data.pages[0]
-  const signals = ['technical', 'http', 'similarity', 'searchBlocked', 'site'] as const
+  const signals = ['technical', 'http', 'similarity', 'prose', 'searchBlocked', 'site'] as const
   const { ...complete } = page
   for (const key of signals) {
     delete page[key]
@@ -443,6 +478,12 @@ test('les anciennes captures restent lisibles et les signaux importés sont born
     { http: { ...page.http, ms: -1 } },
     { similarity: 'xyz' },
     { similarity: '0'.repeat(15) },
+    { prose: 'abcd' },
+    { prose: 'abcdefgh.' },
+    { prose: 'abcdefg' },
+    { prose: 'abcd fgh' },
+    { prose: 'abcdefgh.'.repeat(999) + 'abcdefghijkl' },
+    { prose: null },
     { searchBlocked: ['Autre'] },
     { searchBlocked: ['Bingbot', 'Bingbot'] },
     { searchBlocked: 'Googlebot' },

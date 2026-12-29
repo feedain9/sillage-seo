@@ -63,7 +63,7 @@ test('Choix du site partagé par les worktrees du dépôt, hors du dépôt et r�
   const config = join(choices, readdirSync(choices)[0])
   assert.equal(readdirSync(choices).length, 1)
   assert.equal(statSync(config).mode & 0o777, 0o600)
-  const grant = { origin, maxPages: 9, scripts: true }
+  const grant = { origin, maxPages: 9, scripts: true, external: true }
   assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), grant)
   assert.deepEqual(readdirSync(site), ['.git'])
   assert.deepEqual(readdirSync(branch).sort(), ['.git', 'sub'])
@@ -83,7 +83,7 @@ test('Choix du site partagé par les worktrees du dépôt, hors du dépôt et r�
   }
   const unbound = await connect(other)
   assert.equal((await call(unbound, 'audit_summary')).allowedOrigin, null)
-  assert.equal((await unbound.listTools()).tools.length, 15)
+  assert.equal((await unbound.listTools()).tools.length, 17)
   await reject(unbound, 'crawl_site', {}, /adresse/)
   await reject(
     unbound,
@@ -138,7 +138,7 @@ test('Le dossier personnel n’est jamais un projet', (t) => {
 test('Un agent sans client MCP peut aussi lire la démo via le CLI', (t) => {
   const { site, run } = fixture(t)
   assert.equal(run(site, 'status').allowedOrigin, null)
-  assert.equal(run(site, 'tools').length, 15)
+  assert.equal(run(site, 'tools').length, 17)
   const results = run(site, 'call', 'audit_findings', '{"code":"http_4xx","limit":1}')
   assert.equal(results.total, 2)
   assert.equal(results.source, 'demo')
@@ -166,7 +166,7 @@ test('Les serveurs de ce Mac s’ouvrent en une fois, les autres un par un, sans
   )
   assert.deepEqual([allowedOrigin, maxPages], [origin, 9])
   assert.deepEqual(servers, [
-    { origin: 'http://10.0.0.5:8080', network: 'private', maxPages: 50, scripts: true },
+    { origin: 'http://10.0.0.5:8080', network: 'private', maxPages: 50, scripts: true, external: true },
   ])
   assert.match(message, /http:\/\/10\.0\.0\.5:8080, 50 URL/)
   const path = join(choices, readdirSync(choices)[0])
@@ -174,7 +174,8 @@ test('Les serveurs de ce Mac s’ouvrent en une fois, les autres un par un, sans
     origin,
     maxPages: 9,
     scripts: true,
-    servers: [{ network: 'local', scripts: true }, ...servers],
+    external: true,
+    servers: [{ network: 'local', scripts: true, external: true }, ...servers],
   })
   for (const [value, reason] of [
     ['http://localhost:3000/fr', /sans chemin/],

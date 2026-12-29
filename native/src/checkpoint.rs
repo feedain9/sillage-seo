@@ -1,7 +1,9 @@
 //! Shared with src/checkpoint.ts. A page and its discovered jobs commit together.
 use crate::frontier::{canonical_origin, Job, State, Step};
 use crate::history;
+use crate::scope::Options;
 use crate::server::Server;
+use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -26,6 +28,17 @@ pub struct Settings {
     /// Contrôler aussi les images, feuilles de style et scripts du même site.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resources: bool,
+    /// Contrôler aussi les liens vers d’autres sites.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external: bool,
+    /// Se présenter comme un téléphone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mobile: bool,
+    /// Le site demande un mot de passe. Il faut le redonner pour reprendre, il n’est jamais écrit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub login: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Options>,
     /// Serveur local ou préproduction. Il reçoit toutes les requêtes à la place du site.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<Server>,
@@ -39,26 +52,33 @@ pub struct Restore {
     pub bytes: usize,
     pub spent: usize,
     pub sitemap: Option<Value>,
+    /// Absent quand une version plus ancienne a commencé la visite.
+    pub started: Option<String>,
     pub finished: Option<String>,
 }
 impl Restore {
-    pub fn fresh(settings: &Settings) -> Self {
+    /// first commence par la page de départ. Une liste d’URL la suit.
+    pub fn fresh(first: Vec<String>) -> Self {
+        let jobs = first.into_iter().map(|url| Job { url, depth: 0 });
         Self {
-            jobs: vec![Job {
-                url: settings.seed.clone(),
-                depth: 0,
-            }],
+            jobs: jobs.collect(),
+            started: Some(now()),
             ..Self::default()
         }
     }
+}
+
+/// Date écrite comme dans src/crawler.ts.
+pub fn now() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// Le dernier champ vaut faux quand une autre version de la collecte a lu les pages.
 fn settings(db: &Connection) -> Result<(Settings, usize, bool), String> {
     let (body, total, version): (String, u32, String) = db
         .query_row(
-            "SELECT settings,total,version FROM session WHERE id=1 AND length(settings)<65536",
-            [],
+            "SELECT settings,total,version FROM session WHERE id=1 AND length(settings)<?",
+            [MAX_BYTES as i64],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .map_err(|_| INVALID)?;
@@ -67,6 +87,7 @@ fn settings(db: &Connection) -> Result<(Settings, usize, bool), String> {
     let origin = canonical_origin(&opts.seed).ok_or(INVALID)?;
     if !(1..=10000).contains(&opts.limit)
         || total > opts.limit
+        || opts.scope.as_ref().is_some_and(|scope| !scope.valid())
         || opts
             .sitemap
             .as_ref()
@@ -97,6 +118,21 @@ pub fn pending(path: &Path) -> Result<Value, String> {
     Ok(value)
 }
 
+/// Supprimer un point de reprise, avec les fichiers que SQLite pose à côté.
+pub fn clear(path: &Path) -> Result<(), String> {
+    for suffix in ["-wal", "-shm", "-journal", ""] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match std::fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err("Suppression de la progression impossible.".into());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn empty(db: &Connection) -> Result<bool, String> {
     db.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
         r.get(0)
@@ -107,7 +143,13 @@ fn empty(db: &Connection) -> Result<bool, String> {
 pub struct Checkpoint(Connection);
 
 impl Checkpoint {
-    pub fn open(path: &Path, opts: &Settings, resume: bool) -> Result<(Self, Restore), String> {
+    /// first n’est donné que pour une visite neuve.
+    pub fn open(
+        path: &Path,
+        opts: &Settings,
+        first: Option<Vec<String>>,
+    ) -> Result<(Self, Restore), String> {
+        let resume = first.is_none();
         if resume && !path.try_exists().map_err(|_| INVALID)? {
             return Err("Aucun crawl à reprendre.".into());
         }
@@ -128,18 +170,24 @@ impl Checkpoint {
             tx.execute_batch(
                 "CREATE TABLE session (
                 id INTEGER PRIMARY KEY CHECK(id=1), settings TEXT NOT NULL, version TEXT NOT NULL,
-                total INTEGER NOT NULL DEFAULT 0, reasons TEXT NOT NULL DEFAULT '[]', finished TEXT);
+                total INTEGER NOT NULL DEFAULT 0, reasons TEXT NOT NULL DEFAULT '[]',
+                started TEXT, finished TEXT);
               CREATE TABLE sitemap (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
               CREATE TABLE queue (id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, depth INTEGER NOT NULL, page TEXT);",
             ).map_err(|_| WRITE)?;
+            let saved = Restore::fresh(first.unwrap_or_default());
             tx.execute(
-                "INSERT INTO session(id,settings,version) VALUES(1,?,?)",
-                params![json!(opts).to_string(), VERSION],
+                "INSERT INTO session(id,settings,version,started) VALUES(1,?,?,?)",
+                params![json!(opts).to_string(), VERSION, saved.started],
             )
             .map_err(|_| WRITE)?;
-            tx.execute("INSERT INTO queue(url,depth) VALUES(?,0)", [&opts.seed])
+            let mut insert = tx
+                .prepare("INSERT INTO queue(url,depth) VALUES(?,0)")
                 .map_err(|_| WRITE)?;
-            Restore::fresh(opts)
+            for job in &saved.jobs {
+                insert.execute([&job.url]).map_err(|_| WRITE)?;
+            }
+            saved
         } else {
             let (prior, total, current) = settings(&tx)?;
             if !current {
@@ -181,10 +229,6 @@ impl Checkpoint {
                 return Err(INVALID.into());
             }
             if let Some(raw) = body {
-                saved.bytes += raw.len();
-                if saved.bytes > MAX_BYTES {
-                    return Err(INVALID.into());
-                }
                 let page: Value = serde_json::from_str(&raw).map_err(|_| INVALID)?;
                 let links = page["links"].as_array().ok_or(INVALID)?;
                 if page["url"] != url
@@ -195,6 +239,10 @@ impl Checkpoint {
                 {
                     return Err(INVALID.into());
                 }
+                saved.bytes += raw.len() - crate::prose::size(&page);
+                if saved.bytes > MAX_BYTES {
+                    return Err(INVALID.into());
+                }
                 saved.spent += links.len();
                 saved.pages.push(page);
             }
@@ -203,13 +251,17 @@ impl Checkpoint {
         if saved.pages.len() != total {
             return Err(INVALID.into());
         }
-        let (reasons, finished): (String, Option<String>) = db
-            .query_row("SELECT reasons,finished FROM session WHERE id=1", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
+        let (reasons, started, finished): (String, _, _) = db
+            .query_row("SELECT * FROM session WHERE id=1", [], |r| {
+                Ok((
+                    r.get("reasons")?,
+                    r.get("started").unwrap_or_default(),
+                    r.get("finished")?,
+                ))
             })
             .map_err(|_| INVALID)?;
         saved.reasons = serde_json::from_str(&reasons).map_err(|_| INVALID)?;
-        saved.finished = finished;
+        (saved.started, saved.finished) = (started, finished);
         let xml: Option<String> = db
             .query_row("SELECT data FROM sitemap WHERE id=1", [], |r| r.get(0))
             .optional()

@@ -6,6 +6,7 @@ import { startUrl, type locate } from './address.ts'
 import { agentName } from './agents.ts'
 import { result } from './mcp-schema.ts'
 import type { Job, Session } from './mcp-session.ts'
+import { listLimit, readScope } from './scope.ts'
 import { shell } from './shell.ts'
 import { maxResources } from './technical-collect.ts'
 import type { Server } from './types.ts'
@@ -18,6 +19,8 @@ import {
   extras,
   maxProjectPages,
   servedOrigin,
+  uncovered,
+  type Additions,
   type Grant,
   type Project,
   type Served,
@@ -35,18 +38,31 @@ type Input = {
   server?: string
   limit?: number
   sitemap?: string
+  urls?: string[]
+  only?: string[]
+  exclude?: string[]
+  ignore?: string[]
   resources?: boolean
+  external?: boolean
   javascript?: boolean
+  mobile?: boolean
 }
+/** Visite que l’accord doit couvrir. least compte la page de départ et celles que l’agent nomme. */
+type Wanted = Additions & { url: string; limit?: number; least?: number }
+/** Une liste plus longue que l’accord en demande un autre, avec la place de suivre ses redirections. */
+const pagesOf = ({ limit, least = 0 }: Wanted, usual = defaultProjectPages) =>
+  limit ?? (least > usual ? Math.min(listLimit(least - 1), maxProjectPages) : usual)
 type Extra = RequestHandlerExtra<ServerRequest, ServerNotification>
 // Le délai laisse le temps de lire la demande. L’annulation de l’appel la ferme aussi.
 const answerTime = 10 * 60 * 1000
 const moved = 'L’autorisation de ce projet a changé entre-temps. Relis audit_summary, puis recommence.'
 // Une demande qui revient sans nouvelle adresse ni nouvelle limite doit dire pourquoi.
-const scripts = 'l’exécution des scripts'
-const renewed = `L’accord actuel ne couvre pas ${scripts}. `
+const renewed = (lacking: string) => `L’accord actuel ne couvre pas ${lacking}. `
 const kept = 'Chaque crawl s’ajoutera à l’historique de Sillage Native.'
 const address = (description: string) => z.string().min(1).max(4096).optional().describe(description)
+const several = (description: string, count = 100) =>
+  z.array(z.string().min(1).max(4096)).min(1).max(count).optional().describe(description)
+const option = (description: string) => z.boolean().optional().describe(description)
 
 /** Seuls outils qui touchent au réseau. La personne choisit le site et chaque serveur. */
 export function registerCrawl(server: McpServer, session: Session, options: Options) {
@@ -73,7 +89,7 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
     session.idle()
   }
 
-  function askSite(origin: string, maxPages: number, extra: Extra, current?: Grant) {
+  function askSite(origin: string, maxPages: number, lacking: string, extra: Extra, current?: Grant) {
     if (!project) throw new Error('URL hors du périmètre autorisé.')
     const replaced =
       current && current.origin !== origin
@@ -81,8 +97,8 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
         : ''
     const again = !replaced && current && maxPages <= current.maxPages
     return ask(
-      `${again ? renewed : ''}Autoriser Sillage à explorer ${origin} pour le projet ${project.name}, ${maxPages} URL au plus par crawl, ${extras('public')} ? Les agents de ce projet pourront aussi lire les audits de ce site enregistrés sur ce Mac. ${kept}${replaced}`,
-      again ? `${scripts} de ${origin}` : `${origin} avec ${maxPages} URL`,
+      `${again ? renewed(lacking) : ''}Autoriser Sillage à explorer ${origin} pour le projet ${project.name}, ${maxPages} URL au plus par crawl, ${extras('public')} ? Les agents de ce projet pourront aussi lire les audits de ce site enregistrés sur ce Mac, avec ton tri des problèmes. ${kept}${replaced}`,
+      again ? `${lacking} pour ${origin}` : `${origin} avec ${maxPages} URL`,
       `site ${shell(origin)} --max-pages ${maxPages}`,
       extra,
     )
@@ -97,11 +113,17 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
     if (session.sync()?.origin !== origin) throw new Error(moved)
   }
 
-  function askServer({ origin, network }: Server, maxPages: number, extra: Extra, current?: Served) {
+  function askServer(
+    { origin, network }: Server,
+    maxPages: number,
+    lacking: string,
+    extra: Extra,
+    current?: Served,
+  ) {
     if (network === 'local' && unowned(new URL(origin)))
       return ask(
-        `${current ? renewed : ''}Autoriser les agents du projet ${project?.name} à explorer les serveurs web de ce Mac avec Sillage ? L’accord vaut pour tous les ports, car chaque worktree a le sien. Ils pourront donc interroger n’importe quel service web ouvert sur ce Mac, ${maxProjectPages} URL au plus par crawl, ${extras(network)}. ${kept}`,
-        `${current ? scripts + ' avec ' : ''}les serveurs de ce Mac`,
+        `${current ? renewed(lacking) : ''}Autoriser les agents du projet ${project?.name} à explorer les serveurs web de ce Mac avec Sillage ? L’accord vaut pour tous les ports, car chaque worktree a le sien. Ils pourront donc interroger n’importe quel service web ouvert sur ce Mac, ${maxProjectPages} URL au plus par crawl, ${extras(network)}. ${kept}`,
+        `${current ? lacking + ' avec ' : ''}les serveurs de ce Mac`,
         'server localhost',
         extra,
       )
@@ -112,8 +134,8 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
     }[network]
     const again = current && 'origin' in current && maxPages <= current.maxPages
     return ask(
-      `${again ? renewed : ''}Autoriser Sillage à explorer ${place} pour le projet ${project?.name}, ${maxPages} URL au plus par crawl, ${extras(network)} ? ${kept}`,
-      again ? `${scripts} de ${origin}` : `${origin} avec ${maxPages} URL`,
+      `${again ? renewed(lacking) : ''}Autoriser Sillage à explorer ${place} pour le projet ${project?.name}, ${maxPages} URL au plus par crawl, ${extras(network)} ? ${kept}`,
+      again ? `${lacking} pour ${origin}` : `${origin} avec ${maxPages} URL`,
       `server ${shell(origin)} --max-pages ${maxPages}`,
       extra,
     )
@@ -126,16 +148,16 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
    * Situer un serveur accepté par la personne, en lui demandant son accord s’il manque.
    * named indique qu’elle vient déjà d’accepter ce nom.
    */
-  async function admit(origin: string, input: Input, extra: Extra, grant?: Grant, named = false) {
+  async function admit(origin: string, wanted: Wanted, extra: Extra, grant?: Grant, named = false) {
     if (!project) throw new Error('URL hors du périmètre autorisé.')
-    const { url, limit, javascript } = input
     // Chercher un nom le révèle à son propriétaire. Cette recherche attend donc l’accord.
     const early = !accepted(origin) && !unowned(new URL(origin))
     // Chaque demande annonce le nombre d’URL enregistré ensuite. Elle ne réduit jamais un accord.
     const ceiling = (pages: number, given = defaultProjectPages) => Math.max(pages, given)
-    if (early && !named) await askServer({ origin, network: 'public' }, ceiling(limit ?? 0), extra)
+    if (early && !named)
+      await askServer({ origin, network: 'public' }, ceiling(pagesOf(wanted)), '', extra)
     const found = await locate(origin)
-    if (found.network === 'public' && url?.startsWith(origin + '/'))
+    if (found.network === 'public' && wanted.url.startsWith(origin + '/'))
       throw new Error(
         `${origin} est une adresse publique. Passe-la seule dans url, ou indique dans url le site dont elle prépare la mise en ligne.`,
       )
@@ -143,11 +165,12 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
     const exact = known && 'origin' in known ? known.maxPages : undefined
     // L’accord pour tous les serveurs de ce Mac ne fixe pas de limite. Celle du site la remplace.
     const usual = exact ?? (found.network === 'local' && !early ? grant?.maxPages : undefined)
-    const pages = limit ?? usual ?? defaultProjectPages
-    const missing =
-      pages > (known ? (exact ?? maxProjectPages) : 0) || (!!javascript && !known?.scripts)
+    const pages = pagesOf(wanted, usual)
+    const lacking = uncovered(wanted, known)
+    const missing = pages > (known ? (exact ?? maxProjectPages) : 0) || !!lacking
     const next = ceiling(pages, exact)
-    if (missing && !(early && found.network === 'public')) await askServer(found, next, extra, known)
+    if (missing && !(early && found.network === 'public'))
+      await askServer(found, next, lacking, extra, known)
     // Sans trace de ce nom, sa recherche demanderait un accord à chaque visite.
     if (missing || early) project.serve(found, next)
     return { server: found, pages }
@@ -234,12 +257,20 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
     server: address(
       'Serveur de développement ou préproduction à explorer à la place du site, par exemple http://localhost:3000. Les pages gardent l’adresse du site. audit_changes les compare à la version en ligne.',
     ),
-    javascript: z
-      .boolean()
-      .optional()
-      .describe(
-        'Exécute les scripts de chaque page dans WebKit avant de la lire. À activer pour une application affichée par le navigateur, quand audit_findings signale js_dependent. Par défaut, comme l’audit ouvert.',
-      ),
+    urls: several(
+      'Seulement ces pages et la page de départ, sans suivre leurs liens ni accepter de paramètres. Le plus court pour vérifier une correction. Pour un lien cassé, donne sa page et sa cible.',
+      maxProjectPages - 1,
+    ),
+    only: several('Seulement ces dossiers, comme /blog/. Mêmes motifs que robots.txt, avec * et $.'),
+    exclude: several('Dossiers à laisser de côté, avec les mêmes motifs.'),
+    ignore: several('Paramètres d’URL à ignorer, comme utm_*.'),
+    javascript: option(
+      'Exécute les scripts de chaque page dans WebKit avant de la lire. À activer pour une application affichée par le navigateur, quand audit_findings signale js_dependent. Par défaut, comme l’audit ouvert.',
+    ),
+    mobile: option('Demande la version pour téléphone. Par défaut, comme l’audit ouvert.'),
+    external: option(
+      `Contrôle aussi les liens vers d’autres sites, ${maxResources} au plus. Chaque adresse liée est demandée une fois à son site.`,
+    ),
   }
   server.registerTool(
     'crawl_site',
@@ -256,55 +287,67 @@ export function registerCrawl(server: McpServer, session: Session, options: Opti
           .optional()
           .describe('Nombre maximal d’URL. Par défaut, celui de l’autorisation.'),
         sitemap: address('Par défaut, celui que déclare robots.txt.'),
-        resources: z
-          .boolean()
-          .optional()
-          .describe(
-            `Contrôle aussi les images, CSS et JavaScript du site, ${maxResources} au plus, une requête chacun. À activer pour un audit complet.`,
-          ),
+        resources: option(
+          `Contrôle aussi les images, CSS et JavaScript du site, ${maxResources} au plus, une requête chacun. À activer pour un audit complet.`,
+        ),
       }),
     },
     async (args, extra) => {
       const input = args as Input
-      const { limit, resources } = input
+      const { urls, only, exclude, ignore, resources, external } = input
       const grant = session.sync()
       session.idle()
       const { origin, url, server: served, sitemap } = await target(input, grant)
+      // L’agent reçoit ces adresses avec leurs paramètres masqués. Il en demanderait une autre.
+      if (urls?.some((value) => value.includes('?')))
+        throw new Error(
+          'Une adresse de urls s’écrit sans paramètres. Pour lire ces pages, passe leur dossier dans only.',
+        )
+      const scope = readScope({ list: urls, only, exclude, ignore }, url, served)
+      const least = scope?.list && new Set([new URL(url).pathname, ...scope.list]).size
+      const { limit } = input
+      if (least && limit !== undefined && limit < least)
+        throw new Error(`Avec ces urls, limit doit valoir au moins ${least}. La page de départ compte.`)
       const agent = agentName(server.server.getClientVersion())
       // Deux audits ne se comparent que dans le même mode. Sans précision, la visite garde celui de
       // l’audit ouvert.
-      const rendered = () => {
-        if (!project || !(input.javascript ?? session.rendered(origin, served))) return false
+      const reading = () => {
+        if (!project) return {}
+        const { javascript, mobile } = { ...session.mode(origin, served), ...input }
         // Cette version de Sillage n’a peut-être pas WebKit. Autant le dire avant de demander un accord.
         try {
-          findRenderer()
+          if (javascript) findRenderer()
         } catch (error) {
           throw new Error(
             (error as Error).message + ' Pour lire le HTML initial, passe javascript: false.',
           )
         }
-        return true
+        return { javascript, mobile }
       }
-      let javascript = rendered()
-      const visit = (limit: number, server?: Server) =>
-        follow(session.start({ url, server, sitemap, limit, resources, javascript, agent }), extra)
+      let mode = reading()
+      const visit = (limit: number, server?: Server) => {
+        const request = { url, server, sitemap, scope, limit, resources, external, ...mode, agent }
+        return follow(session.start(request), extra)
+      }
+      const wanted: Wanted = { url, limit, least, external, scripts: mode.javascript }
       const visitServer = async (origin: string, named?: boolean) => {
-        const { server, pages } = await admit(origin, { url, limit, javascript }, extra, grant, named)
+        const { server, pages } = await admit(origin, wanted, extra, grant, named)
         return visit(pages, server)
       }
       if (served) return visitServer(served)
       const known = grant?.origin === origin ? grant : undefined
-      const pages = limit ?? known?.maxPages ?? defaultProjectPages
+      const pages = pagesOf(wanted, known?.maxPages)
       const next = Math.max(pages, known?.maxPages ?? defaultProjectPages)
-      const missing = !known || pages > known.maxPages || (javascript && !known.scripts)
-      if (missing) await askSite(origin, next, extra, grant)
+      const lacking = uncovered(wanted, known)
+      const missing = !known || pages > known.maxPages || !!lacking
+      if (missing) await askSite(origin, next, lacking, extra, grant)
       // DDEV et Lando donnent un nom de domaine aux serveurs de ce Mac. Ce ne sont pas des sites.
       const found = project && (await locate(origin).catch(() => undefined))
       if (found && found.network !== 'public') return visitServer(origin, true)
       if (missing) {
         choose(origin, next, grant)
         // Le site accepté peut avoir un audit, qui vient de s’ouvrir.
-        javascript = rendered()
+        mode = reading()
       }
       return visit(pages)
     },

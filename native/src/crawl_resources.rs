@@ -145,7 +145,7 @@ impl Resources {
     pub(super) fn check(
         &mut self,
         page: &mut Value,
-        found: Found,
+        found: &Found,
         robots: &Robots,
         client: &mut Transport,
         visiting: &mut dyn FnMut(&str),
@@ -154,7 +154,7 @@ impl Resources {
         let total = found.files.len();
         let mut checked = Vec::new();
         let mut used: Vec<usize> = Vec::new();
-        for (source, kind) in found.files {
+        for (source, kind) in &found.files {
             let origin = source.origin();
             let mut next = Some(source.clone());
             // Une redirection mène au fichier réellement chargé. Il est contrôlé à son tour.

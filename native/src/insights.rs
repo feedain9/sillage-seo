@@ -1,4 +1,5 @@
 //! Analyses du crawl. Le rapport suit le format et l’ordre de src/insights.ts.
+use crate::scope::narrowed;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -258,7 +259,8 @@ fn coverage(graph: &Graph<'_>, data: &Value) -> Result<Value, String> {
     let mut listed = HashSet::new();
     let mut unverified = Vec::new();
     let mut issues = Vec::new();
-    let mut orphans = Vec::new();
+    // Un dossier laissé de côté contient peut-être le lien. null dit que la question reste ouverte.
+    let mut orphans = (!narrowed(data)).then(Vec::new);
     for item in sitemap["urls"].as_array().ok_or(INVALID)? {
         let url = item.as_str().ok_or(INVALID)?;
         if !listed.insert(url) {
@@ -276,8 +278,10 @@ fn coverage(graph: &Graph<'_>, data: &Value) -> Result<Value, String> {
         if status >= 300 || (page.noindex && !excluded) {
             issues.push(url);
         }
-        if data["seed"] != url && page.document() && !graph.linked[i] {
-            orphans.push(url);
+        if let Some(orphans) = &mut orphans {
+            if data["seed"] != url && page.document() && !graph.linked[i] {
+                orphans.push(url);
+            }
         }
     }
     let outside: Vec<_> = graph
@@ -447,7 +451,7 @@ mod tests {
 
     #[test]
     fn sitemap_distinguishes_self_links_and_unverified_pages() {
-        let data = json!({
+        let mut data = json!({
             "seed":SEED,
             "pages":[
                 page("", json!({"links":[url("seule")]})),
@@ -477,6 +481,13 @@ mod tests {
                 "errors":["Fichier illisible"],"skipped":1,"files":2
             })
         );
+        // Un paramètre ignoré ne réduit pas la visite. Un dossier exclu peut cacher le lien cherché.
+        data["scope"] = json!({"ignore": ["utm_*"]});
+        assert_eq!(insights(&data).unwrap(), result);
+        data["scope"] = json!({"exclude": ["/blog/"]});
+        let reduced = insights(&data).unwrap();
+        assert!(reduced["sitemap"]["orphans"].is_null());
+        assert_eq!(reduced["sitemap"]["issues"], result["sitemap"]["issues"]);
     }
 
     #[test]

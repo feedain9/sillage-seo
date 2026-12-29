@@ -1,6 +1,6 @@
 export const categories = {
   crawl: 'Exploration',
-  links: 'Liens internes',
+  links: 'Liens',
   urls: 'Adresses',
   redirects: 'Redirections',
   indexability: 'Indexabilité',
@@ -16,16 +16,23 @@ export const categories = {
   international: 'International',
   structured: 'Données structurées',
   geo: 'GEO',
+  /** Écrits par la personne. Aucun contrôle de Sillage n’y est rangé. */
+  own: 'Mes contrôles',
 } as const
 export type Category = keyof typeof categories
 
+export const severities = ['error', 'warning', 'notice'] as const
 export type AuditRule = {
   category: Category
   title: string
-  severity: 'error' | 'warning' | 'notice'
+  severity: (typeof severities)[number]
   scope: string
   fix: string
+  /** Le résultat dépend des liens suivis, et pas seulement de la page. */
+  linked?: true
 }
+/** Contrôles par code, avec les règles de la personne quand elle en a écrit. */
+export type Rules = Readonly<Record<string, AuditRule>>
 
 /** Repères de lecture. Aucun ne correspond à un seuil publié de classement. */
 export const thresholds = {
@@ -55,6 +62,7 @@ const sitemap = 'URL déclarées dans le sitemap'
 const variants = 'Documents HTML 200 avec des variantes hreflang'
 const alternates = variants + ' vers une autre URL'
 const resources = html + ', si le contrôle des fichiers du site est demandé'
+const outbound = html + ', si le contrôle des liens externes est demandé'
 
 function rule(
   category: Category,
@@ -131,6 +139,13 @@ const rules = {
     'Lien interne vers une redirection',
     html,
     'Vérifie la destination finale et, si elle est stable, utilise son adresse dans le lien.',
+  ),
+  broken_external: rule(
+    'links',
+    'warning',
+    'Lien cassé vers un autre site',
+    outbound,
+    'Ouvre le lien. Remplace-le par la nouvelle adresse de la page, ou retire-le.',
   ),
   deep_page: rule(
     'links',
@@ -937,6 +952,54 @@ const rules = {
     every,
     'Vérifie la politique de diffusion avant de modifier robots.txt. Une autorisation ne garantit aucune citation.',
   ),
+  user_bot_blocked: rule(
+    'geo',
+    'notice',
+    'Visite demandée à une IA restreinte par robots.txt',
+    every,
+    'Vérifie que ce refus est voulu. Claude n’ouvrira pas la page quand une personne la lui demande. ChatGPT et Perplexity peuvent passer outre.',
+  ),
 }
 export type AuditCode = keyof typeof rules
-export const auditRules: Readonly<Record<string, AuditRule>> = rules
+export const auditRules: Rules = rules
+
+/** Contrôles dont une page peut signaler plusieurs cibles. Chacune y est un défaut à part. */
+export const perTarget: ReadonlySet<string> = new Set<AuditCode>([
+  'broken_link',
+  'redirected_link',
+  'broken_external',
+  'image_broken',
+  'image_heavy',
+  'asset_broken',
+  'asset_heavy',
+  'resource_redirected',
+  'hreflang_target_error',
+  'hreflang_target_redirect',
+  'hreflang_target_noindex',
+  'hreflang_noncanonical',
+  'hreflang_return_missing',
+])
+/** Contrôles qui portent sur la seule redirection ou la seule canonique de la page. */
+export const oneTarget: ReadonlySet<string> = new Set<AuditCode>([
+  'redirect_temporary',
+  'redirect_target_error',
+  'redirect_downgrade',
+  'redirect_loop',
+  'redirect_chain',
+  'sitemap_redirect',
+  'canonical_external',
+  'canonical_homepage',
+  'canonical_insecure',
+  'canonical_target_error',
+  'canonical_target_redirect',
+  'canonical_target_noindex',
+  'canonical_chain',
+  'noindex_canonical',
+  'sitemap_noncanonical',
+])
+
+/** Les défauts les plus graves d’abord, puis les plus répandus. */
+export function byPriority<T extends { code: string }>(rules: Rules, spread: (row: T) => number) {
+  const level = ({ code }: T) => severities.indexOf(rules[code].severity)
+  return (a: T, b: T) => level(a) - level(b) || spread(b) - spread(a) || a.code.localeCompare(b.code)
+}

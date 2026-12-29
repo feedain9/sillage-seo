@@ -20,10 +20,12 @@ Pour tester le comportement en intégration continue, exécuter `node src/cli.ts
 
 ## Ajouter un contrôle à l’audit technique
 
-1. Déclarer la règle dans [`src/technical-rules.ts`](src/technical-rules.ts), avec sa gravité, son périmètre et une correction. L’évaluer dans `src/technical-page.ts`, `src/technical-graph.ts` ou `src/technical-resources.ts`. Une donnée absente donne `undefined`, donc « inconnu ».
+1. Déclarer la règle dans [`src/technical-rules.ts`](src/technical-rules.ts), avec sa gravité, son périmètre et une correction. L’évaluer dans `src/technical-page.ts`, `src/technical-graph.ts` ou `src/technical-resources.ts`. Une donnée absente donne `undefined`, donc « inconnu ». Si son constat cite une cible, la ranger dans `perTarget` ou `oneTarget`, sauf quand elle n’est qu’un exemple.
 2. Si la règle demande un nouveau relevé, l’ajouter dans `src/technical-collect.ts` **et** dans `native/src/html_technical.rs`. Compléter ensuite [`tests/fixtures/technical.json`](tests/fixtures/technical.json). Le banc de parité y compare les deux moteurs.
 3. Tester un cas correct, un défaut et un cas inconnu dans `tests/technical-rules.test.ts`. Un test échoue tant qu’une règle n’a pas de cas en défaut.
 4. Ajouter le code dans [`docs/audit.md`](docs/audit.md). Un test compare la page aux règles.
+
+Une condition que chaque personne réglerait à sa façon, comme le nom de sa marque dans le titre, n’a pas besoin d’une règle. Elle se crée dans la [fenêtre](docs/tri.md#créer-ses-propres-contrôles). Pour y proposer une nouvelle donnée, l’ajouter à `fields` dans [`src/own-rules.ts`](src/own-rules.ts), avec un cas inconnu testé.
 
 La preuve cite une URL et une mesure, jamais le texte du site.
 
@@ -62,6 +64,7 @@ env -u ELECTRON_RUN_AS_NODE node tooling/migration-smoke.mjs dist/Sillage-darwin
 env -u ELECTRON_RUN_AS_NODE node tooling/workspace-smoke.mjs dist/Sillage-darwin-arm64/Sillage.app
 env -u ELECTRON_RUN_AS_NODE node tooling/google-smoke.mjs dist/Sillage-darwin-arm64/Sillage.app
 env -u ELECTRON_RUN_AS_NODE node tooling/session-smoke.mjs dist/Sillage-darwin-arm64/Sillage.app
+env -u ELECTRON_RUN_AS_NODE node tooling/triage-smoke.mjs dist/Sillage-darwin-arm64/Sillage.app
 ```
 
 ## Vérifier les connecteurs

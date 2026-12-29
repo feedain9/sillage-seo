@@ -12,6 +12,8 @@ struct Page: Decodable {
   let requests: Int
   let bytes: Int
   let ms: Double
+  /// Agent d’un téléphone. La page s’affiche alors sur un petit écran.
+  var agent: String?
 }
 
 /// Réponse du site. Sans statut, le moteur a refusé la demande ou le site n’a pas répondu.
@@ -61,6 +63,9 @@ let policy = [
   "object-src 'none'",
 ].joined(separator: "; ")
 let maxOutput = 2 * 1024 * 1024
+let computer = NSSize(width: 1280, height: 800)
+/// Écran d’un téléphone courant, en points.
+let phone = NSSize(width: 390, height: 844)
 /// Un flux ouvert pour recharger la page pendant le développement. Il ne finit jamais.
 let live = /^\/(?:browser-sync|socket\.io|sockjs-node|__webpack_hmr|_next\/webpack-hmr)(?:\/|$)/
 let readable =
@@ -136,15 +141,20 @@ let refusal = imp_implementationWithBlock(refuse)
   }
 }
 
+/// Rien n’est écrit sur le disque, et la page suivante ne retrouve rien. Ce que le programme ne sert pas
+/// lui-même part vers un port fermé, sans demande DNS.
+@MainActor func sealed() -> WKWebsiteDataStore {
+  let store = WKWebsiteDataStore.nonPersistent()
+  var closed = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: 9))
+  closed.allowFailover = false
+  store.proxyConfigurations = [closed]
+  return store
+}
+
 @MainActor func configuration(_ rules: WKContentRuleList, _ relay: Relay) -> WKWebViewConfiguration {
   let config = WKWebViewConfiguration()
   answer(config, with: relay)
-  // Rien n’est écrit sur le disque, et la page suivante ne retrouve rien.
-  config.websiteDataStore = .nonPersistent()
-  // Ce que le programme ne sert pas lui-même part vers un port fermé, sans demande DNS.
-  var closed = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: 9))
-  closed.allowFailover = false
-  config.websiteDataStore.proxyConfigurations = [closed]
+  config.websiteDataStore = sealed()
   // WebKit se passe de mandataire pour localhost. Cette règle couvre les WebSocket.
   let content = config.userContentController
   content.add(rules)
@@ -206,9 +216,11 @@ let refusal = imp_implementationWithBlock(refuse)
     self.page = page
     self.address = address
     self.read = read
-    let frame = NSRect(x: 0, y: 0, width: 1280, height: 800)
+    let screen = page.agent == nil ? computer : phone
+    let frame = NSRect(origin: .zero, size: screen)
     let relay = Relay()
     web = WKWebView(frame: frame, configuration: configuration(rules, relay))
+    web.customUserAgent = page.agent
     stage = Stage(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
     super.init()
     relay.target = self
@@ -498,10 +510,13 @@ app.setActivationPolicy(.prohibited)
 // Sans fenêtre à l’écran, macOS ralentirait ce programme.
 let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Rendu d’une page")
 let service = Service()
+let report = CommandLine.arguments.last == "pdf" ? Report() : nil
 Task {
-  let ready = await service.start()
-  service.send(Message(ready: ready))
-  if !ready { exit(1) }
+  if report == nil {
+    let ready = await service.start()
+    service.send(Message(ready: ready))
+    if !ready { exit(1) }
+  }
   Thread.detachNewThread(listen)
 }
 app.run()

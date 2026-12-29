@@ -388,6 +388,63 @@
       "sitemaps": 0
     }
   ],
+  "bots": [
+    {
+      "text": "User-agent: *\nDisallow: /prive\n",
+      "path": "/prive",
+      "refused": {
+        "OAI-SearchBot": 2,
+        "Claude-SearchBot": 2,
+        "PerplexityBot": 2,
+        "ChatGPT-User": 2,
+        "Claude-User": 2,
+        "Perplexity-User": 2,
+        "GPTBot": 2,
+        "ClaudeBot": 2,
+        "Google-Extended": 2
+      }
+    },
+    {
+      "text": "User-agent: *\nDisallow: /\n\nUser-agent: Claude-User\nAllow: /\n",
+      "path": "/",
+      "refused": {
+        "OAI-SearchBot": 2,
+        "Claude-SearchBot": 2,
+        "PerplexityBot": 2,
+        "ChatGPT-User": 2,
+        "Perplexity-User": 2,
+        "GPTBot": 2,
+        "ClaudeBot": 2,
+        "Google-Extended": 2
+      }
+    },
+    {
+      "text": "User-agent: __usage_ai-training\nDisallow: /\nAllow: /presse\n",
+      "path": "/",
+      "refused": { "__usage_ai-training": 2 }
+    },
+    {
+      "text": "User-agent: __usage_ai-training\nDisallow: /\nAllow: /presse\n",
+      "path": "/presse",
+      "refused": {}
+    },
+    {
+      "text": "User-agent: *\nUser-agent: __USAGE_AI-Training\nDisallow: /archives\n",
+      "path": "/archives",
+      "refused": {
+        "OAI-SearchBot": 3,
+        "Claude-SearchBot": 3,
+        "PerplexityBot": 3,
+        "ChatGPT-User": 3,
+        "Claude-User": 3,
+        "Perplexity-User": 3,
+        "GPTBot": 3,
+        "ClaudeBot": 3,
+        "Google-Extended": 3,
+        "__usage_ai-training": 3
+      }
+    }
+  ],
   "similarity": {
     "base": "Le banc Aube est façonné dans notre atelier à partir de chêne massif séché pendant deux ans. Chaque planche est choisie à la main, puis rabotée, assemblée par tenons et protégée avec une huile végétale. L’assise mesure un mètre vingt et accueille deux personnes sans fléchir. Nous livrons ce meuble partout en France, monté et prêt à servir, dans un délai de six semaines.",
     "close": "Le banc Aube est façonné dans notre atelier à partir de chêne massif séché pendant deux ans. Chaque planche est choisie à la main, puis rabotée, assemblée par tenons et protégée avec une huile végétale. L’assise mesure un mètre vingt et accueille deux personnes sans fléchir. Nous livrons ce meuble partout en France, monté et prêt à servir, dans un délai de huit semaines.",
@@ -399,6 +456,69 @@
       "other": "ccd5fe5004c89f41",
       "short": ""
     }
+  },
+  "prose": {
+    "codes": { "lampe": "xOdg", "coeur": "WoQQ", "лампа": "GHwl" },
+    "cases": [
+      {
+        "name": "les mots courants, les élisions, les accents et les pluriels s’effacent",
+        "html": "<p>Les lampes de l’Atelier réchauffent le CŒUR d’un vieux bureau.</p>",
+        "words": ["lampe atelier rechauffent coeur vieu bureau"]
+      },
+      {
+        "name": "un lien coupe la phrase et son texte ne compte pas",
+        "html": "<p>Voir notre belle <a href=\"/iris\">lampe Iris</a> en laiton brossé.</p>",
+        "words": ["voir belle", "laiton brosse"]
+      },
+      {
+        "name": "une balise en ligne ne coupe ni la phrase ni un mot",
+        "html": "<p>Une <b>lam</b>pe <em>Iris</em><wbr> dorée</p>",
+        "words": ["lampe iri doree"]
+      },
+      {
+        "name": "chaque bloc a ses propres passages",
+        "html": "<div>Table ronde <p>Banc Aube</p> en chêne clair<br>massif et huilé</div>Prix doux",
+        "words": ["table ronde", "banc aube", "chene clair", "massif huile", "pri dou"]
+      },
+      {
+        "name": "les titres, les boutons, les champs et le code ne reçoivent pas de lien",
+        "html": "<h1>Lampe Iris</h1><h3>Lampe Aube</h3><button>Lampe Saule</button><label>Lampe Orme</label><select><option>Lampe Tilleul</option></select><pre>lampe iris</pre><p>Avant <code>lampe orme</code> après</p><p>Lampe Hêtre</p>",
+        "words": ["lampe hetre"]
+      },
+      {
+        "name": "la navigation, les encadrés et ce qui est masqué restent à part",
+        "html": "<nav>Lampe Iris</nav><header>Lampe Aube</header><aside>Lampe Saule</aside><div hidden>Lampe Orme</div><main>Lampe Hêtre</main><footer>Lampe Tilleul</footer>",
+        "words": ["lampe hetre"]
+      },
+      {
+        "name": "la ponctuation sépare, sauf entre deux moitiés d’un même mot",
+        "html": "<p>Porte-monnaie souple - table basse, chaise haute ; « fauteuil » club – Tapis&nbsp;rond (laine vierge) | rideau</p>",
+        "words": [
+          "porte monnaie souple",
+          "table basse",
+          "chaise haute",
+          "fauteuil club",
+          "tapi rond",
+          "laine vierge"
+        ]
+      },
+      {
+        "name": "les nombres comptent comme des mots",
+        "html": "<p>Matelas 90x200 en 2 coloris, à 3,5 cm du sol</p>",
+        "words": ["matela 90x200 2 colori", "5 cm sol"]
+      },
+      {
+        "name": "un caractère invisible ne coupe rien",
+        "html": "<p>Lam&shy;pe d’Iris\u200b\u0085 e\u0301mail\u2011le\u0301e</p>",
+        "words": ["lampe iri email lee"]
+      },
+      {
+        "name": "les autres alphabets suivent les mêmes règles",
+        "html": "<p>Красные лампы ОСТРОЙ формы, ΟΔΟΣ ΦΩΣ, İstanbul Straße, 灯 具</p>",
+        "words": ["красные лампы острои формы", "οδος φως", "istanbul straße", "灯 具"]
+      },
+      { "name": "un mot isolé ne sert à rien", "html": "<p>Iris</p><p>Une lampe</p>", "words": [] }
+    ]
   },
   "resources": {
     "robots": "User-agent: *\nDisallow: /prive/\n\nUser-agent: Googlebot\nDisallow: /js/\n\nUser-agent: Bingbot\nDisallow: /js/\nDisallow: /img/",

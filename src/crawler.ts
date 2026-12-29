@@ -1,16 +1,20 @@
 import robotsParser from 'robots-parser'
 import { servedUrl, startUrl } from './address.ts'
-import { Checkpoint, pageBudget, rulesVersion, type Job } from './checkpoint.ts'
+import { Checkpoint, clearCheckpoint, pageBudget, rulesVersion, type Job } from './checkpoint.ts'
 import { nativeFrontier, type FrontierRequest } from './frontier.ts'
 import { BodyError, failureOf, isGzip, isHtml, maxBytes, mediaType, redirectCodes } from './decode.ts'
 import { readSitemap } from './sitemap.ts'
 import { blockedEngines, botRules } from './geo-collect.ts'
 import { emptyPage, extract, headerDirective } from './extract.ts'
+import { linkChecker } from './link-check.ts'
+import { fitProse } from './prose.ts'
 import { resourceChecker } from './resource-check.ts'
-import { departure, ServerError, silence } from './server.ts'
+import { cleaner, firstUrls, scopeOptions, within, type ScopeOptions } from './scope.ts'
+import { checkLogin, departure, locked, LockedError, ServerError, silence } from './server.ts'
 import {
   bot,
   deadline,
+  mobileAgent,
   transport,
   type RawTransport,
   type Read,
@@ -36,7 +40,16 @@ export type CrawlOptions = {
   discoverSitemap?: boolean
   /** Contrôler aussi les images, feuilles de style et scripts du même site. */
   resources?: boolean
+  /** Contrôler aussi les liens vers d’autres sites. */
+  external?: boolean
+  /** Fichier ou lien externe en cours de contrôle. */
   onResource?: (url: string) => void
+  /** Liste d’URL, dossiers et paramètres ignorés. Sans eux, la visite suit tous les liens du site. */
+  scope?: ScopeOptions
+  /** Se présenter comme un téléphone. */
+  mobile?: boolean
+  /** identifiant:mot de passe d’un site protégé. Il n’est écrit nulle part. */
+  login?: string
   /** Attente d’un serveur local ou privé qui redémarre, en millisecondes. 15 secondes par défaut. */
   restart?: number
   render?: (
@@ -49,13 +62,21 @@ export type CrawlOptions = {
 }
 
 /** Ce que les scripts d’une page peuvent demander, et le temps qu’ils ont pour finir. */
-export type RenderBudget = { requests: number; bytes: number; ms: number }
+export type RenderBudget = {
+  requests: number
+  bytes: number
+  ms: number
+  /** Agent d’un téléphone. La page s’affiche alors sur un petit écran. */
+  agent?: string
+}
 const mebi = 1024 * 1024
 // Un serveur de développement livre chaque module à part, sans le réduire.
-export const renderBudget = (own: boolean): RenderBudget =>
-  own
+export const renderBudget = (own: boolean, mobile = false): RenderBudget => ({
+  ...(own
     ? { requests: 2000, bytes: 128 * mebi, ms: 60_000 }
-    : { requests: 12, bytes: 8 * mebi, ms: 24_000 }
+    : { requests: 12, bytes: 8 * mebi, ms: 24_000 }),
+  ...(mobile ? { agent: mobileAgent } : {}),
+})
 
 function pageHttp(headers: Record<string, string>, bytes: number, ms?: number): PageHttp {
   const value = (name: string) => (headers[name] ?? '').trim()
@@ -104,11 +125,12 @@ export function robotsReport(status: number, body: string): NonNullable<Page['si
   return { robots: status, invalid, sitemaps }
 }
 
-async function rulesFor(origin: string, read: Read) {
+async function rulesFor(origin: string, read: Read, refused: () => Error) {
   const robots = origin + '/robots.txt'
   let url = robots
   for (let hop = 0; hop <= 5; hop++) {
     const { status, headers, body } = await read(url, 'resource')
+    if (status === 401) throw refused()
     if (status === 404 || status === 410 || (status >= 200 && status < 300)) {
       const text = status < 300 ? body : ''
       return { rules: robotsParser(robots, text), site: robotsReport(status, text) }
@@ -167,9 +189,15 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
     throw new Error('La limite doit être un entier de 1 à 10 000.')
   }
   signal?.throwIfAborted()
-  const { server } = options
-  const start = server ? servedUrl(seed, server) : startUrl(seed)
+  const { server, mobile, login } = options
+  const scope = scopeOptions(options.scope)
+  if (scope && options.frontier) throw new Error('Cette file de crawl lit toujours tout le site.')
+  const clean = cleaner(scope?.ignore)
+  const start = clean(server ? servedUrl(seed, server) : startUrl(seed))
   const links = mapping(start.origin, server)
+  const contact = server ?? { origin: start.origin, network: 'public' as const }
+  if (login) checkLogin(login, contact)
+  const refused = () => locked(contact.origin, !!login)
   // La personne explore son propre serveur. Son robots.txt décrit le site, sans lui en fermer l’accès.
   const own = !!server && server.network !== 'public'
   const trusted = (url: string) => {
@@ -177,6 +205,15 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
     const target = resolveUrl(url)
     return target?.origin === start.origin && target.href === url
   }
+  // Un autre site garde ses paramètres. Eux seuls disent quelle page il doit afficher.
+  const follow: Home = (url) => {
+    const found = links.home(url)
+    return found.origin === start.origin ? clean(found) : found
+  }
+  const { list, ...folders } = scope ?? {}
+  const chosen = within(folders, start.origin)
+  const inside = (url: string, entry?: boolean) => trusted(url) && chosen(url, entry)
+  const first = firstUrls(start, scope, limit, follow)
   let sitemapUrl = options.sitemap
     ? resolveUrl(options.sitemap, undefined, links.home)?.href
     : undefined
@@ -191,17 +228,32 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
     sitemap: sitemapUrl,
     javascript,
     ...(options.resources ? { resources: true as const } : {}),
+    ...(options.external ? { external: true as const } : {}),
+    ...(mobile ? { mobile: true as const } : {}),
+    ...(login ? { login: true as const } : {}),
+    ...(scope ? { scope } : {}),
     ...(server ? { server } : {}),
   }
-  const checkpoint = options.checkpoint ? new Checkpoint(options.checkpoint, settings) : undefined
+  const jobs = first.map((url) => ({ url, depth: 0 }))
+  const checkpoint = options.checkpoint ? new Checkpoint(options.checkpoint, settings, jobs) : undefined
   try {
     const restored = checkpoint?.restore(settings, trusted)
+    const started = restored ? restored.started : new Date().toISOString()
     const pages = restored?.pages ?? []
-    const queue = restored?.queue ?? [{ url: start.href, depth: 0 }]
+    const queue = restored?.queue ?? jobs
     const reasons = restored?.reasons ?? new Set<string>()
     const known = new Set(queue.map((job) => job.url))
+    // Beaucoup d’accueils redirigent vers une langue. Cette page reste le départ de la visite.
+    let entry = start.href
+    const arrive = ({ url, redirect }: Page) => {
+      if (url !== entry || !redirect) return false
+      entry = redirect
+      return true
+    }
+    pages.forEach(arrive)
     let sitemap = restored?.sitemap
     let bytes = restored?.bytes ?? 0
+    let prosed = pages.reduce((n, { prose }) => n + (prose?.length ?? 0), 0)
     const spent = pages.reduce((n, page) => n + page.links.length, 0)
     let linksRemaining = Math.min(100_000, Math.max(10_000, limit * 100)) - spent
     const stopped = () => reasons.has('rate-limit') || reasons.has('unavailable')
@@ -209,11 +261,14 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
       seed: start.href,
       pages,
       truncated: reasons.size > 0,
+      ...(started ? { started } : {}),
       created,
       limit,
       rulesVersion,
       reasons: [...reasons],
       javascript,
+      ...(mobile ? { mobile: true as const } : {}),
+      ...(scope ? { scope: { ...(list ? { list: first.length - 1 } : {}), ...folders } } : {}),
       ...(sitemap ? { sitemap } : {}),
       ...(server ? { server } : {}),
     })
@@ -241,10 +296,10 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
         )
       : undefined
 
-    function discover(urls: string[], depth: number): Job[] {
+    function discover(urls: string[], depth: number, entry = false): Job[] {
       const jobs: Job[] = []
       for (const url of urls) {
-        if (known.has(url) || !trusted(url)) continue
+        if (known.has(url) || !inside(url, entry)) continue
         if (known.size >= limit) {
           reasons.add('limit')
           break
@@ -256,13 +311,15 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
       return jobs
     }
 
-    const { read, readDocument, readFile, setDelay, gone } = transport({
+    const { read, readDocument, readFile, readLink, setDelay, gone } = transport({
       trusted,
       reasons,
       signal,
       network: server?.network,
       links,
       restart: options.restart,
+      mobile,
+      login,
       fixture,
     })
     // Les pages restantes attendent une reprise. Elles n’ont pas échoué.
@@ -272,9 +329,10 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
     }
     let robots: Awaited<ReturnType<typeof rulesFor>> = null
     try {
-      robots = await rulesFor(start.origin, read)
+      robots = await rulesFor(start.origin, read, refused)
     } catch (error) {
       signal?.throwIfAborted()
+      if (error instanceof ServerError) throw error
       // Un fichier trop lourd ou mal encodé vient d’un serveur qui répond.
       if (own && !(error instanceof BodyError)) throw silence(server, error)
       if (failureOf(error) === 'tls')
@@ -327,6 +385,26 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
         })
       : undefined
 
+    // robots.txt suffit à savoir si le site répond, donc si la connexion marche.
+    const online = () =>
+      readLink(start.origin + '/robots.txt').then(
+        () => true,
+        () => {
+          signal?.throwIfAborted()
+          return false
+        },
+      )
+    const checkLinks = options.external
+      ? linkChecker({
+          pages,
+          halted: () => stopped() || !!finish?.aborted,
+          online: own ? undefined : online,
+          signal,
+          onResource: options.onResource,
+          fixture,
+        })
+      : undefined
+
     // La page de départ est toujours lue. Un audit vide n’aurait aucune preuve à conserver.
     function interrupted() {
       if (!finish?.aborted || !pages.length) return false
@@ -348,12 +426,14 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
           signal,
           interrupted,
           server && links.home,
+          follow,
         )
         checkPresence()
         if (sitemap.errors.length) reasons.add('sitemap')
         const step = native ? await native.sitemap(sitemap.urls) : undefined
         if (step?.limited) reasons.add('limit')
-        const discovered = step?.jobs ?? discover(sitemap.urls, 0)
+        // Une liste dit déjà ce qu’il faut lire. Le sitemap sert alors aux contrôles.
+        const discovered = step?.jobs ?? discover(list ? [] : sitemap.urls, 0)
         checkpoint?.sitemap(sitemap, discovered, reasons)
         continue
       }
@@ -368,6 +448,7 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
       else {
         try {
           const { status, headers, body, bytes, ms } = await read(url, 'html')
+          if (status === 401 && !pages.length) throw refused()
           page.status = status
           page.contentType = mediaType(headers['content-type'] ?? 'text/html')
           page.noindex = headerDirective(headers['x-robots-tag'] ?? '', 'noindex')
@@ -384,15 +465,17 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
                     read,
                     links.home,
                     allowed,
-                    renderBudget(own),
+                    renderBudget(own, mobile),
                     signal,
                   )
                 : body
-            const found = extract(page, html, start.origin, reasons, server && links.home)
+            const found = extract(page, html, start.origin, reasons, server && links.home, follow)
             await checkResources?.(page, found)
+            await checkLinks?.(page, found)
           }
         } catch (error) {
           signal?.throwIfAborted()
+          if (error instanceof ServerError) throw error
           page.error = render && page.status === 200 ? 'render' : failureOf(error)
           reasons.add(page.error)
         }
@@ -418,8 +501,10 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
         const nofollow = page.technical?.nofollowLinks
         if (nofollow) page.technical!.nofollowLinks = nofollow.filter((i) => i < keep)
       }
+      prosed = fitProse(page, prosed)
       const json = JSON.stringify(page)
-      bytes += Buffer.byteLength(json)
+      // Les relevés de mots ont leur propre place. La visite va aussi loin que sans eux.
+      bytes += Buffer.byteLength(json) - (page.prose?.length ?? 0)
       if (bytes > pageBudget) {
         reasons.add('storage-budget')
         break
@@ -427,16 +512,26 @@ async function run(seed: string, options: CrawlOptions, fixture?: RawTransport):
       linksRemaining -= page.links.length
       pages.push(page)
       if (step?.limited) reasons.add('limit')
-      const discovered = step?.jobs ?? discover(page.redirect ? [page.redirect] : page.links, depth + 1)
+      const next = page.redirect ? [page.redirect] : list ? [] : page.links
+      const discovered = step?.jobs ?? discover(next, depth + 1, arrive(page))
       checkpoint?.page(pages.length, json, discovered, reasons)
       onPage?.(page)
       signal?.throwIfAborted()
     }
-    // Les fichiers de la dernière page n’ont pas tous été contrôlés.
-    if (finish?.aborted && pages.at(-1)?.resources?.unchecked) reasons.add('stopped')
+    // Les fichiers ou les liens externes de la dernière page n’ont pas tous été contrôlés.
+    const last = pages.at(-1)
+    if (finish?.aborted && (last?.resources?.unchecked || last?.outbound?.unchecked))
+      reasons.add('stopped')
     const created = new Date().toISOString()
     checkpoint?.finish(created, reasons)
     return result(created)
+  } catch (error) {
+    // Rien n’a été lu. La visite recommencera avec un identifiant, elle n’attend pas une reprise.
+    if (error instanceof LockedError && checkpoint?.fresh) {
+      checkpoint.close()
+      await clearCheckpoint(options.checkpoint!)
+    }
+    throw error
   } finally {
     checkpoint?.close()
   }

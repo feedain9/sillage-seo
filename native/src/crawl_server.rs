@@ -3,7 +3,8 @@
 //! se compare à celui du site en ligne. Même contrat que src/server.ts.
 use super::{fill, location, receive, redirect, Fetch, Transport, INVALID, PAUSED};
 use crate::http::{start_url, web_address, Error, Kind, INVALID as ADDRESS};
-use crate::server::{self, served, Links, Server};
+use crate::scope::Cleaner;
+use crate::server::{self, check_login, served, Links, Server};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -26,8 +27,13 @@ fn public_origin(
             Err(_) => return Ok(None),
         };
         let status = reply.status;
-        if matches!(status, 401 | 403) {
-            return Err(format!("{origin} refuse l’accès à la page de départ (HTTP {status}). Sillage n’envoie aucun identifiant."));
+        if status == 401 {
+            return Err(client.refusal(&url));
+        }
+        if status == 403 {
+            return Err(format!(
+                "{origin} refuse l’accès à la page de départ (HTTP 403)."
+            ));
         }
         if redirect(status) {
             let Some(target) = location(&url, &reply) else {
@@ -43,7 +49,9 @@ fn public_origin(
         }
         let mut page = json!({});
         let html = receive(&mut page, &url, &reply);
-        let read = html.and_then(|html| fill(&mut page, &url, html, &mut BTreeSet::new(), None));
+        let reasons = &mut BTreeSet::new();
+        let read =
+            html.and_then(|html| fill(&mut page, &url, html, reasons, None, &Cleaner::default()));
         if status != 200 || read.is_err() {
             return Ok(None);
         }
@@ -64,9 +72,13 @@ fn public_origin(
 pub fn open(
     mut server: Server,
     url: &str,
+    login: Option<&str>,
     cancelled: &dyn Fn() -> bool,
     read: &mut Fetch,
 ) -> Result<(String, Server), String> {
+    if let Some(login) = login {
+        check_login(login, &server.origin, server.network)?;
+    }
     let (_, links) = served(&server.origin, &server)?;
     let start = web_address(url).ok_or(ADDRESS)?;
     let alone = links.home(&start);
@@ -81,6 +93,7 @@ pub fn open(
     let site = if server.own() {
         let asked = links.address(&start).ok_or(ADDRESS)?;
         let mut client = Transport::new(read, cancelled, true, server.network);
+        client.login = login.is_some();
         public_origin(&server, &links, asked, &mut client)?
     } else {
         None
@@ -155,14 +168,14 @@ mod tests {
 
     const SITE: &str = "https://exemple.test/";
 
-    /// Une visite réelle, sans rendu JavaScript.
+    /// Une visite réelle, sans rendu JavaScript ni mot de passe.
     fn scan(
         path: &Path,
         args: Option<&Value>,
         cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(usize, &str),
     ) -> Result<Value, String> {
-        super::super::scan(Path::new("/absent"), path, args, cancelled, progress)
+        super::super::scan(Path::new("/absent"), path, args, None, cancelled, progress)
     }
 
     fn server(origin: &str, network: Network) -> Server {
@@ -196,9 +209,17 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Valeur d’un en-tête de la requête, vide s’il manque.
+    fn header<'a>(lines: &'a [String], name: &str) -> &'a str {
+        let mut fields = lines.iter().filter_map(|line| line.split_once(": "));
+        fields
+            .find(|(field, _)| field.eq_ignore_ascii_case(name))
+            .map_or("", |(_, value)| value)
+    }
+
     /// Vrai serveur HTTP sur cet ordinateur, une requête par connexion.
     fn serve<T>(
-        answer: impl Fn(&str, &str) -> (&'static str, String) + Sync,
+        answer: impl Fn(&str, &[String]) -> (&'static str, String) + Sync,
         visit: impl FnOnce(&str) -> T,
     ) -> (T, Vec<String>) {
         let listener = TcpListener::bind("[::1]:0").unwrap();
@@ -220,11 +241,7 @@ mod tests {
                         .take_while(|line| !line.is_empty())
                         .collect();
                     let path = lines[0].split(' ').nth(1).unwrap().to_owned();
-                    let host = lines.iter().find_map(|s| {
-                        let (name, value) = s.split_once(": ")?;
-                        name.eq_ignore_ascii_case("host").then_some(value)
-                    });
-                    let (head, body) = answer(&path, host.unwrap());
+                    let (head, body) = answer(&path, &lines);
                     let size = body.len();
                     let _ = write!(
                         stream,
@@ -248,7 +265,8 @@ mod tests {
     #[test]
     fn the_window_explores_a_real_local_server_under_its_public_address() {
         const HTML: &str = "200 OK\r\nContent-Type: text/html";
-        let answer = |path: &str, host: &str| {
+        let answer = |path: &str, lines: &[String]| {
+            let host = header(lines, "host");
             match path {
             "/robots.txt" => ("200 OK", "User-agent: *\nCrawl-delay: 20".into()),
             "/" => (
@@ -313,12 +331,71 @@ mod tests {
     }
 
     #[test]
+    fn a_password_and_the_name_of_a_phone_accompany_every_request() {
+        const LOGIN: &str = "été:mot de:passe";
+        // Le même en-tête que celui de src/transport.ts.
+        const EXPECTED: &str = "Basic w6l0w6k6bW90IGRlOnBhc3Nl";
+        let answer = |path: &str, lines: &[String]| {
+            let agent = header(lines, "user-agent");
+            let phone = agent.starts_with("Mozilla/5.0 (Linux; Android ");
+            match path {
+                "/robots.txt" => ("404 Not Found", String::new()),
+                _ if header(lines, "authorization") != EXPECTED => {
+                    ("401 Unauthorized", String::new())
+                }
+                // Le premier contact trouve l’adresse du site. La visite suit, avec le téléphone.
+                _ if !phone => ("200 OK\r\nContent-Type: text/html", "Ordinateur".into()),
+                "/style.css" => ("200 OK\r\nContent-Type: text/css", "a{}".into()),
+                "/p" => (
+                    "302 Found\r\nLocation: http://127.0.0.1:1/ailleurs",
+                    String::new(),
+                ),
+                _ => (
+                    "200 OK\r\nContent-Type: text/html",
+                    "<title>Mobile</title><link rel=stylesheet href='/style.css'><a href='/p'>P</a>"
+                        .into(),
+                ),
+            }
+        };
+        temp("login", |path| {
+            let (data, requests) = serve(answer, |origin| {
+                let options = json!({"javascript": false, "mobile": true, "resources": true});
+                let args = json!([origin, 10, options]);
+                let visit = |args: Option<&Value>, login, cancelled: &dyn Fn() -> bool| {
+                    let program = Path::new("/absent");
+                    super::super::scan(program, path, args, login, cancelled, &mut |_, _| {})
+                };
+                let never = &|| false;
+                let locked = format!("{origin} demande un mot de passe (HTTP 401)");
+                let error = visit(Some(&args), None, never).unwrap_err();
+                assert!(error.starts_with(&locked), "{error}");
+                let error = visit(Some(&args), Some("a:b"), never).unwrap_err();
+                assert!(error.contains("refuse cet identifiant"), "{error}");
+                assert!(!path.exists());
+                let half = || path.exists() && pending(path).unwrap()["total"] == 1;
+                let paused = visit(Some(&args), Some(LOGIN), &half);
+                assert_eq!(paused.unwrap_err(), PAUSED);
+                visit(None, Some(LOGIN), never).unwrap()
+            });
+            let statuses = [&data["pages"][0]["status"], &data["pages"][1]["status"]];
+            assert_eq!(
+                (statuses, data["mobile"].clone()),
+                ([&json!(200), &json!(302)], json!(true))
+            );
+            assert_eq!(data["pages"][0]["title"], "Mobile");
+            assert_eq!(data["pages"][0]["resources"]["checked"][0]["status"], 200);
+            assert!(!data.to_string().contains("passe"));
+            assert_eq!(requests.last().unwrap(), "/p");
+        });
+    }
+
+    #[test]
     fn the_start_page_names_the_site_or_explains_why_the_server_is_unusable() {
         const LOCAL: &str = "http://localhost:3000";
         let local = || server(LOCAL, Network::Local);
         let try_open =
             |server: Server, url: &str, answer: &dyn Fn(&Url) -> Result<Reply, Error>| {
-                open(server, url, &|| false, &mut |url, _| answer(url))
+                open(server, url, None, &|| false, &mut |url, _| answer(url))
                     .map(|(seed, server)| (seed, server.declared))
             };
         for (canonical, seed) in [
@@ -437,7 +514,9 @@ mod tests {
             assert_eq!((addresses(&data).len(), &data["reasons"]), (2, &json!([])));
             assert!(data["pages"][0].get("site").is_none());
             let error = visit(&preview, site(broken)).unwrap_err();
-            assert!(error.contains("robots.txt de https://preprod.exemple.test est inaccessible"));
+            assert!(
+                error.starts_with("https://preprod.exemple.test ne répond pas, ou son robots.txt")
+            );
         }
         let down = visit(&local, |_| reply(503, "")).unwrap();
         assert_eq!(down["pages"][0]["status"], 503);

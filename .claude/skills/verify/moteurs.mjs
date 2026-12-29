@@ -1,6 +1,7 @@
 // Fait lire le même serveur aux deux moteurs, TypeScript et Rust, puis compare audits et requêtes.
 // node .claude/skills/verify/moteurs.mjs ['commande de site.mjs' …] | http://localhost:3000 [limite]
-// Avec --rendu en premier, les deux moteurs confient les pages à WebKit.
+// Avec --rendu en premier, les deux moteurs confient les pages à WebKit. Ensuite, --avec et un objet JSON
+// ajoutent des options du crawl, comme '{"mobile":true,"scope":{"exclude":["/catalogue"]},"login":"a:b"}'.
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -21,6 +22,7 @@ const { typedUrl } = await import(join(root, 'src/urls.ts'))
 const args = process.argv.slice(2)
 const javascript = args[0] === '--rendu'
 if (javascript) args.shift()
+const { login, ...options } = args[0] === '--avec' ? JSON.parse(args.splice(0, 2)[1]) : {}
 const address = /^https?:/.test(args[0] ?? '') ? args[0] : undefined
 const limit = Number((address && args[1]) ?? 50)
 if (address) args.length = 0
@@ -45,18 +47,19 @@ const program = javascript ? buildRenderer() : undefined
 
 const engines = {
   async TypeScript(url) {
-    const { seed, server } = await target(typedUrl(url))
+    const { seed, server } = await target(typedUrl(url), undefined, undefined, login)
     const browser = program && webkit(program)
     try {
-      return await crawl(seed, { server, limit, resources: true, render: browser?.render })
+      const { render } = browser ?? {}
+      return await crawl(seed, { server, limit, resources: true, login, render, ...options })
     } finally {
       await browser?.close()
     }
   },
   async Rust(url) {
     engine = spawn(join(root, 'native/target/release/parity'), [join(folder, 'base.sqlite')])
-    const request = [url, limit, { javascript, resources: true }]
-    engine.stdin.end(JSON.stringify({ op: 'visit', args: request, program }) + '\n')
+    const request = [url, limit, { javascript, resources: true, ...options }]
+    engine.stdin.end(JSON.stringify({ op: 'visit', args: request, login, program }) + '\n')
     const reply = JSON.parse(await text(engine.stdout))
     if (reply.error) throw new Error(reply.error)
     return reply.ok
@@ -77,7 +80,7 @@ async function visit(read) {
     let polls = 0
     const demandes = site?.requests().filter((path) => path !== '/api/etat.json' || !polls++)
     const plain = JSON.stringify({ result, demandes }, (key, value) =>
-      key === 'created' || key === 'ms' ? undefined : value,
+      ['started', 'created', 'ms'].includes(key) ? undefined : value,
     )
     return JSON.parse(site ? plain.replaceAll(new URL(url).host, 'SITE') : plain)
   } finally {
@@ -120,7 +123,7 @@ function patient(command) {
   if (name === 'ralentit') return true
   return name && path && Number(ms) < (path === '/' || path === '/robots.txt' ? 4_500 : 14_000)
 }
-const whole = !address && args.every(patient)
+const whole = !address && !login && !Object.keys(options).length && args.every(patient)
 if (whole && refus) compare('.site', { refus: undefined }, { refus }, ['Attendu', 'Obtenu'])
 else if (whole) {
   const paths = (list) => list.map((item) => new URL(item.url).pathname).join(' ')

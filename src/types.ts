@@ -82,6 +82,14 @@ export type PageResource = {
   blocked: SearchEngine[]
 }
 
+/** Lien vers un autre site. Seul le statut de sa destination est lu, après ses redirections. */
+export type PageLink = {
+  url: string
+  status: number | null
+  /** robots, dns, tls ou fetch quand la destination n’a donné aucune réponse exploitable. */
+  error: string
+}
+
 export type Page = {
   url: string
   status: number | null
@@ -100,6 +108,11 @@ export type Page = {
   wordCount?: number
   /** Empreinte du texte éditorial, vide sous 50 mots. Deux textes proches ont des bits proches. */
   similarity?: string
+  /**
+   * Mots du texte courant, dans leur ordre et réduits à 24 bits chacun. Vide sans deux mots à la suite.
+   * Absent d’un ancien audit, ou une fois leur place épuisée.
+   */
+  prose?: string
   geo?: import('./geo.ts').GeoPage
   technical?: TechnicalPage
   http?: PageHttp
@@ -115,6 +128,15 @@ export type Page = {
     unchecked: number
     /** Fichiers hébergés sur un autre domaine, jamais demandés. */
     external: number
+  }
+  /** Liens vers d’autres sites. Présent seulement si leur contrôle a été demandé. */
+  outbound?: {
+    /** Liens rencontrés pour la première fois sur cette page. */
+    checked: PageLink[]
+    /** Positions parmi tous les liens externes du crawl, dans l’ordre de leur contrôle. */
+    used: number[]
+    /** Liens restés sans contrôle. */
+    unchecked: number
   }
   /** robots.txt du site, relevé une fois avec la page de départ. */
   site?: {
@@ -139,6 +161,18 @@ export type Server = {
   declared?: true
 }
 
+/** Adresses que la visite devait lire. */
+export type Scope = {
+  /** Nombre d’adresses données, en plus de la page de départ. Aucun lien n’est suivi. */
+  list?: number
+  /** Seuls chemins explorés après la page de départ, écrits comme dans robots.txt. */
+  only?: string[]
+  /** Chemins laissés de côté. Ils l’emportent sur only. */
+  exclude?: string[]
+  /** Paramètres retirés des adresses. Une étoile finale vaut pour tous ceux qui commencent ainsi. */
+  ignore?: string[]
+}
+
 export type Crawl = {
   /** Page de départ. Avec server, les pages gardent leur adresse publique dès qu’elle est connue. */
   seed: string
@@ -148,10 +182,17 @@ export type Crawl = {
   agent?: string
   pages: Page[]
   truncated: boolean
+  /** Début de la visite, avant toute pause. Absent des anciens audits. */
+  started?: string
+  /** Fin de la visite. */
   created?: string
   limit?: number
   rulesVersion?: string
   reasons?: string[]
   javascript?: boolean
+  /** Le site a reçu l’agent utilisateur d’un téléphone. */
+  mobile?: true
+  /** Absent quand la visite suit tous les liens du site. */
+  scope?: Scope
   sitemap?: { url: string; urls: string[]; files: number; skipped: number; errors: string[] }
 }

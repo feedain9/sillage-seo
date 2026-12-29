@@ -1,17 +1,33 @@
+import { wantsIdeas } from './link-questions.ts'
 import { canonicalElsewhere } from './technical-server.ts'
 import type { Crawl, Page } from './types.ts'
 
-export const geoBots = [
+const uses = {
+  'OAI-SearchBot': 'Recherche',
+  'Claude-SearchBot': 'Recherche',
+  PerplexityBot: 'Recherche',
+  'ChatGPT-User': 'Visite demandée',
+  'Claude-User': 'Visite demandée',
+  'Perplexity-User': 'Visite demandée',
+  GPTBot: 'Entraînement',
+  ClaudeBot: 'Entraînement',
+  'Google-Extended': 'Entraînement',
+  '__usage_ai-training': 'Entraînement',
+} as const
+export type GeoBot = keyof typeof uses
+export const geoBots = Object.keys(uses) as GeoBot[]
+export const useOf = (bot: GeoBot) => uses[bot]
+/** Préférence commune à plusieurs éditeurs. Les règles pour tous les robots ne la concernent pas. */
+export const sharedPreference: GeoBot = '__usage_ai-training'
+// Les seuls relevés avant la 0.5.0-beta.9. Les autres restent inconnus dans ces audits.
+const firstBots: GeoBot[] = [
   'OAI-SearchBot',
   'Claude-SearchBot',
   'PerplexityBot',
   'GPTBot',
   'ClaudeBot',
-] as const
-export type GeoBot = (typeof geoBots)[number]
+]
 export const searchEngines = ['Googlebot', 'Bingbot'] as const
-export const useOf = (bot: GeoBot) =>
-  bot === 'GPTBot' || bot === 'ClaudeBot' ? 'Entraînement' : 'Recherche'
 export type GeoDocument = {
   h2: number
   paragraphs: number
@@ -25,7 +41,7 @@ export type GeoDocument = {
   missing?: string[]
 }
 export type GeoPage = {
-  bots: Record<GeoBot, { allowed: boolean; line: number | null } | null>
+  bots: { [bot in GeoBot]?: { allowed: boolean; line: number | null } | null }
   document?: GeoDocument
 }
 
@@ -36,10 +52,11 @@ function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 2097152
 }
 export function isGeo(value: unknown): value is GeoPage {
-  if (!record(value) || !record(value.bots) || Object.keys(value.bots).length !== geoBots.length)
-    return false
-  for (const agent of geoBots) {
-    const rule = value.bots[agent]
+  if (!record(value) || !record(value.bots)) return false
+  const { bots } = value
+  if (!firstBots.every((agent) => Object.hasOwn(bots, agent))) return false
+  for (const [agent, rule] of Object.entries(bots)) {
+    if (!Object.hasOwn(uses, agent)) return false
     if (
       rule !== null &&
       (!record(rule) ||
@@ -190,7 +207,12 @@ export function geoStats(data: Crawl): Record<string, number> {
     'Pages avec erreur de syntaxe JSON': s.invalidJson,
     'Pages avec paragraphe de 20 à 120 mots': s.passages,
     'Pages avec référence externe potentielle': s.sources,
-    ...Object.fromEntries(robots.map((bot) => ['Refus robots.txt pour ' + bot.agent, bot.blocked])),
+    // Un audit plus ancien ne connaît pas tous les robots. Un zéro dirait qu’ils entrent partout.
+    ...Object.fromEntries(
+      robots
+        .filter((bot) => bot.allowed + bot.blocked > 0)
+        .map((bot) => ['Refus robots.txt pour ' + bot.agent, bot.blocked]),
+    ),
   }
 }
 
@@ -200,6 +222,7 @@ export function geoAnswer(
 ): { text: string; count: number; urls: string[] } | null {
   const q = question.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
   const compact = q.replace(/[ -]/g, '')
+  if (wantsIdeas(q)) return null
   const agent = geoBots.find((a) => compact.includes(a.toLowerCase().replaceAll('-', '')))
   const json = /json[ -]?ld|donnees structurees/.test(q)
   const sources = /sources? externes?|references? externes?/.test(q)

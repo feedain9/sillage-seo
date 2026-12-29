@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -15,6 +15,9 @@ import { nativeFrontier } from '../src/frontier.ts'
 import { History } from '../src/history.ts'
 import { insights } from '../src/insights.ts'
 import { lines } from '../src/lines.ts'
+import { nextRun, Schedules } from '../src/schedule.ts'
+import { storedTriage, writeTriage } from '../src/triage-store.ts'
+import { ignore, mark, untouched, withRule } from '../src/triage.ts'
 import { buildRenderer } from './build-render.mjs'
 import { webkit } from '../src/webkit.ts'
 
@@ -84,22 +87,50 @@ function linkCounts(file, id) {
   }
 }
 
-// Même site simulé pour les deux moteurs. Seule la date du crawl peut différer.
-async function same(send, args, get) {
-  const site = {}
-  const [seed, limit, { sitemap, resources, server }] = args
-  const expected = await crawlWithTransport(
-    seed,
-    // Une page peut aussi être appelée comme fichier. Elle garde alors la même réponse.
-    async (url, signal) => (site[url] ??= await get(url, signal)),
-    { limit, sitemap, resources, server },
-  ).catch((error) => error.message)
-  const actual = await send('scan', { args, site }).catch((error) => error.message)
+/** Réponses gardées pour l’autre moteur. Un nom introuvable en est une aussi. */
+function recorded(get, site = {}) {
+  const missing = Object.assign(new Error('Nom introuvable'), { code: 'ENOTFOUND' })
+  // Une page peut aussi être appelée comme fichier. Elle garde alors la même réponse.
+  const answer = async (url, signal) => {
+    site[url] ??= await get(url, signal).catch((error) => {
+      if (error.code === missing.code) return { error: 'dns' }
+      throw error
+    })
+    if (site[url].error) throw missing
+    return site[url]
+  }
+  return { site, answer, missing }
+}
+
+/** Même visite, aux dates près. */
+function sameVisit(actual, expected) {
+  const { started, created } = actual
+  assert.ok(started <= created, `Début ${started}, fin ${created}`)
+  assert.deepEqual({ ...actual, started: expected.started, created: expected.created }, expected)
+}
+/** Dates du point de reprise. L’autre moteur doit rendre les mêmes. */
+function visited(checkpoint) {
+  const db = new DatabaseSync(checkpoint, { readOnly: true })
+  try {
+    return { ...db.prepare('SELECT started, finished AS created FROM session').get() }
+  } finally {
+    db.close()
+  }
+}
+
+// Même site simulé pour les deux moteurs. Seules les dates du crawl peuvent différer.
+async function same(send, args, get, login) {
+  const { site, answer } = recorded(get)
+  const [seed, limit, { javascript: _, ...options }] = args
+  const expected = await crawlWithTransport(seed, answer, { limit, login, ...options }).catch(
+    (error) => error.message,
+  )
+  const actual = await send('scan', { args, site, login }).catch((error) => error.message)
   // Le moteur Rust n’archive pas une visite vide, sauf quand robots.txt l’interdit.
   const refused = typeof expected === 'string' || expected.pages[0].error !== 'robots'
   const problem = typeof expected === 'string' ? expected : refused && failure(expected)
   if (problem) assert.equal(actual, 'scan · ' + problem)
-  else assert.deepEqual({ ...actual, created: expected.created }, expected)
+  else sameVisit(actual, expected)
   return expected
 }
 
@@ -109,10 +140,10 @@ const shared = JSON.parse(
 
 // Chaque document du jeu commun est une page du même site, avec ses propres en-têtes.
 async function signals(send) {
-  const { markup, cases, robots, similarity } = shared
+  const { markup, cases, robots, similarity, prose } = shared
   const bodies = [
     markup.join(''),
-    ...cases.map(({ html }) => html),
+    ...[...cases, ...prose.cases].map(({ html }) => html),
     ...Object.values(similarity).map((text) => '<main>' + text + '</main>'),
   ]
   const headers = [
@@ -127,7 +158,7 @@ async function signals(send) {
   )
   const home = bodies.map((_, i) => '<a href="/' + i + '">Cas</a>').join('')
   for (const { text } of robots) {
-    const args = [seed, 200, { javascript: false, resources: true }]
+    const args = [seed, 200, { javascript: false, resources: true, external: true }]
     let served = 0
     const { pages } = await same(send, args, async (url) => {
       if (url === seed + 'robots.txt') return { status: 200, body: text }
@@ -212,8 +243,9 @@ async function servers(send) {
   return visits
 }
 
-// Le premier audit d’un serveur, puis celui d’un agent, ajoutent une colonne à l’historique. Chaque
-// moteur relit l’autre. L’application ne lit que des visites d’agents écrites par Node.
+// Le premier audit d’un serveur, puis celui d’un agent, ajoutent une colonne à l’historique. Une liste
+// d’adresses y est notée aussi. Chaque moteur relit l’autre. L’application ne lit que des visites
+// d’agents écrites par Node.
 async function servedHistory(dir, send, file) {
   const [local, other] = places
   const get = async (url) =>
@@ -229,12 +261,13 @@ async function servedHistory(dir, send, file) {
     [other],
     [undefined],
     [local],
+    [undefined, undefined, { list: ['/suite'] }],
     [undefined, 'Claude Code'],
     [local, 'Codex'],
   ]
-  for (const [minute, [server, agent]] of visits.entries()) {
+  for (const [minute, [server, agent, scope]] of visits.entries()) {
     // Celles des agents s’arrêtent à une page sur deux.
-    const data = await crawlWithTransport(home, get, { server, limit: agent ? 1 : 20 })
+    const data = await crawlWithTransport(home, get, { server, scope, limit: agent ? 1 : 20 })
     const created = `2026-12-26T10:0${minute}:00.000Z`
     audits.push({ ...data, created, ...(agent ? { agent } : {}) })
   }
@@ -252,7 +285,7 @@ async function servedHistory(dir, send, file) {
     assert.deepEqual(links, data.agent ? {} : { navigation: 2 })
     assert.deepEqual(linkCounts(file, id), links)
   }
-  const late = { ...audits.at(-1), created: '2026-12-26T10:07:00.000Z' }
+  const late = { ...audits.at(-1), created: '2026-12-26T10:08:00.000Z' }
   audits.push(late)
   for (const path of [node, file])
     assert.equal(
@@ -266,19 +299,214 @@ async function servedHistory(dir, send, file) {
     audits.map((data) => data.server?.origin).reverse(),
   )
   assert.deepEqual(
-    expected.map(({ agent, partial }) => [agent, partial]),
-    audits.map(({ agent }) => [agent, agent && true]).reverse(),
+    expected.map(({ agent, partial, list }) => [agent, partial, list]),
+    audits.map(({ agent, scope }) => [agent, !!(agent || scope) || undefined, scope && true]).reverse(),
   )
   assert.deepEqual(rows(file), expected)
   assert.deepEqual(await send('list'), expected)
   assert.deepEqual(await send('importList'), expected)
   for (const server of [undefined, local.origin, other.origin, 'http://localhost:4000'])
-    for (const before of [1, 2, 3, 4, 5, 6, 7, 8, 9])
+    for (const before of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
       for (const total of [2, 3])
         assert.equal(
           await send('baseline', { seed: home, before, server, total }),
-          withHistory(node, (h) => h.baseline(home, false, before, server, total)) ?? null,
+          withHistory(node, (h) => h.baseline(home, {}, before, server, total)) ?? null,
         )
+}
+
+// Liste, dossiers, paramètres, téléphone, mot de passe et liens externes, en ligne et sur un serveur.
+const anchors = (...urls) => urls.map((url) => `<a href="${url}">Suite</a>`).join('')
+const elsewhere = {
+  'https://a.example/robots.txt': { status: 200, body: 'User-agent: *\nDisallow: /prive' },
+  'https://a.example/ok?utm_source=x': { status: 200, body: 'Contenu ignoré' },
+  'https://a.example/vieux': { status: 301, headers: { location: 'https://b.example/suite' } },
+  'https://b.example/robots.txt': { status: 302, headers: { location: 'http://b.example/robots.txt' } },
+  'http://b.example/robots.txt': { status: 404 },
+  'https://b.example/suite': { status: 410 },
+  'https://lent.example/robots.txt': { status: 200, body: 'User-agent: *\nCrawl-delay: 31' },
+  'https://plein.example/robots.txt': { status: 404 },
+  'https://plein.example/1': { status: 429 },
+  'https://boucle.example/robots.txt': { status: 500 },
+  'https://boucle.example/a': { status: 200 },
+  'https://rond.example/robots.txt': { status: 200, body: '' },
+  'https://rond.example/': { status: 302, headers: { location: '/' } },
+  'https://prive.example/robots.txt': { status: 404 },
+  'https://prive.example/': { status: 302, headers: { location: 'http://10.0.0.1/' } },
+}
+const reduced = {
+  '':
+    anchors(
+      '/blog/',
+      '/fr/?utm_source=menu',
+      '/fr/',
+      '/sortie',
+      '/blog/a?page=2&utm_medium=x',
+      '/prive/x',
+    ) +
+    anchors(...Object.keys(elsewhere).filter((url) => !url.endsWith('/robots.txt'))) +
+    anchors(
+      'https://a.example/ok#haut',
+      'https://a.example/prive/page',
+      'https://a.example/absente',
+      'https://perdu.example/',
+      'https://plein.example/2',
+      'https://partage.example/?u=https%3A%2F%2Fexemple.test%2Fblog%2F',
+      'http://localhost:4999/',
+      'https://b.example:8443/',
+    ),
+  'blog/': anchors('/blog/a', '/blog/prive', '/fr/', 'https://b.example/suite'),
+  'blog/a': anchors('/blog/', '/blog/a?page=2') + '<link rel="canonical" href="/blog/a?utm_source=x">',
+  'blog/a?page=2': anchors('/blog/a?page=3', 'https://a.example/vieux'),
+  'blog/prive': '',
+  'fr/': '<link rel="alternate" hreflang="fr" href="/fr/?utm_source=x">' + anchors('/blog/a??utm_id=1'),
+  'fr/?utm_source=menu': '',
+}
+const moves = { sortie: '/blog/?utm_source=sortie', depart: '/fr/', 'blog/?utm_source=sortie': '/fr/' }
+const plan = `<urlset>${['blog/', 'seule?utm_campaign=y', 'prive/y', 'blog/seule'].map((path) => `<url><loc>${home + path}</loc></url>`).join('')}</urlset>`
+const scopes = [
+  undefined,
+  { list: ['/blog/a', '/sortie', '/absente', '/fr/?utm_source=liste', '/blog/a'] },
+  { list: ['/blog/a', '/prive/x'], exclude: ['/blog/'], ignore: ['utm_*'] },
+  { list: ['/blog/a'], exclude: ['/blog/'] },
+  { list: Array.from({ length: 40 }, (_, i) => '/liste/' + i) },
+  { only: ['/blog/'] },
+  { exclude: ['*/a?page=', '/fr'] },
+  { only: ['/blog/', '/fr/$'], exclude: ['/blog/prive'], ignore: ['utm_*'] },
+  { ignore: ['*'] },
+]
+
+async function reducedSite(url) {
+  for (const { origin } of [{ origin: home.slice(0, -1) }, ...places]) {
+    if (!url.startsWith(origin + '/')) continue
+    const path = url.slice(origin.length + 1)
+    if (path === 'robots.txt') return { status: 200, body: 'User-agent: *\nDisallow: /prive' }
+    if (path === 'plan.xml') return { status: 200, body: plan }
+    if (Object.hasOwn(moves, path)) return { status: 301, headers: { location: moves[path] } }
+    return Object.hasOwn(reduced, path) ? { status: 200, body: reduced[path] } : { status: 404 }
+  }
+  const { origin } = new URL(url)
+  assert.ok(!/localhost|10\.0|:8443|partage/.test(origin), url)
+  if (Object.hasOwn(elsewhere, url)) return elsewhere[url]
+  if (!Object.keys(elsewhere).some((known) => known.startsWith(origin + '/')))
+    throw Object.assign(new Error('Nom introuvable'), { code: 'ENOTFOUND' })
+  return { status: 404 }
+}
+
+async function settings(send) {
+  const audits = []
+  const refusals = []
+  for (const server of [undefined, ...places])
+    for (const seed of [home, home + 'depart?utm_source=mail'])
+      for (const [i, scope] of scopes.entries()) {
+        const options = { javascript: false, server, scope, sitemap: home + 'plan.xml' }
+        const wide = i % 2 ? { external: true } : { external: true, mobile: true, resources: true }
+        for (const extra of [{}, wide]) {
+          const result = await same(send, [seed, 40, { ...options, ...extra }], reducedSite)
+          if (typeof result === 'string') refusals.push(result)
+          else {
+            assert.deepEqual(await send('insights', { data: result }), insights(result))
+            audits.push(result)
+          }
+        }
+      }
+  assert.equal(audits.length + refusals.length, 4 * 2 * scopes.length * 2)
+  assert.deepEqual(
+    [...new Set(refusals)],
+    ['La liste demande 41 URL avec la page de départ. Augmente la limite, fixée à 40.'],
+  )
+  // Toutes les réponses possibles d’un lien externe, dans un seul audit.
+  const { checked, unchecked } = audits[1].pages[0].outbound
+  assert.deepEqual(
+    Object.fromEntries(checked.map((link) => [link.url.slice(8), link.status ?? link.error])),
+    {
+      'a.example/ok?utm_source=x': 200,
+      'a.example/vieux': 410,
+      'b.example/suite': 410,
+      'plein.example/1': 429,
+      'boucle.example/a': 'robots',
+      'rond.example/': 'fetch',
+      'prive.example/': 'fetch',
+      'a.example/ok': 404,
+      'a.example/prive/page': 'robots',
+      'a.example/absente': 404,
+      'perdu.example/': 'dns',
+      'plein.example/2': 'fetch',
+    },
+  )
+  assert.equal(unchecked, 1)
+
+  // Un mot de passe manquant, incomplet ou refusé, sur robots.txt ou sur la page de départ.
+  const messages = new Set()
+  for (const server of [undefined, ...places])
+    for (const login of [undefined, 'nom:mot de passe', 'nom:'])
+      for (const closed of ['/robots.txt', '/'])
+        for (const status of [401, 403]) {
+          const { origin } = server ?? new URL(home)
+          const get = async (url) => (url === origin + closed ? { status } : reducedSite(url))
+          const args = [home, 5, { javascript: false, server }]
+          const result = await same(send, args, get, login)
+          if (typeof result === 'string') messages.add(result.replace(origin, '…').split('.')[0])
+          else messages.add(result.pages[0].status)
+        }
+  // null désigne un robots.txt interdit. Rien n’est alors lu.
+  const refused = [
+    'Indique un identifiant et un mot de passe',
+    '… demande un mot de passe (HTTP 401)',
+    '… refuse cet identifiant ou ce mot de passe (HTTP 401)',
+  ]
+  assert.deepEqual(messages, new Set([...refused, null, 200, 403]))
+  return audits.length
+}
+
+// Une visite commencée par un moteur et finie par l’autre, avec tous ses réglages.
+async function resumeSettings(file, server, scope) {
+  const checkpoint = file.replace('.sqlite', '.pending.sqlite')
+  const login = 'nom:mot de passe'
+  const { site, answer } = recorded(reducedSite)
+  const options = { external: true, mobile: true, server, scope, sitemap: home + 'plan.xml' }
+  const args = [home, 40, { javascript: false, ...options }]
+  const node = (more) =>
+    crawlWithTransport(home, answer, { limit: 40, login, checkpoint, ...options, ...more })
+  const clear = async () => {
+    for (const suffix of ['', '-wal', '-shm']) await rm(checkpoint + suffix, { force: true })
+  }
+  const reference = await node({ checkpoint: undefined })
+  await withRust(file, async (send) => {
+    const partial = await send('scan', { args, site, login, checkpoint: true, pause: 1 })
+    assert.deepEqual(pending(checkpoint), partial)
+    let { started } = visited(checkpoint)
+    /** La reprise garde l’heure notée par l’autre moteur. */
+    function finished(data) {
+      sameVisit(data, reference)
+      assert.deepEqual(visited(checkpoint), { started, created: data.created })
+      assert.equal(data.started, started)
+    }
+    const { total, limit, seed, javascript, ...kept } = partial
+    assert.deepEqual([total, limit, seed, javascript], [1, 40, home, false])
+    assert.deepEqual({ ...options, ...kept }, { ...options, login: true })
+    await assert.rejects(send('scan', { site, checkpoint: true }), /a besoin de l’identifiant/)
+    await assert.rejects(node({ login: undefined }), /doivent correspondre/)
+    finished(await node())
+    await clear()
+    const controller = new AbortController()
+    const { signal } = controller
+    await assert.rejects(node({ signal, onPage: () => controller.abort() }))
+    ;({ started } = visited(checkpoint))
+    const rust = await send('scan', { site, login, checkpoint: true })
+    finished(rust)
+    const id = await send('archive', { data: rust })
+    const reading = { id, mobile: true }
+    withHistory(file, (h) => {
+      assert.deepEqual(h.read(id), rust)
+      assert.deepEqual(h.modes(home), [reading])
+      const { partial, list } = h.list()[0]
+      assert.deepEqual([partial, !!list], [true, !!scope?.list])
+    })
+    assert.deepEqual(await send('modes', { seed: home }), [reading])
+    const query = { seed: home, before: id + 1, server: server?.origin }
+    assert.equal(await send('baseline', { ...query, mobile: true }), id)
+    assert.equal(await send('baseline', query), null)
+  })
 }
 
 async function sample(file, send) {
@@ -293,8 +521,7 @@ async function sample(file, send) {
   ]) {
     const options = { javascript: false, sitemap: expected.sitemap.url, resources: true }
     const args = [seed, expected.limit, options]
-    const result = await same(send, args, get)
-    assert.deepEqual({ ...result, created: expected.created }, expected)
+    sameVisit(await same(send, args, get), expected)
   }
   const queue = await nativeFrontier(
     (data) => send('frontier', { data }),
@@ -379,7 +606,7 @@ async function resume(file, checkpoint, send) {
   assert.equal(pending(checkpoint).total, 7)
   const result = await send('scan', { checkpoint: true })
   const reference = await crawlWithTransport(seed, transport, { limit: 20 })
-  assert.deepEqual({ ...result, created: reference.created }, reference)
+  sameVisit(result, reference)
   assert.deepEqual(result.reasons, ['limit'])
   // The same checkpoint can also be started in Rust and resumed in Node.
   await rm(checkpoint)
@@ -391,7 +618,7 @@ async function resume(file, checkpoint, send) {
   assert.equal(partial.total, 7)
   assert.deepEqual(pending(checkpoint), partial)
   const finished = await crawlWithTransport(seed, transport, { limit: 20, checkpoint })
-  assert.deepEqual({ ...finished, created: reference.created }, reference)
+  sameVisit(finished, reference)
   // Ici Rust crée le schéma SQLite de zéro, puis Node rouvre l’audit partiel.
   const id = await send('archive', { data: result })
   assert.deepEqual(
@@ -423,7 +650,7 @@ async function resumeResources(checkpoint, send, server) {
   assert.deepEqual([partial.total, partial.resources, partial.server], [1, true, server])
   assert.deepEqual(pending(checkpoint), partial)
   const node = await crawlWithTransport(seed, get, { checkpoint, resources: true, server })
-  assert.deepEqual({ ...node, created: reference.created }, reference)
+  sameVisit(node, reference)
   for (const suffix of ['', '-wal', '-shm']) await rm(checkpoint + suffix, { force: true })
   const controller = new AbortController()
   const { signal } = controller
@@ -437,7 +664,7 @@ async function resumeResources(checkpoint, send, server) {
     }),
   )
   const rust = await send('scan', { site, checkpoint: true })
-  assert.deepEqual({ ...rust, created: reference.created }, reference)
+  sameVisit(rust, reference)
 }
 
 // Un site dont le contenu vient de ses scripts. Chaque moteur confie ses pages à son propre programme
@@ -453,6 +680,7 @@ const scripted = {
   interdite: '<script src="/prive/app.js"></script>',
   'sans-script': '<script src="/absent.js"></script>',
   ailleurs: '<script>location.href = "/connexion"</script>',
+  ecran: '<script>document.title = innerWidth + " " + navigator.userAgent</script>',
 }
 const plain = '<title>Sans rendu</title><script>document.title = "Rendu"</script>'
 const js = (body) => ({ status: 200, headers: { 'content-type': 'text/javascript' }, body })
@@ -490,15 +718,23 @@ async function rendering(dir, server, i) {
     return site[url]
   }
   const engine = webkit(program)
+  // Une visite sur quatre se présente comme un téléphone.
+  const mobile = i === 1
   const node = (options) =>
-    crawlWithTransport(home, get, { resources: true, server, render: engine.render, ...options })
-  const args = [home, 20, { javascript: true, resources: true, server }]
+    crawlWithTransport(home, get, {
+      resources: true,
+      server,
+      mobile,
+      render: engine.render,
+      ...options,
+    })
+  const args = [home, 20, { javascript: true, resources: true, server, mobile }]
   const file = join(dir, `rendu-${i}.sqlite`)
   const checkpoint = join(dir, `rendu-${i}.pending.sqlite`)
   try {
     await withRust(file, async (send) => {
       const [expected, actual] = await Promise.all([node(), send('scan', { args, site, program })])
-      assert.deepEqual({ ...actual, created: expected.created }, expected)
+      sameVisit(actual, expected)
       const own = server && server.network !== 'public'
       assert.deepEqual(
         Object.fromEntries(expected.pages.map((page) => [page.url.slice(home.length), page.error])),
@@ -510,6 +746,8 @@ async function rendering(dir, server, i) {
           ailleurs: 'render',
         },
       )
+      const screen = expected.pages.find((page) => page.url === home + 'ecran').title
+      assert.match(screen, mobile ? /^390 .* Android .*SillageBot/ : /^1280 (?!.*Android)/)
       const [first] = expected.pages
       assert.equal(first.h1[0], 'Été 🌊 « à "bord" » \\ fin')
       assert.equal(first.resources.checked.length, 2)
@@ -565,13 +803,13 @@ async function volume(file, send) {
   )
   assert.equal(node.pages.length, limit)
   assert.equal(node.truncated, false)
-  assert.deepEqual({ ...rust, created: node.created }, node)
+  sameVisit(rust, node)
   const current = await measure('crawlRust', () =>
     send('scan', { args: [seed, limit, { javascript: false }] }),
   )
   assert.equal(current.pages.length, limit)
   for (const [index, page] of current.pages.entries()) assert.deepEqual(page, node.pages[index])
-  assert.deepEqual({ ...current, pages: [], created: node.created }, { ...node, pages: [] })
+  sameVisit({ ...current, pages: [] }, { ...node, pages: [] })
   const report = await measure('insightsNode', () => insights(node))
   assert.equal(report.links, 2 * limit - 1)
   assert.equal(report.hashed, limit)
@@ -593,6 +831,211 @@ async function volume(file, send) {
   return { pages: node.pages.length, links: report.links }
 }
 
+// L’heure n’y change ni le même jour, ni toujours d’une heure entière, ni toujours loin de minuit. Les
+// dates sont passées, car Node et macOS n’ont pas toujours la même version des règles à venir.
+const zones = [
+  'Europe/Paris',
+  'America/Havana',
+  'America/Scoresbysund',
+  'Australia/Lord_Howe',
+  'Asia/Kathmandu',
+]
+/** Prochaines dates d’une visite, jour après jour pendant plus d’un an. */
+async function calendar(send) {
+  const hours = ['00:00', '00:30', '01:00', '02:00', '02:15', '02:30', '03:00', '08:00', '23:30']
+  let shifted = 0
+  for (const hour of hours) {
+    const start = +new Date(`2025-01-06T${hour}`)
+    const times = Array.from({ length: 400 }, (_, day) => start + day * 86_400_000 + 7_200_000)
+    for (const cadence of ['daily', 'weekly']) {
+      const expected = times.map((now) => nextRun({ start, cadence }, now))
+      assert.deepEqual(await send('nextRuns', { start, cadence, times }), expected, hour)
+      const shown = expected.map((time) => new Date(time).toTimeString().slice(0, 5))
+      shifted += shown.filter((time) => time !== hour).length
+    }
+  }
+  return shifted
+}
+
+/** Une même suite de demandes, refus compris, tenue par les deux moteurs. */
+async function planning(dir, send) {
+  const file = join(dir, 'planification-node.sqlite')
+  let node = new Schedules(file)
+  const clean = (value) => JSON.parse(JSON.stringify(value ?? null))
+  const attempt = async (task) => {
+    try {
+      return clean(await task())
+    } catch (error) {
+      return error.message.replace(/^\w+ · /, '')
+    }
+  }
+  const start = +new Date('2025-03-24T08:15')
+  const plan = { seed: home, limit: 20, javascript: false, cadence: 'daily', start }
+  const scope = { only: ['/blog/'], exclude: ['*/page/'], ignore: ['utm_*'] }
+  const list = { list: ['/a', '/a?utm_source=x', '/b', '/'], ignore: ['utm_*'] }
+  const add = [
+    plan,
+    { ...plan, sitemap: '/plan.xml#haut' },
+    { ...plan, sitemap: '?plan=1', cadence: 'weekly', start: start - 60_000 },
+    { ...plan, seed: 'https://Exemple.test/fr?utm_source=x&b=1#ancre', scope, mobile: true },
+    { ...plan, scope: list, limit: 3, resources: true, external: true, javascript: true },
+    // Refus. Le premier demande une page de plus que la limite.
+    { ...plan, scope: list, limit: 2 },
+    { ...plan, cadence: 'weekly' },
+    { ...plan, resources: false },
+    { ...plan, limit: 0 },
+    { ...plan, limit: 10_001 },
+    { ...plan, limit: 1.5 },
+    { ...plan, cadence: 'monthly' },
+    { ...plan, start: start - 86_400_000 },
+    { ...plan, start: start + 366 * 86_400_000 },
+    { ...plan, seed: 'http://localhost:3000/' },
+    { ...plan, seed: 'https://a:b@exemple.test/' },
+    { ...plan, seed: 'exemple.test' },
+    { ...plan, seed: undefined },
+    { ...plan, sitemap: 'https://ailleurs.example/plan.xml' },
+    { ...plan, sitemap: ' ' },
+    { ...plan, scope: { only: ['blog'] } },
+    { ...plan, mobile: 'oui' },
+    { ...plan, javascript: undefined },
+    undefined,
+  ].map((plan) => ({ action: 'add', plan }))
+  const now = start - 86_400_000
+  // Une alerte survit aux échecs, aux arrêts et aux visites partielles. Vue ou réparée, elle s’en va.
+  const failure = (text) => ({ message: text, alert: { text } })
+  const found = { text: 'Erreur HTTP 4xx (1 page)', pair: { a: 7, b: 8 } }
+  const stopped = { message: 'Visite arrêtée.' }
+  const ends = [
+    { message: '4 URL', auditId: 8, alert: found },
+    failure('Panne'),
+    { ...stopped, seen: true },
+    failure('Panne'),
+    failure('Autre panne'),
+    stopped,
+    { message: '4 URL', auditId: 9 },
+    { message: '4 URL', auditId: 10, alert: found, uncertain: true },
+    { message: '2 URL', auditId: 11, uncertain: true },
+    { message: '4 URL', auditId: 12, uncertain: false },
+    failure('Panne'),
+    { message: '2 URL', auditId: 13, uncertain: true },
+  ]
+  const steps = [
+    ...add.map((input) => ['updatePlans', { input, now }]),
+    ['duePlan', { now: start - 60_001 }],
+    ['duePlan', { now: start - 60_000 }],
+    ['claimPlan', { id: 3, now: start + 5 }],
+    ['duePlan', { now: start + 5 }],
+    ['claimPlan', { id: 3, now: start + 6 }],
+    ['finishPlan', { id: 1, visit: { message: 'Rien' }, now: start + 6 }],
+    ['finishPlan', { id: 3, visit: { message: '3 URL', auditId: 7 }, now: start + 9 }],
+    ...ends.flatMap((visit) => [
+      ['claimPlan', { id: 3, now: start + 10 }],
+      ['updatePlans', { input: { action: 'seen', id: 3 }, now: start + 10 }],
+      ['finishPlan', { id: 3, visit, now: start + 11 }],
+      ...(visit.seen ? [['updatePlans', { input: { action: 'seen', id: 3 }, now: start + 12 }]] : []),
+    ]),
+    ['claimPlan', { id: 3, now: start + 13 }],
+    ['finishPlan', { id: 3, visit: { message: 'Visite arrêtée.' }, now: start + 8 * 86_400_000 }],
+    ['claimPlan', { id: 1, now: start - 10 }],
+    ...['pause', 'enable', 'remove', 'autre'].map((action) => [
+      'updatePlans',
+      { input: { action, id: 1 }, now: start },
+    ]),
+    ['reopenPlans', {}],
+    ['updatePlans', { input: { action: 'pause', id: 1 }, now: start }],
+    ['duePlan', { now: start + 90 * 86_400_000 }],
+    ['updatePlans', { input: { action: 'enable', id: 1 }, now: start + 90 * 86_400_000 }],
+    ['updatePlans', { input: { action: 'autre', id: 1 }, now: start }],
+    ['updatePlans', { input: { action: 'remove', id: 2 }, now: start }],
+    ['updatePlans', { input: { action: 'remove', id: 2 }, now: start }],
+  ]
+  const inNode = {
+    updatePlans: ({ input, now }) => (node.update(input, now), node.visits()),
+    duePlan: ({ now }) => node.due(now),
+    claimPlan: ({ id, now }) => node.claim(id, now),
+    finishPlan: ({ id, visit, now }) => node.finish(id, visit, now),
+    reopenPlans: () => {
+      node.close()
+      node = new Schedules(file)
+      return node.visits()
+    },
+  }
+  let refused = 0
+  try {
+    for (const [op, args] of steps) {
+      const expected = await attempt(() => inNode[op](args))
+      assert.deepEqual(await attempt(() => send(op, args)), expected, op + JSON.stringify(args))
+      refused += typeof expected === 'string'
+    }
+  } finally {
+    node.close()
+  }
+  return { steps: steps.length, refused }
+}
+
+/** Le même fichier de tri, écrit tour à tour par les deux applications. */
+async function sorting(dir, send) {
+  const path = join(dir, 'tri.json')
+  const code = 'broken_link'
+  const rule = {
+    code: 'own_1',
+    title: 'Été « à "bord" » \\ 🌊',
+    severity: 'error',
+    field: 'words',
+    test: 'below',
+    value: 0.1,
+    only: ['/blog/'],
+  }
+  const full = withRule(
+    mark(ignore(untouched, { code, target: home + 'a?b=1' }), { code, url: home + 'b' }),
+    rule,
+  )
+  // Une même origine s’écrit de plusieurs façons, que les deux moteurs doivent réduire à la même.
+  const seeds = [
+    home,
+    'https://Exemple.test:443/fr?a=1#b',
+    'https://exemple.test:8443/',
+    'http://exemple.test/',
+    'http://localhost:3000/',
+    'https://été.example/',
+    'https://xn--t-9fab.example/guide',
+    'http://[::1]:4000/',
+  ]
+  const steps = [full, ignore(untouched, { code }), untouched]
+  const clean = (value) => JSON.parse(JSON.stringify(value ?? null))
+  for (const [i, seed] of seeds.entries()) {
+    const value = steps[i % steps.length]
+    if (i % 2) await send('writeTriage', { seed, triage: value })
+    else writeTriage(path, seed, value)
+    assert.equal((await stat(path)).mode & 0o777, 0o600)
+    for (const known of seeds) {
+      const expected = clean(storedTriage(path, known))
+      assert.deepEqual(clean(await send('readTriage', { seed: known })), expected, known)
+    }
+  }
+  const sites = Object.keys(JSON.parse(await readFile(path, 'utf8')))
+  assert.equal(sites.length, 6)
+  const source = join(dir, 'classique.json')
+  writeTriage(source, home, untouched)
+  writeTriage(source, 'https://neuf.example/', full)
+  assert.equal(await send('importTriage', { source }), 1)
+  assert.deepEqual(storedTriage(path, 'https://neuf.example/'), full)
+  // Un fichier abîmé se dit avec les mêmes mots.
+  for (const text of ['', '[]', '{', 'null']) {
+    await writeFile(path, text)
+    let message = ''
+    try {
+      storedTriage(path, home)
+    } catch (error) {
+      message = error.message
+    }
+    await assert.rejects(send('readTriage', { seed: home }), { message: 'readTriage · ' + message })
+    await assert.rejects(send('writeTriage', { seed: home, triage: full }))
+    assert.equal(await readFile(path, 'utf8'), text)
+  }
+  return sites.length
+}
+
 const dir = await mkdtemp(join(tmpdir(), 'sillage-parity-'))
 try {
   const sampleFile = join(dir, 'demo.sqlite')
@@ -612,6 +1055,21 @@ try {
     await servedHistory(dir, send, served)
     return servers(send)
   })
+  const reducedVisits = await withRust(join(dir, 'reglages.sqlite'), settings)
+  const sortedSites = await withRust(join(dir, 'tri.sqlite'), (send) => sorting(dir, send))
+  for (const [i, server] of [undefined, places[0]].entries())
+    for (const j of [1, 7])
+      await resumeSettings(join(dir, `reglages-${i}-${j}.sqlite`), server, scopes[j])
+  const { TZ } = process.env
+  const shiftedVisits = {}
+  let planned
+  for (const zone of zones) {
+    process.env.TZ = zone
+    shiftedVisits[zone] = await withRust(join(dir, 'calendrier.sqlite'), calendar)
+    planned ??= await withRust(join(dir, 'planification.sqlite'), (send) => planning(dir, send))
+  }
+  if (TZ === undefined) delete process.env.TZ
+  else process.env.TZ = TZ
   // Avant les mesures. WebKit attend surtout que les pages se calment.
   await Promise.all([undefined, ...places].map((server, i) => rendering(dir, server, i)))
   const totals = await withRust(volumeFile, (send) => volume(volumeFile, send))
@@ -625,6 +1083,10 @@ try {
         demoPages: 24,
         sharedDocuments: documents,
         servedVisits,
+        reducedVisits,
+        planned,
+        sortedSites,
+        shiftedVisits,
         renderedPages: Object.keys(scripted).length,
         resumedAt: 7,
         ...totals,

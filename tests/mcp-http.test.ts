@@ -30,7 +30,7 @@ test('MCP HTTP · sessions de travail distinctes, fermeture et limite de quatre 
   const [a, b] = await Promise.all([connect(), connect()])
   assert.ok(a.transport.sessionId)
   assert.notEqual(a.transport.sessionId, b.transport.sessionId)
-  assert.equal((await a.client.listTools()).tools.length, 13)
+  assert.equal((await a.client.listTools()).tools.length, 15)
   const crawl = await a.client.callTool({ name: 'crawl_site', arguments: { url: demoSeed } })
   assert.match(JSON.stringify(crawl.structuredContent), /"source":"crawl"/)
   const first = await a.client.callTool({ name: 'audit_overview' })

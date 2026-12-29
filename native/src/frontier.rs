@@ -1,4 +1,5 @@
 //! In-process queue. The JSON adapter remains for comparison with the first hybrid release.
+use crate::scope::Folders;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
@@ -46,6 +47,11 @@ pub(crate) struct State {
     limit: usize,
     remaining: usize,
     sitemap: bool,
+    folders: Folders,
+    /// Une liste d’URL dit déjà ce qu’il faut lire. Aucun lien n’est suivi.
+    listed: bool,
+    /// Page de départ, ou celle où elle redirige. Elle est lue même hors des dossiers à explorer.
+    entry: String,
 }
 
 // Resolve relative URLs and strip fragments before enqueueing. Never switch to a
@@ -101,7 +107,25 @@ impl State {
             limit,
             remaining: budget.checked_sub(spent).ok_or(INVALID)?,
             sitemap,
+            folders: Folders::default(),
+            listed: false,
+            entry: seed,
         })
+    }
+
+    /// Ne garder que les adresses choisies par la personne.
+    pub fn choose(mut self, folders: Folders, listed: bool) -> Self {
+        (self.folders, self.listed) = (folders, listed);
+        self
+    }
+
+    /// Beaucoup d’accueils redirigent vers une langue. Cette page reste le départ de la visite.
+    pub fn arrive(&mut self, url: &str, redirect: &str) -> bool {
+        let moved = url == self.entry && !redirect.is_empty();
+        if moved {
+            self.entry = redirect.to_owned();
+        }
+        moved
     }
 
     pub fn next(&self) -> Option<&Job> {
@@ -116,11 +140,19 @@ impl State {
         self.pending.range(self.pending.len() - count..)
     }
 
-    fn discover<'a>(&mut self, urls: impl Iterator<Item = &'a str>, depth: usize) -> Step {
+    fn discover<'a>(
+        &mut self,
+        urls: impl Iterator<Item = &'a str>,
+        depth: usize,
+        entry: bool,
+    ) -> Step {
         let mut added = Vec::new();
         let mut limited = false;
         for (index, url) in urls.enumerate() {
-            if self.known.contains(url) || canonical_origin(url).as_ref() != Some(&self.origin) {
+            if self.known.contains(url)
+                || canonical_origin(url).as_ref() != Some(&self.origin)
+                || !self.folders.keep(url, entry)
+            {
                 continue;
             }
             if self.known.len() == self.limit {
@@ -151,10 +183,13 @@ impl State {
         self.pending.pop_front();
         let keep = links.len().min(self.remaining);
         self.remaining -= keep;
-        Ok(if redirect.is_empty() {
-            self.discover(links.take(keep), depth)
+        let entry = self.arrive(url, redirect);
+        Ok(if !redirect.is_empty() {
+            self.discover(std::iter::once(redirect), depth, entry)
+        } else if self.listed {
+            Step::default()
         } else {
-            self.discover(std::iter::once(redirect), depth)
+            self.discover(links.take(keep), depth, false)
         })
     }
 
@@ -166,10 +201,16 @@ impl State {
             return Err(INVALID.into());
         }
         self.sitemap = false;
-        Ok(self.discover(urls, 0))
+        // Avec une liste, le sitemap sert seulement aux contrôles.
+        Ok(if self.listed {
+            Step::default()
+        } else {
+            self.discover(urls, 0, false)
+        })
     }
 }
 
+#[derive(Default)]
 pub(crate) struct Step {
     pub added: Vec<usize>,
     pub limited: bool,

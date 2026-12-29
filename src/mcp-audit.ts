@@ -1,13 +1,14 @@
 import { z } from 'zod'
-import { comparableSeed, incomplete } from './compare.ts'
+import { corrections, progresses } from './corrections.ts'
+import { evolve, pageChanges, ruleChanges, type PageChange, type RuleChange } from './evolution.ts'
+import { health } from './measure.ts'
 import { paginate, type createQuery, type Window } from './query-engine.ts'
-import { auditRules, technicalAudit } from './technical-audit.ts'
-import { categories, type Category } from './technical-rules.ts'
+import { technicalAudit } from './technical-audit.ts'
+import { byPriority, categories, severities, type Category } from './technical-rules.ts'
+import { marks, untouched, type Triage } from './triage.ts'
 import type { Crawl } from './types.ts'
 
-const severity = ['error', 'warning', 'notice'] as const
 const themes = Object.keys(categories) as Category[]
-const codes = Object.keys(auditRules)
 
 // Les codes sont validés par le serveur. Les répéter dans le schéma de chaque outil
 // coûterait plusieurs milliers de jetons à chaque session d’agent.
@@ -15,7 +16,7 @@ const code = z
   .string()
   .regex(/^[a-z0-9_]{3,40}$/)
   .optional()
-const level = z.enum(severity).optional()
+const level = z.enum(severities).optional()
 export const selection = {
   code: code.describe('Code d’un contrôle, par exemple broken_link.'),
   category: z.enum(themes).optional(),
@@ -26,37 +27,11 @@ export const narrow = {
   category: z.string().max(20).optional().describe('Catégorie de audit_overview.'),
   severity: level,
 }
-export const changes = ['new', 'persistent', 'resolved', 'unknown'] as const
 type Selection = Window & {
   code?: string
   category?: string
-  severity?: (typeof severity)[number]
+  severity?: (typeof severities)[number]
   pathPrefix?: string
-}
-type Change = (typeof changes)[number]
-type Row = { code: string; severity: (typeof severity)[number]; affected: number }
-const priority = (a: Row, b: Row) =>
-  severity.indexOf(a.severity) - severity.indexOf(b.severity) ||
-  b.affected - a.affected ||
-  a.code.localeCompare(b.code)
-
-function validate({ code, category }: Selection) {
-  if (code && !Object.hasOwn(auditRules, code)) {
-    const near = codes.filter((key) => code.split('_').some((s) => s.length > 3 && key.includes(s)))
-    throw new Error(
-      `Code inconnu.${near.length ? ' Codes proches · ' + near.slice(0, 6).join(', ') + '.' : ''} Liste complète avec audit_rules.`,
-    )
-  }
-  if (category && !Object.hasOwn(categories, category))
-    throw new Error('Catégorie inconnue. Valeurs acceptées · ' + themes.join(', '))
-}
-function matches(code: string, filter: Selection) {
-  const rule = auditRules[code]
-  return (
-    (!filter.code || code === filter.code) &&
-    (!filter.category || filter.category === rule.category) &&
-    (!filter.severity || filter.severity === rule.severity)
-  )
 }
 
 // Une même correction de gabarit règle souvent toutes les pages d’un dossier.
@@ -65,18 +40,60 @@ function sectionOf(url: string) {
   return rest.length ? '/' + first + '/' : '/'
 }
 
+/** triage est celui de la personne pour ce site. Ce qu’elle ignore n’est pas compté, mais annoncé. */
 export function auditView(
   current: Crawl,
   before: Crawl | undefined,
   query: ReturnType<typeof createQuery>,
   source: string,
+  triage: Triage = untouched,
 ) {
   const meta = { source, ...query.meta }
-  const report = technicalAudit(current)
-  const stats = report.stats.map((row) => ({ ...row, ...auditRules[row.code] })).sort(priority)
+  const report = technicalAudit(current, triage)
+  const known = report.rules
+  const priority = byPriority(known, (row: { code: string; affected: number }) => row.affected)
+  const stats = report.stats
+    .map(({ ignored, ...row }) => {
+      const { linked: _, ...rule } = known[row.code]
+      return {
+        ...row,
+        ...rule,
+        ...(ignored && { ignored }),
+        ...(report.dismissed.has(row.code) && { dismissed: true }),
+      }
+    })
+    .sort(priority)
   const order = new Map(stats.map((row, i) => [row.code, i]))
   const rank = (a: { code: string }, b: { code: string }) => order.get(a.code)! - order.get(b.code)!
   const findings = report.findings.sort(rank)
+  const markOf = marks(triage)
+
+  function validate({ code, category }: Selection) {
+    if (code && !Object.hasOwn(known, code)) {
+      const near = Object.keys(known).filter((key) =>
+        code.split('_').some((s) => s.length > 3 && key.includes(s)),
+      )
+      throw new Error(
+        `Code inconnu.${near.length ? ' Codes proches · ' + near.slice(0, 6).join(', ') + '.' : ''} Liste complète avec audit_rules.`,
+      )
+    }
+    if (category && !Object.hasOwn(categories, category))
+      throw new Error('Catégorie inconnue. Valeurs acceptées · ' + themes.join(', '))
+  }
+  function matches(code: string, filter: Selection) {
+    const rule = known[code]
+    return (
+      (!filter.code || code === filter.code) &&
+      (!filter.category || filter.category === rule.category) &&
+      (!filter.severity || filter.severity === rule.severity)
+    )
+  }
+  // Un agent croirait sinon que ces contrôles n’ont rien trouvé.
+  function aside(q: Selection, selects: (url: string) => boolean) {
+    const rules = [...report.dismissed].filter((code) => matches(code, q)).length
+    const count = report.ignored.filter(({ code, url }) => matches(code, q) && selects(url)).length
+    return rules || count ? { ignored: { rules, findings: count } } : {}
+  }
   const paths = new Map<string, { path: string; section: string }>()
   function locate(url: string) {
     let place = paths.get(url)
@@ -88,9 +105,9 @@ export function auditView(
     const described: Record<string, Record<string, string>> = {}
     for (const { code } of rows) {
       if (described[code]) continue
-      const { title, severity, category } = auditRules[code]
+      const { title, severity, category } = known[code]
       described[code] = { title, severity, category }
-      for (const field of fields) described[code][field] = auditRules[code][field]
+      for (const field of fields) described[code][field] = known[code][field]
     }
     return described
   }
@@ -107,7 +124,7 @@ export function auditView(
     const byRule = new Map<string, Map<string, Set<string>>>()
     for (const { url, code } of findings) {
       if (!inside(url)) continue
-      const rule = auditRules[code]
+      const rule = known[code]
       if (rule.severity === 'error') failing.add(url)
       if (!matches(code, q)) continue
       urls.add(url)
@@ -119,7 +136,7 @@ export function auditView(
       if (!sections.has(section)) sections.set(section, new Set())
       sections.get(section)!.add(url)
     }
-    const known = prefix
+    const addresses = prefix
       ? [...new Set([...pages.map((p) => p.url), ...(current.sitemap?.urls ?? [])])]
       : []
     const checks = stats
@@ -127,24 +144,35 @@ export function auditView(
       .map((row) => {
         if (!prefix) return row
         const count = { checked: 0, affected: 0, unknown: 0 }
-        for (const url of known) {
+        let ignored = 0
+        for (const url of addresses) {
           if (!inside(url)) continue
           const state = report.state(row.code, url)
           if (state === 'unknown') count.unknown++
-          if (state === 'clear' || state === 'affected') count.checked++
+          else if (state !== 'outside') count.checked++
           if (state === 'affected') count.affected++
+          if (state === 'ignored') ignored++
         }
-        return { ...row, ...count }
+        const { ignored: _, ...rest } = row
+        return { ...rest, ...count, ...(ignored && { ignored }) }
       })
-    const read = pages.filter((p) => p.status !== null)
-    const withError = read.filter((p) => failing.has(p.url)).length
+    // Une correction annoncée se vérifie avec un audit plus récent qu’elle.
+    const announced = corrections(current, report, triage).filter(
+      ({ code, url }) => matches(code, q) && (!url || inside(url)),
+    )
+    const steps = progresses.flatMap((step) => {
+      const { length } = announced.filter(({ progress }) => progress === step)
+      return length ? [[step, length]] : []
+    })
     return {
       ...meta,
       pages: pages.length,
       affectedUrls: urls.size,
-      health: read.length ? Math.round(100 * (1 - withError / read.length)) : null,
+      health: health(pages, failing),
       ruleCount: checks.length,
-      rulesWithUnknown: checks.filter((c) => c.unknown > 0).length,
+      rulesWithUnknown: checks.filter((c) => c.unknown > 0 && !c.dismissed).length,
+      ...aside(q, inside),
+      ...(steps.length && { corrections: Object.fromEntries(steps) }),
       categories: themes.flatMap((category) => {
         const group = checks.filter((row) => row.category === category)
         if (!group.length) return []
@@ -154,7 +182,7 @@ export function auditView(
             rules: group.length,
             withFindings: group.filter((c) => c.affected > 0).length,
             affectedUrls: byCategory.get(category)?.size ?? 0,
-            withUnknown: group.filter((c) => c.unknown > 0).length,
+            withUnknown: group.filter((c) => c.unknown > 0 && !c.dismissed).length,
           },
         ]
       }),
@@ -207,78 +235,95 @@ export function auditView(
       }
     }
     const selected = findings.filter((f) => matches(f.code, q) && selects(f.url))
-    const page = paginate(selected, q, (f) => ({
-      code: f.code,
-      page: query.reference(f.url),
-      target: f.target ? query.reference(f.target) : null,
-      evidence: f.evidence,
-    }))
+    const page = paginate(selected, q, (f) => {
+      const mark = markOf(f)
+      return {
+        code: f.code,
+        page: query.reference(f.url),
+        target: f.target ? query.reference(f.target) : null,
+        evidence: f.evidence,
+        ...(mark && { done: mark.at }),
+      }
+    })
     return {
       ...meta,
       state: 'affected',
       affectedUrls: new Set(selected.map((f) => f.url)).size,
+      ...aside(q, selects),
       rules: describe(page.rows, ['fix']),
       ...page,
     }
   }
 
-  // Un changement porte sur un contrôle et une URL source. compare_runs détaille les couples de liens.
-  function differences(previous: Crawl) {
-    comparableSeed(previous, current)
-    const baseline = technicalAudit(previous)
-    const rows: { code: string; url: string; change: Change }[] = []
-    const seen = new Map<string, Set<string>>()
-    const partial = query.partial || incomplete(previous)
-    function add({ code, url }: { code: string; url: string }) {
-      if (!seen.has(code)) seen.set(code, new Set())
-      const urls = seen.get(code)!
-      if (urls.has(url)) return
-      urls.add(url)
-      const a = baseline.state(code, url),
-        b = report.state(code, url)
-      const scopeChanged =
-        auditRules[code].category === 'sitemap' && previous.sitemap?.url !== current.sitemap?.url
-      let change: Change = 'unknown'
-      if (!scopeChanged) {
-        if (a === 'affected' && b === 'affected') change = 'persistent'
-        else if (a === 'clear' && b === 'affected') change = 'new'
-        else if (a === 'affected' && b === 'clear') change = 'resolved'
-      }
-      rows.push({ code, url, change })
-    }
-    findings.forEach(add)
-    baseline.findings.forEach(add)
-    return { rows: rows.sort(rank), partial }
-  }
-  let diff: ReturnType<typeof differences> | undefined
-  function delta(q: Selection & { change?: Change }) {
-    validate(q)
+  let compared: ReturnType<typeof evolve> | undefined
+  function since() {
     if (!before)
       throw new Error(
         'Aucune référence pour cet audit. Relance crawl_site après la correction, ou choisis deux audits avec open_audit.',
       )
-    diff ??= differences(before)
-    const counts = { new: 0, persistent: 0, resolved: 0, unknown: 0 }
-    const selected = diff.rows.filter((row) => {
+    compared ??= evolve(before, current, triage, report)
+    const { partial, rules, pages } = compared
+    const origin = {
+      ...meta,
+      before: before.created ?? null,
+      ...(before.server ? { beforeServer: before.server.origin } : {}),
+      partial,
+    }
+    return { origin, rules, pages }
+  }
+
+  let changed: ReturnType<ReturnType<typeof evolve>['rules']> | undefined
+  function delta(q: Selection & { change?: RuleChange }) {
+    validate(q)
+    const { origin, rules } = since()
+    changed ??= rules().toSorted(rank)
+    const all = Object.fromEntries(ruleChanges.map((change) => [change, 0])) as Record<
+      RuleChange,
+      number
+    >
+    const selected = changed.filter((row) => {
       if (!matches(row.code, q)) return false
-      counts[row.change]++
-      return !q.change || row.change === q.change
+      all[row.change]++
+      return q.change ? row.change === q.change : row.change !== 'outside'
     })
+    // Les visites courantes n’en ont pas. Ces deux compteurs n’apparaissent que s’ils servent.
+    const { removed, outside, ...counts } = all
     const page = paginate(selected, q, ({ code, url, change }) => ({
       code,
       change,
       page: query.reference(url),
     }))
     return {
-      ...meta,
-      before: before.created ?? null,
-      ...(before.server ? { beforeServer: before.server.origin } : {}),
-      partial: diff.partial,
-      counts,
+      ...origin,
+      counts: { ...counts, ...(removed && { removed }), ...(outside && { outside }) },
       unit: 'rule_url',
       rules: describe(page.rows, []),
       ...page,
     }
   }
-  return { overview, catalog, evidence, delta }
+
+  function turnover(q: Window & { change?: PageChange; pathPrefix?: string }) {
+    const { origin, pages } = since()
+    const counts: Partial<Record<PageChange, number>> = {}
+    const rows = pages().filter(({ change, url }) => {
+      if (q.pathPrefix && !locate(url).path.startsWith(q.pathPrefix)) return false
+      counts[change] = (counts[change] ?? 0) + 1
+      return !q.change || change === q.change
+    })
+    // Dans l’ordre de lecture, une page ajoutée passerait après des centaines de titres modifiés.
+    rows.sort((a, b) => pageChanges.indexOf(a.change) - pageChanges.indexOf(b.change))
+    return {
+      ...origin,
+      counts,
+      ...paginate(rows, q, ({ change, url, target, before, after, evidence }) => ({
+        change,
+        page: query.reference(url),
+        ...(target && { target: query.reference(target) }),
+        ...(before !== undefined && { before: query.excerpt(before, 300) }),
+        ...(after !== undefined && { after: query.excerpt(after, 300) }),
+        evidence,
+      })),
+    }
+  }
+  return { overview, catalog, evidence, delta, turnover }
 }

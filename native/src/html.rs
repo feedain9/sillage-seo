@@ -1,5 +1,7 @@
 //! Extraction SEO à partir du HTML reçu. Seule l'empreinte du texte normalisé
 //! est conservée dans la capture, avec les compteurs et métadonnées publics.
+use crate::prose::{prose, Lists};
+use crate::scope::Cleaner;
 use crate::server::{home, Links};
 use crate::similarity::fingerprint;
 use ego_tree::{iter::Edge, NodeRef};
@@ -44,14 +46,16 @@ struct Requirement {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Tables {
+pub(crate) struct Tables {
+    pub(crate) mobile_agent: String,
     anchors: HashSet<String>,
     schema_parts: HashSet<String>,
     schema: HashMap<String, Requirement>,
+    pub(crate) prose: Lists,
 }
 
 /// Listes communes aux deux moteurs, embarquées à la compilation.
-static TABLES: LazyLock<Tables> = LazyLock::new(|| {
+pub(crate) static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../src/audit-tables.json")).expect("audit-tables.json")
 });
 
@@ -100,7 +104,7 @@ fn words(text: &str, limit: usize) -> usize {
     WORD.find_iter(text).take(limit).count()
 }
 
-fn nfc(text: String) -> String {
+pub(crate) fn nfc(text: String) -> String {
     if text.is_ascii() || is_nfc_quick(text.chars()) == IsNormalized::Yes {
         text
     } else {
@@ -173,6 +177,16 @@ fn resolve(at: Place, raw: &str) -> Option<Url> {
 fn target(at: Place, raw: Option<&str>) -> Option<Url> {
     let raw = raw.filter(|s| !s.trim_matches(space).is_empty())?;
     resolve(at, raw).filter(|url| within_url_limit(url.as_str()))
+}
+
+/// Adresse sous laquelle un lien est exploré, sans les paramètres ignorés. Un autre site garde les
+/// siens, qui disent parfois quelle page il doit afficher.
+fn destination(at: Place, raw: &str, cleaner: &Cleaner) -> Option<Url> {
+    let raw = Some(raw).filter(|s| !s.trim_matches(space).is_empty())?;
+    let url = resolve(at, raw)?;
+    let own = url.origin() == at.page.origin();
+    let url = if own { cleaner.clean(url) } else { url };
+    within_url_limit(url.as_str()).then_some(url)
 }
 
 fn is_html(el: &Element) -> bool {
@@ -282,7 +296,7 @@ pub fn extract(page: &mut Value, html: &str, reasons: &mut BTreeSet<String>) -> 
         .and_then(|s| Url::parse(s).ok())
         .filter(|url| matches!(url.scheme(), "http" | "https"))
         .ok_or("URL de page invalide.")?;
-    extract_at(page, html, reasons, &url, None).map(|_| ())
+    extract_at(page, html, reasons, &url, None, &Cleaner::default()).map(|_| ())
 }
 
 pub(crate) fn extract_at(
@@ -292,6 +306,7 @@ pub(crate) fn extract_at(
     url: &Url,
     // Présent quand un serveur local ou une préproduction répond à la place du site.
     server: Option<&Links>,
+    cleaner: &Cleaner,
 ) -> Result<technical::Found, String> {
     if html.len() > 2 * 1024 * 1024 {
         return Err("Document de plus de 2 Mio.".into());
@@ -382,10 +397,13 @@ pub(crate) fn extract_at(
                     continue;
                 };
                 technical.link(raw, at);
-                let Some(href) = target(at, Some(raw)).filter(|href| href.origin() == origin)
-                else {
+                let Some(href) = destination(at, raw, cleaner) else {
                     continue;
                 };
+                if href.origin() != origin {
+                    technical.leave(href, at);
+                    continue;
+                }
                 if let Some(name) = Some(node).filter(|_| tag == "a").and_then(anchor_name) {
                     technical.anchor(&name);
                 }
@@ -429,9 +447,10 @@ pub(crate) fn extract_at(
             base: base.as_ref().unwrap_or(url),
             server,
         };
-        let (data, editorial) = geo::collect(&document, &origin, at);
+        let (data, editorial, running) = geo::collect(&document, &origin, at);
         page["geo"]["document"] = data;
         page["similarity"] = fingerprint(&nfc(editorial)).into();
+        page["prose"] = prose(running).into();
     }
     let count = words(&text, usize::MAX);
     page["wordCount"] = count.into();
@@ -522,6 +541,16 @@ mod tests {
             fixture["similarity"]["expected"]["base"]
         );
         assert_eq!(parse("<p>Bref</p>")["similarity"], "");
+        for case in fixture["prose"]["cases"].as_array().unwrap() {
+            let result = parse(case["html"].as_str().unwrap());
+            let lines = case["words"].as_array().unwrap().iter();
+            let expected: Vec<_> = lines
+                .map(|line| line.as_str().unwrap().split(' ').map(crate::prose::code))
+                .map(|words| words.collect::<String>())
+                .collect();
+            assert_eq!(result["prose"], expected.join("."), "{}", case["name"]);
+            assert!(valid(&result), "{}", case["name"]);
+        }
     }
 
     #[test]
@@ -538,7 +567,16 @@ mod tests {
             result["url"] = url.as_str().into();
             let html = case["html"].as_str().unwrap();
             let mut reasons = BTreeSet::new();
-            extract_at(&mut result, html, &mut reasons, &url, Some(&links)).unwrap();
+            let cleaner = Cleaner::default();
+            extract_at(
+                &mut result,
+                html,
+                &mut reasons,
+                &url,
+                Some(&links),
+                &cleaner,
+            )
+            .unwrap();
             assert!(valid(&result), "{}", case["name"]);
             let sources = &result["geo"]["document"]["sources"];
             assert_eq!(sources, &case["sources"], "{}", case["name"]);

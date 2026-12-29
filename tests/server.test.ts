@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { createServer, type RequestListener } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -17,6 +17,7 @@ import { queryAnswer } from '../src/query.ts'
 import { continues, open, target } from '../src/server.ts'
 import { technicalAudit } from '../src/technical-audit.ts'
 import { accessNotes, sealed, servedBy, serverNotes } from '../src/technical-server.ts'
+import { transport } from '../src/transport.ts'
 import type { AuditCode } from '../src/technical-rules.ts'
 import type { Crawl, Network, Server } from '../src/types.ts'
 import { mapping, typedUrl, written } from '../src/urls.ts'
@@ -293,7 +294,7 @@ test('explique pourquoi un serveur ne peut pas être exploré', async () => {
   })
   await assert.rejects(target(origin), /redirige vers https:\/\/exemple\.test\./)
   await assert.rejects(target(site + '/https', origin), new RegExp(`vers https://localhost:${port}\\.`))
-  await assert.rejects(target(site + '/prive', origin), /HTTP 401.*aucun identifiant/)
+  await assert.rejects(target(site + '/prive', origin), /demande un mot de passe \(HTTP 401\)/)
   assert.equal((await target(site + '/boucle', origin)).seed, site + '/boucle')
   const heavy = await visit(origin + '/lourde')
   assert.deepEqual([heavy.pages.length, heavy.pages[0].error], [1, 'size'])
@@ -382,6 +383,156 @@ test('laisse un serveur de développement livrer ses modules un par un pendant l
   assert.deepEqual(preview, { h1: undefined, reasons: ['render'], files: 12 })
 })
 
+test('envoie le mot de passe au seul serveur visité, sans jamais l’écrire', async () => {
+  const seen: (string | undefined)[] = []
+  const login = 'été:mot de:passe'
+  const expected = 'Basic ' + Buffer.from(login).toString('base64')
+  const { origin } = await serve((req, res) => {
+    seen.push(req.headers.authorization)
+    if (req.url === '/robots.txt') return res.writeHead(404).end()
+    if (req.headers.authorization !== expected)
+      return res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="essai"' }).end()
+    if (req.url === '/style.css') return res.writeHead(200, { 'content-type': 'text/css' }).end('a{}')
+    if (req.url === '/p') return res.writeHead(302, { location: 'http://127.0.0.1:1/ailleurs' }).end()
+    html(
+      res,
+      '<a href="/p">P</a><a href="https://autre.example/">Autre</a>',
+      '<link rel=stylesheet href="/style.css">',
+    )
+  })
+  const locked = new RegExp(`${origin} demande un mot de passe \\(HTTP 401\\)`)
+  await assert.rejects(target(origin), locked)
+  await assert.rejects(target(origin, undefined, undefined, 'a:b'), /refuse cet identifiant/)
+  const start = await target(origin, undefined, undefined, login)
+  await assert.rejects(crawl(start.seed, start), locked)
+  await assert.rejects(crawl(start.seed, { ...start, login: 'a:b' }), /refuse cet identifiant/)
+  seen.length = 0
+  const dir = mkdtempSync(join(tmpdir(), 'sillage-login-'))
+  try {
+    const checkpoint = join(dir, 'reprise.sqlite')
+    const options = { ...start, login, checkpoint, resources: true }
+    const stop = new AbortController()
+    await assert.rejects(
+      crawl(start.seed, { ...options, signal: stop.signal, onPage: () => stop.abort() }),
+    )
+    assert.equal(pending(checkpoint)?.login, true)
+    // Reprendre sans mot de passe reviendrait à explorer un autre site.
+    await assert.rejects(crawl(start.seed, { ...options, login: undefined }), /doivent correspondre/)
+    const audit = await crawl(start.seed, options)
+    assert.deepEqual(
+      audit.pages.map((page) => page.status),
+      [200, 302],
+    )
+    assert.ok(seen.length >= 5 && seen.every((value) => value === expected))
+    for (const text of [JSON.stringify(audit), readFileSync(checkpoint, 'latin1')])
+      for (const secret of ['mot de:passe', 'passe', expected.slice(6)])
+        assert.ok(!text.includes(secret), secret)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('refuse d’envoyer un mot de passe en clair sur Internet', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sillage-refus-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const send: Transport = async () => ({ status: 401 })
+  const visit = (seed: string, options: CrawlOptions) => crawlWithTransport(seed, send, options)
+  await assert.rejects(visit('http://exemple.com/', { login: 'a:b' }), /n’est pas en HTTPS/)
+  await assert.rejects(visit('https://exemple.com/', { login: 'a:b' }), /refuse cet identifiant/)
+  await assert.rejects(
+    visit('https://exemple.com/', {}),
+    /https:\/\/exemple\.com demande un mot de passe/,
+  )
+  const preview: Server = { origin: 'http://preprod.exemple.com', network: 'public' }
+  await assert.rejects(open(preview, site, undefined, 'a:b'), /n’est pas en HTTPS/)
+  for (const login of ['a', ':b', 'a:', 'a:b\r\nX: y', 'a'.repeat(1000) + ':b'])
+    await assert.rejects(visit('https://exemple.com/', { login }), /un identifiant et un mot de passe/)
+  // robots.txt ouvert, page de départ fermée. Aucun audit d’une seule page 401.
+  const start: Transport = async (url) => ({ status: url.endsWith('/robots.txt') ? 200 : 401 })
+  await assert.rejects(crawlWithTransport('https://exemple.com/', start), /demande un mot de passe/)
+  // Rien n’a été lu. Un crawl en pause empêcherait de recommencer avec le bon mot de passe.
+  const checkpoint = join(dir, 'pause.sqlite')
+  for (const refuse of [send, start])
+    for (const login of [undefined, 'a:b']) {
+      await assert.rejects(
+        crawlWithTransport('https://exemple.com/', refuse, { checkpoint, login }),
+        /\(HTTP 401\)/,
+      )
+      assert.deepEqual(readdirSync(dir), [])
+    }
+  // Un autre mot de passe à la reprise laisse les pages déjà lues.
+  const stop = new AbortController()
+  const accept: Transport = async () => ({ status: 200, body: '<a href="/suite">Suite</a>' })
+  const paused = { checkpoint, login: 'a:b', signal: stop.signal, onPage: () => stop.abort() }
+  await assert.rejects(crawlWithTransport('https://exemple.com/', accept, paused), {
+    name: 'AbortError',
+  })
+  await assert.rejects(
+    crawlWithTransport('https://exemple.com/', send, { checkpoint, login: 'a:c' }),
+    /refuse cet identifiant/,
+  )
+  assert.equal(pending(checkpoint)?.total, 1)
+  // Une autre page fermée reste un constat ordinaire.
+  const inner: Transport = async (url) =>
+    url.endsWith('/compte') ? { status: 401 } : { status: 200, body: '<a href="/compte">Compte</a>' }
+  const { pages } = await crawlWithTransport('https://exemple.com/', inner)
+  assert.deepEqual(
+    pages.map((page) => page.status),
+    [200, 401],
+  )
+})
+
+test('se présente comme un téléphone sans cacher son nom', async () => {
+  const agents: (string | undefined)[] = []
+  const { origin } = await serve((req, res) => {
+    agents.push(req.headers['user-agent'])
+    if (req.url === '/robots.txt') {
+      res.setHeader('content-type', 'text/plain')
+      return res.end('User-agent: SillageBot\nDisallow: /prive\n\nUser-agent: *\nAllow: /')
+    }
+    html(res, '<a href="/prive">Privé</a>')
+  })
+  const start = { seed: origin + '/', server: { origin, network: 'local' as const } }
+  const desktop = await crawl(start.seed, start)
+  const phone = await crawl(start.seed, { ...start, mobile: true })
+  assert.deepEqual([desktop.mobile, phone.mobile], [undefined, true])
+  assert.equal(new Set(agents.slice(0, 2)).size, 1)
+  assert.match(agents[0]!, /^SillageBot\/0\.5$/)
+  assert.equal(new Set(agents.slice(2)).size, 1)
+  assert.match(
+    agents[2]!,
+    /^Mozilla\/5\.0 \(Linux; Android .*Mobile Safari.*\(compatible; SillageBot\/0\.5\)$/,
+  )
+  // Les règles écrites pour Sillage valent dans les deux cas.
+  assert.deepEqual(
+    [desktop, phone].map((audit) => audit.pages[1].error),
+    ['robots', 'robots'],
+  )
+})
+
+test('lit l’en-tête d’un lien externe sans télécharger sa page', async () => {
+  let sent = 0
+  const { origin } = await serve((req, res) => {
+    if (req.url === '/ancien') return res.writeHead(301, { location: '/lourd' }).end()
+    res.writeHead(200, { 'content-type': 'video/mp4' })
+    const send = () => {
+      if (res.destroyed) return
+      sent += 65_536
+      if (res.write(Buffer.alloc(65_536))) setImmediate(send)
+      else res.once('drain', send)
+    }
+    send()
+  })
+  const { readLink } = transport({ trusted: () => true, reasons: new Set(), network: 'local' })
+  const moved = await readLink(origin + '/ancien')
+  assert.deepEqual([moved.status, moved.headers.location], [301, '/lourd'])
+  assert.equal((await readLink(origin + '/lourd')).status, 200)
+  assert.ok(sent < 8 * 1024 * 1024, String(sent))
+  // Le même lien n’est jamais demandé sur ce Mac pendant une vraie visite.
+  const online = transport({ trusted: () => true, reasons: new Set() })
+  await assert.rejects(online.readLink(origin + '/lourd'), /hors du réseau/)
+})
+
 test('ignore un robots.txt qui ferme un serveur local et le respecte en ligne', async () => {
   const robots = { status: 200, body: 'User-agent: *\nDisallow: /' }
   const routes = { '/robots.txt': robots, '/': document('<a href="/a">Suite</a>'), '/a': document('') }
@@ -405,12 +556,14 @@ test('ignore un robots.txt qui ferme un serveur local et le respecte en ligne', 
         'robots_blocked',
         'search_engine_blocked',
         'search_bot_blocked',
+        'user_bot_blocked',
         'robots_missing',
       ),
       {
         robots_blocked: 'unknown',
         search_engine_blocked: 'unknown',
         search_bot_blocked: 'unknown',
+        user_bot_blocked: 'unknown',
         robots_missing: 'unknown',
       },
     )
@@ -781,10 +934,7 @@ test('nomme le serveur et dit pourquoi rien n’a pu être lu', async () => {
     'robots.txt ferme ce serveur aux moteurs. Celui du site en ligne reste à vérifier.',
   ])
   for (const [error, message] of [
-    [
-      'robots-unavailable',
-      /^robots\.txt de https:\/\/preprod\.exemple\.test est inaccessible.*mot de passe/,
-    ],
+    ['robots-unavailable', /^https:\/\/preprod\.exemple\.test ne répond pas, ou son robots\.txt/],
     ['tls', /^Le certificat HTTPS de https:\/\/preprod\.exemple\.test/],
     ['size', /dépasse 2 Mio/],
     ['fetch', /Vérifie son adresse/],

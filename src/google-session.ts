@@ -1,14 +1,13 @@
 // Une commande du panneau Google, commune aux deux applications. Chacune garde la session en mémoire
 // et ouvre ses propres boîtes de dialogue.
 import { collectGoogle, importCredential, importKey, type GoogleAccess } from './google-api.ts'
+import { demoGoogleReport } from './google-demo.ts'
+import { googleCsv, googleJson } from './google-export.ts'
 import {
-  demoGoogleReport,
-  describeGoogle,
   emptyGoogleReport,
-  exportGoogle,
   GoogleError,
-  googleLocalAnswer,
   googlePreview,
+  googleViews,
   isDemo,
   validateGoogleRequest,
 } from './google.ts'
@@ -84,14 +83,22 @@ async function run(
     return 'Accès chargé en mémoire. Aucun envoi effectué.'
   }
   if (command.action === 'export') {
-    const { format } = command
-    const name = 'sillage-google' + (isDemo(data) ? '-demo' : '')
-    const saved = await host.save(exportGoogle(session.report, format), name, format)
-    return saved ? 'Mesures Google exportées en ' + format.toUpperCase() + '.' : 'Export annulé.'
+    let name = 'sillage-google' + (isDemo(data) ? '-demo' : '')
+    let text
+    if (command.format === 'json') text = googleJson(session.report)
+    else {
+      text = googleCsv(data, session.report, command.view)
+      name += '-' + fileName(googleViews[command.view])
+    }
+    const saved = await host.save(text, name, command.format)
+    return saved
+      ? 'Mesures Google exportées en ' + command.format.toUpperCase() + '.'
+      : 'Export annulé.'
   }
   if (command.action !== 'run') throw new GoogleError('Commande Google invalide.')
   const { request } = command
-  validateGoogleRequest(data, request)
+  const { report } = session
+  validateGoogleRequest(data, report, request)
   if (isDemo(data)) {
     session.report = demoGoogleReport(data, request)
     return 'Exemple recalculé localement.'
@@ -99,26 +106,23 @@ async function run(
   const { credential, key } = session.access
   if ((request.gsc || request.ga4) && !credential)
     throw new GoogleError('Importe un accès Google avant de demander ces mesures.')
+  const service = credential?.kind === 'service'
+  const preview = googlePreview({ data, report, request, service, key: !!key, most: 10 })
   const detail =
-    shortened(googlePreview(data, request, credential?.kind === 'service', !!key)) +
+    shortened(preview) +
     '\n\nCes appels peuvent consommer le quota du projet. Les mesures restent en mémoire après export. Utilise Déconnecter pour les supprimer.'
   const agreed = await host.confirm(detail)
   signal.throwIfAborted()
   if (!agreed) return 'Envoi annulé.'
-  session.report = await collectGoogle(data, session.report, request, session.access, signal)
+  session.report = await collectGoogle(data, report, request, session.access, signal)
   return session.report.errors.length ? 'Certaines mesures sont indisponibles.' : 'Mesures reçues.'
 }
 
+/** « Écarts avec le crawl » devient ecarts-avec-le-crawl. */
+const fileName = (label: string) =>
+  label.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replaceAll(' ', '-')
+
 // Une boîte de dialogue de macOS grandit avec son texte, jusqu’à pousser ses boutons hors de l’écran.
-// Le panneau, juste derrière, montre ces adresses en entier.
+// Le panneau, juste derrière, montre toutes ces adresses en entier.
 const shortened = (text: string) =>
   text.replace(/\S{201,}/g, (url) => url.slice(0, 150) + '…' + url.slice(-50))
-
-/** Ce que le chat sait des mesures de l’audit. Le résumé seul part chez un assistant externe. */
-export const googleForChat = (report: GoogleReport | undefined, question: string) => ({
-  answer: () => googleLocalAnswer(report, question),
-  summary: () =>
-    report && (report.gsc || report.ga4 || report.rows.some((row) => row.mobile || row.desktop))
-      ? describeGoogle(report)
-      : undefined,
-})

@@ -1,28 +1,30 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
-  ChevronLeft,
-  ChevronRight,
   Copy,
   FileCode2,
   Globe,
   House,
-  Info,
+  Link2,
   MousePointer2,
   Network,
   Route,
-  Search,
   X,
 } from 'lucide-react'
 import { graphIndex, insights } from '../src/insights.ts'
-import type { Crawl, Page } from '../src/types.ts'
+import { scopeNotes } from '../src/scope.ts'
+import type { Crawl } from '../src/types.ts'
+import { Links } from './links.tsx'
+import { Blank, caption, Code, format, match, Pager, quantity, Query, short } from './map-parts.tsx'
 import { useEscape } from './use-escape.ts'
+import type { Sorting } from './use-triage.ts'
 import './map.css'
 
 const modes = {
   graph: ['Maillage', Network],
+  links: ['Liens à ajouter', Link2],
   chains: ['Chaînes et boucles', Route],
   duplicates: ['Contenus dupliqués', Copy],
   sitemap: ['Sitemap', FileCode2],
@@ -30,11 +32,15 @@ const modes = {
 type Mode = keyof typeof modes
 type Props = {
   data: Crawl
+  id: number
+  sorting: Sorting
   nativeReport?: ReturnType<typeof insights>
   initial?: Mode
   startUrl?: string
   close: () => void
   inspect: (url: string) => void
+  /** Ouvrir Outils sur les mesures Google. */
+  measure: () => void
 }
 type Shared = {
   graph: ReturnType<typeof graphIndex>
@@ -42,109 +48,7 @@ type Shared = {
   inspect: Props['inspect']
   center: (url: string) => void
 }
-const format = new Intl.NumberFormat('fr-FR').format
 const percent = new Intl.NumberFormat('fr-FR', { style: 'percent', maximumFractionDigits: 2 }).format
-const quantity = (n: number, singular: string, plural = singular + 's') =>
-  format(n) + ' ' + (n > 1 ? plural : singular)
-const short = (url: string) => {
-  const parsed = URL.parse(url)
-  return parsed ? parsed.pathname + parsed.search : url
-}
-const match = (url: string, query: string, pages: Map<string, Page>) =>
-  url.toLowerCase().includes(query) || pages.get(url)?.title?.toLowerCase().includes(query)
-
-function caption(page?: Page) {
-  if (!page) return 'Hors échantillon'
-  if (page.error === 'robots') return 'Exclue par robots.txt'
-  if (page.error || !page.status) return 'Non vérifiée'
-  if (page.redirect) {
-    const sameOrigin = URL.parse(page.redirect)?.origin === URL.parse(page.url)?.origin
-    return 'Redirection vers ' + (sameOrigin ? short(page.redirect) : page.redirect)
-  }
-  if (page.status === 404) return 'Page introuvable'
-  if (page.status >= 400) return 'Erreur HTTP'
-  return page.title || (/html/i.test(page.contentType) ? 'Sans titre' : page.contentType || 'Ressource')
-}
-
-function Code({ page }: { page?: Page }) {
-  const n = page?.status
-  const color = !n ? 'gray' : n >= 400 ? 'red' : n >= 300 ? 'amber' : ''
-  return (
-    <span
-      className={'badge ' + color}
-      title={page?.error === 'robots' ? 'Bloquée par robots.txt' : n ? 'HTTP ' + n : 'Non vérifiée'}
-    >
-      {n || (page?.error === 'robots' ? 'Robots' : '—')}
-    </span>
-  )
-}
-
-function Pager({
-  page,
-  count,
-  size,
-  change,
-  label,
-}: {
-  page: number
-  count: number
-  size: number
-  change: (n: number) => void
-  label: string
-}) {
-  const total = Math.ceil(count / size)
-  if (total < 2) return null
-  return (
-    <div className="mapPager">
-      <button
-        aria-label={'Page précédente · ' + label}
-        disabled={!page}
-        onClick={() => change(page - 1)}
-      >
-        <ChevronLeft size={15} />
-      </button>
-      <span>
-        {page + 1}/{total}
-      </span>
-      <button
-        aria-label={'Page suivante · ' + label}
-        disabled={page + 1 >= total}
-        onClick={() => change(page + 1)}
-      >
-        <ChevronRight size={15} />
-      </button>
-    </div>
-  )
-}
-
-function Query({
-  value,
-  change,
-  label = 'Rechercher une URL ou un titre',
-  enter,
-}: {
-  value: string
-  change: (value: string) => void
-  label?: string
-  enter?: () => void
-}) {
-  return (
-    <label className="search">
-      <Search size={15} />
-      <input
-        type="search"
-        aria-label={label}
-        placeholder="Rechercher par URL ou titre"
-        value={value}
-        onChange={(event) => change(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') enter?.()
-        }}
-      />
-    </label>
-  )
-}
-
 function AddressBook({
   graph,
   center,
@@ -345,16 +249,6 @@ function Graph({
         </footer>
       </section>
     </>
-  )
-}
-
-function Blank({ title, body }: { title: string; body: string }) {
-  return (
-    <div className="mapBlank">
-      <Info size={24} />
-      <h2>{title}</h2>
-      <p>{body}</p>
-    </div>
   )
 }
 
@@ -587,7 +481,9 @@ function Sitemap(props: Shared & { data: Crawl }) {
     [
       'Sans lien entrant',
       map.orphans,
-      'Candidates orphelines. Ces pages HTML 200 du sitemap ne reçoivent aucun lien depuis une autre page explorée. Un crawl partiel peut manquer des liens.',
+      map.orphans
+        ? 'Candidates orphelines. Ces pages HTML 200 du sitemap ne reçoivent aucun lien depuis une autre page explorée. Un crawl partiel peut manquer des liens.'
+        : 'Non vérifié. Cette visite ne suivait pas tous les liens du site.',
     ],
     [
       'Non vérifiées',
@@ -621,7 +517,7 @@ function Sitemap(props: Shared & { data: Crawl }) {
           {groups.map(([name, items], i) => (
             <button key={name} aria-label={name} aria-pressed={index === i} onClick={() => setIndex(i)}>
               {name}
-              <b>{format(items.length)}</b>
+              <b>{items ? format(items.length) : '—'}</b>
             </button>
           ))}
         </div>
@@ -637,16 +533,30 @@ function Sitemap(props: Shared & { data: Crawl }) {
             {quantity(map.skipped, 'entrée ignorée', 'entrées ignorées')}
           </small>
         </div>
-        <Records {...props} key={index} urls={urls} search={index !== 5} errors={index === 5} />
+        <Records {...props} key={index} urls={urls ?? []} search={index !== 5} errors={index === 5} />
       </section>
     </>
   )
 }
 
-export function MapScreen({ data, nativeReport, initial = 'graph', startUrl, close, inspect }: Props) {
+export function MapScreen(props: Props) {
+  const {
+    data,
+    id,
+    sorting,
+    nativeReport,
+    initial = 'graph',
+    startUrl,
+    close,
+    inspect,
+    measure,
+  } = props
   const graph = useMemo(() => graphIndex(data), [data])
   const report = useMemo(() => nativeReport ?? insights(data, graph), [data, graph, nativeReport])
   const [mode, setMode] = useState<Mode>(initial)
+  // Le calcul des liens attend qu’on les demande. Ensuite, un détour par le maillage ne le perd pas.
+  const asked = useRef(false)
+  asked.current ||= mode === 'links'
   const [trail, setTrail] = useState([startUrl || data.seed])
   const current = trail.at(-1)!
   const center = (url: string) => {
@@ -655,6 +565,7 @@ export function MapScreen({ data, nativeReport, initial = 'graph', startUrl, clo
   }
   useEscape(close)
   const shared = { graph, report, inspect, center }
+  const notes = scopeNotes(data).join(' ')
   return (
     <div className="app atlas">
       <header>
@@ -677,9 +588,10 @@ export function MapScreen({ data, nativeReport, initial = 'graph', startUrl, clo
       <div className="mapTop">
         <div>
           <h1>{new URL(data.seed).host}</h1>
-          <div className="subtitle">
+          <div className="subtitle" title={notes}>
             {format(graph.pages.size)} URL · {quantity(report.links, 'lien interne', 'liens internes')}
             {data.truncated ? ' · Crawl partiel' : ''}
+            {notes && ' · ' + notes}
           </div>
         </div>
         <nav className="mapToggle" aria-label="Vues du site">
@@ -694,7 +606,12 @@ export function MapScreen({ data, nativeReport, initial = 'graph', startUrl, clo
           })}
         </nav>
       </div>
-      {mode === 'graph' ? (
+      {asked.current && (
+        <div className="mapLinks" hidden={mode !== 'links'}>
+          <Links {...{ data, id, graph, sorting, center, inspect, measure }} />
+        </div>
+      )}
+      {mode === 'links' ? null : mode === 'graph' ? (
         <Graph
           {...shared}
           current={current}

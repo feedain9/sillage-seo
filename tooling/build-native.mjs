@@ -6,7 +6,11 @@ import { tmpdir, homedir } from 'node:os'
 import { build } from 'esbuild'
 import { Resvg } from '@resvg/resvg-js'
 import { demo, demoBefore } from '../src/demo.ts'
+import { History } from '../src/history.ts'
+import { Schedules } from '../src/schedule.ts'
+import { writeTriage } from '../src/triage-store.ts'
 import { buildRenderer } from './build-render.mjs'
+import { readPdf } from './read-pdf.mjs'
 
 if (process.platform !== 'darwin' || process.arch !== 'arm64')
   throw new Error('Mac Apple Silicon requis.')
@@ -93,6 +97,23 @@ if (smoke) {
       await copyFile(join(resources, file), join(temp, file))
     await copyFile('tooling/google-fake.cjs', join(temp, 'google-fake.cjs'))
     await writeFile(join(temp, 'jeton.txt'), 'jeton-fictif-aucun-acces\n')
+    await mkdir(join(temp, 'classique'))
+    const history = new History(join(temp, 'classique/sillage.sqlite'))
+    history.archive(await demoBefore())
+    history.close()
+    const schedules = new Schedules(join(temp, 'classique/planification.sqlite'))
+    const start = Date.now() + 3_600_000
+    const plan = {
+      seed: 'https://classique.test/',
+      limit: 5,
+      javascript: false,
+      cadence: 'weekly',
+      start,
+    }
+    schedules.update({ action: 'add', plan })
+    schedules.close()
+    const sorted = { ignored: [{ code: 'noindex' }], done: [], rules: [] }
+    writeTriage(join(temp, 'classique/tri.json'), plan.seed, sorted)
     const output = execFileSync(join(base, 'target/release/sillage-native'), [], {
       timeout: 90000,
       killSignal: 'SIGKILL',
@@ -111,15 +132,24 @@ if (smoke) {
       throw new Error('La fenêtre Tauri ne confirme pas le parcours de test.')
     const { demo, rows } = JSON.parse(await readFile(join(temp, 'sillage-google-demo.json'), 'utf8'))
     assert.deepEqual([demo, rows.length], [true, 24])
+    const { about, pages } = readPdf(join(temp, 'sillage-rapport.pdf'))
+    assert.equal(about.Title, 'Rapport d’audit · Client fictif · Sillage')
+    for (const { url } of rows) assert.ok(pages.some((text) => text.includes(url)))
     // Rien pour la démonstration ni pour l’envoi refusé. La seconde série, arrêtée, reste incomplète.
     const sent = (await readFile(join(temp, 'google.log'), 'utf8')).trim().split('\n')
     const site = 'https://www.atelier.example/'
-    const series = ['Search Console · ' + site, 'GA4 · 123456789']
-    series.push('PageSpeed · mobile · ' + site, 'PageSpeed · desktop · ' + site)
-    assert.deepEqual(sent.slice(0, 4), series)
-    assert.ok(sent.length < 8, 'La série arrêtée est allée au bout.')
+    const search = ['pages', 'période d’avant', 'réponses des IA', 'requêtes']
+    const analytics = ['pages', 'assistants par page', 'assistants']
+    const series = [
+      ...search.map((name) => `Search Console · ${site} · ${name}`),
+      ...analytics.map((name) => 'GA4 · 123456789 · ' + name),
+      'Indexation · ' + site,
+      ...['mobile', 'desktop'].map((device) => `PageSpeed · ${device} · ${site}`),
+    ]
+    assert.deepEqual(sent.slice(0, series.length), series)
+    assert.ok(sent.length < 2 * series.length, 'La série arrêtée est allée au bout.')
     console.log(
-      'OK · WKWebView, démo, chat, crawl simulé, rendu JavaScript, historique, comparaison, analyse et Google simulé',
+      'OK · WKWebView, démo, chat, crawl simulé, rendu JavaScript, historique, comparaison, visites planifiées, import, analyse, rapport PDF et Google simulé',
     )
   } finally {
     await rm(temp, { recursive: true, force: true })

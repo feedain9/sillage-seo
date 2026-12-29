@@ -1,0 +1,256 @@
+.tracking p {
+  font-size: 12.5px;
+  color: var(--mute);
+  line-height: 1.55;
+  margin-top: 7px;
+}
+.tracking p[role='alert'] {
+  color: var(--danger);
+}
+.trackCard {
+  margin-top: 16px;
+  padding: 13px 16px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.trackHead,
+.trackPair,
+.trackPair label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  color: var(--mute);
+  font-size: 12px;
+}
+.trackHead span {
+  flex: none;
+}
+.trackHead select + span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trackHead strong {
+  color: var(--ink);
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.6px;
+}
+.trackHead [data-trend='1'] {
+  color: var(--success);
+}
+.trackHead [data-trend='-1'] {
+  color: var(--danger);
+}
+.trackHead select,
+.trackPair select {
+  appearance: auto;
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 9px;
+  background: var(--field);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  color: var(--ink);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+}
+.trackHead select {
+  flex: 0 1 270px;
+  font-weight: 560;
+}
+.trackBlank {
+  display: grid;
+  place-items: center;
+  height: 172px;
+  color: var(--mute);
+  font-size: 12.5px;
+}
+.curve {
+  position: relative;
+  height: 164px;
+  margin-top: 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.curve:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.curve svg {
+  display: block;
+}
+.curve .grid {
+  stroke: var(--line);
+}
+.curve .compared,
+.curve .crosshair {
+  stroke: var(--edge);
+}
+.curve .series {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.curve .mark {
+  fill: var(--accent);
+  stroke: var(--bg);
+  stroke-width: 2;
+}
+.curve .mark.partial {
+  fill: var(--bg);
+  stroke: var(--accent);
+}
+.curve text {
+  fill: var(--mute);
+  font-size: 11.5px;
+}
+.curve .strong,
+.curve .end {
+  fill: var(--ink);
+  font-weight: 560;
+}
+.curveTip > div {
+  position: absolute;
+  top: 2px;
+  left: var(--x);
+  display: grid;
+  gap: 2px;
+  margin-left: 13px;
+  padding: 8px 11px;
+  background: var(--raised);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  color: var(--mute);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.curveTip > div[data-side='left'] {
+  margin-left: -13px;
+  transform: translateX(-100%);
+}
+.curveTip strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+.trackPair {
+  margin-top: 16px;
+}
+.trackPair label {
+  flex: 1;
+  gap: 9px;
+}
+.trackPair > svg,
+.trackPair button {
+  flex: none;
+}
+.trackResult {
+  transition: opacity 150ms;
+}
+.trackResult[aria-busy='true'] {
+  opacity: 0.5;
+}
+.tracking .trackWarning {
+  display: flex;
+  gap: 8px;
+  margin-top: 15px;
+  color: var(--warning);
+}
+.trackWarning svg {
+  flex: none;
+  margin-top: 2px;
+}
+.trackTiles {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 9px;
+  margin: 14px 0 12px;
+}
+.trackTiles button {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--body);
+  font-size: 12px;
+  text-align: left;
+}
+.trackTiles button:hover {
+  background: var(--hover);
+}
+.trackTiles button[aria-pressed='true'] {
+  border-color: var(--edge);
+  background: var(--selected);
+  color: var(--ink);
+}
+.trackTiles strong {
+  color: var(--ink);
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.5px;
+}
+.trackTiles small {
+  margin-left: 2px;
+  color: var(--mute);
+  font-size: 12px;
+  font-weight: 450;
+  letter-spacing: normal;
+}
+.auditCols.trackCols {
+  grid-template-columns: minmax(0, 1fr) auto 14px;
+}
+.trackCols > span:first-child small {
+  color: var(--mute);
+  font-size: 12px;
+  font-weight: 450;
+}
+.trackCols > span:nth-child(2) {
+  font-variant-numeric: tabular-nums;
+}
+.auditList .auditControl:first-child {
+  border-top: none;
+}
+.proofEdit {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 10px;
+}
+.proofEdit dd {
+  color: var(--ink);
+}
+.trackAlone {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 44px 20px;
+  color: var(--mute);
+  text-align: center;
+}
+.trackAlone h2 {
+  color: var(--ink);
+  font-size: 16px;
+}
+.trackAlone p {
+  max-width: 460px;
+  margin: 0 0 8px;
+}
+@media (max-width: 1160px) {
+  .trackTiles button {
+    padding: 10px 11px;
+  }
+  .trackTiles small {
+    display: block;
+    margin: 0;
+  }
+}

@@ -10,6 +10,7 @@
 4. **Une action attendue part tout de suite.** [PRODUCT.md](PRODUCT.md) liste les seules confirmations. **Annuler** y est le choix par défaut.
 5. **Un choix, une liste.** Un seul menu plutôt que plusieurs sélecteurs côte à côte.
 6. **Écrire court, en français, en tutoyant.** Un bouton dit ce qu’il fait. Une erreur dit quoi essayer ensuite.
+7. **Rien ne bouge sous la souris.** Une ligne ignorée ou cochée reste à sa place, avec de quoi revenir en arrière. Elle part à la prochaine ouverture.
 
 ## Où vivent les choses
 
@@ -17,9 +18,12 @@
 |---|---|
 | Couleurs des deux thèmes, police, `--rail` | Le début de [`ui.css`](../desktop/ui.css) |
 | Boutons `.primary`, `.export` et `.toolbar`, champs, tableau, badges | [`ui.css`](../desktop/ui.css) |
-| Maillage, comparaison, GEO, audit technique, Google, rapports | Un `.tsx` et un `.css` du même nom dans `desktop/`, `map`, `comparison`, `geo`, `technical`, `google` et `report` |
+| Maillage, comparaison, GEO, audit technique, suivi, Google, rapports | Un `.tsx` et un `.css` du même nom dans `desktop/`, `map`, `comparison`, `geo`, `technical`, `tracking`, `google` et `report`. Les tableaux de Google sont dans [`google-table.tsx`](../desktop/google-table.tsx), la courbe du suivi dans [`curve.tsx`](../desktop/curve.tsx) |
+| Onglets de l’exploration du site | [`map.tsx`](../desktop/map.tsx), les liens à ajouter dans [`links.tsx`](../desktop/links.tsx), ce que les onglets partagent dans [`map-parts.tsx`](../desktop/map-parts.tsx). Leurs styles sont dans `map.css` |
+| Liste de preuves, page suivante, date d’un audit, icône d’une gravité | [`proofs.tsx`](../desktop/proofs.tsx), [`pager.tsx`](../desktop/pager.tsx), [`stamp.ts`](../desktop/stamp.ts), [`priority.ts`](../desktop/priority.ts) |
+| Tri d’un site, partagé par les écrans qui l’appliquent | [`use-triage.ts`](../desktop/use-triage.ts), avec les listes de [`decisions.tsx`](../desktop/decisions.tsx), le formulaire d’un contrôle dans [`own-rule.tsx`](../desktop/own-rule.tsx) et les problèmes d’une page dans [`page-problems.tsx`](../desktop/page-problems.tsx). Leurs styles sont dans `technical.css` |
 | Liste de l’historique, visites d’agents repliées | [`history.tsx`](../desktop/history.tsx), avec ses styles dans `ui.css` |
-| Écran **Outils**, ses onglets et la planification | [`workspace.tsx`](../desktop/workspace.tsx) |
+| Écran **Outils** et ses onglets, planification | [`workspace.tsx`](../desktop/workspace.tsx), [`planner.tsx`](../desktop/planner.tsx) |
 | Chat et menu des modèles | [`ui.tsx`](../desktop/ui.tsx), [`model-picker.tsx`](../desktop/model-picker.tsx), [`chat-menu.css`](../desktop/chat-menu.css) |
 | Échap dans un écran, saisie gardée après sa fermeture | [`use-escape.ts`](../desktop/use-escape.ts), [`use-draft.ts`](../desktop/use-draft.ts) |
 | Bouton qui copie, réponse en Markdown | [`copy-action.tsx`](../desktop/copy-action.tsx), [`markdown.tsx`](../desktop/markdown.tsx) |
@@ -35,7 +39,7 @@ Les deux applications affichent cette même interface. Ce qui manque à Sillage 
 - **Rayons** de 6 à 8 px pour les champs et les lignes, 999 px pour les boutons d’action.
 - **Fenêtre** de 1 370 × 865 à l’ouverture et de 1 080 × 680 au minimum. Sous 1 190 px, les colonnes se resserrent. Le chat se masque à la main.
 - **Mouvement** de 150 ms sur les couleurs. Tout s’arrête avec `prefers-reduced-motion`.
-- **Clavier.** Chaque action est un vrai bouton ou un vrai champ. Échap ferme un menu, une fiche ou les options. Dans un écran, il ferme le détail ouvert, puis l’écran, sauf depuis un champ rempli. Le clavier revient au bouton qui a ouvert l’écran, et un formulaire de **Outils** garde ce qui y est saisi.
+- **Clavier.** Chaque action est un vrai bouton ou un vrai champ. Échap ferme un menu, une fiche ou les options. Dans un écran, il ferme les détails un par un, du dernier ouvert au premier, puis l’écran, sauf depuis un champ rempli. Le clavier revient au bouton qui a ouvert l’écran, et un formulaire de **Outils** garde ce qui y est saisi.
 
 ## À éviter
 

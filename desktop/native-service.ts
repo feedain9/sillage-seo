@@ -2,8 +2,8 @@
 import { homedir } from 'node:os'
 import { answerQuestion } from '../src/chat.ts'
 import { parseGoogleCommand } from '../src/google.ts'
+import { googleForChat } from '../src/google-chat.ts'
 import {
-  googleForChat,
   googleState,
   runGoogle,
   startGoogle,
@@ -16,8 +16,12 @@ import { ollamaModels } from '../src/ollama.ts'
 import { compare } from '../src/compare.ts'
 import { lines } from '../src/lines.ts'
 import { checks, parseRule, type Check } from '../src/contracts.ts'
+import { evolution, evolve } from '../src/evolution.ts'
 import { exportComparison } from '../src/exports.ts'
+import { measure, type Measure } from '../src/measure.ts'
+import { outcome } from '../src/outcome.ts'
 import { reportHtml } from '../src/report.ts'
+import { parseTriage } from '../src/triage.ts'
 import type { Crawl } from '../src/types.ts'
 import type { insights } from '../src/insights.ts'
 
@@ -81,7 +85,8 @@ async function run(input: Request) {
           report,
           previous: async () =>
             ((await request('previous')) as { id: number; data: Crawl } | null) ?? undefined,
-          google: googleForChat(input.google ?? undefined, args[1]),
+          google: googleForChat(data, input.google ?? undefined, args[1]),
+          triage: parseTriage(args[5]),
         },
         args[1],
         args[2],
@@ -97,7 +102,13 @@ async function run(input: Request) {
       return { access: session.access, state: googleState(session, message) }
     }
     case 'saveReportFile':
-      return reportHtml(data, args[1])
+      return reportHtml(data, args[1], parseTriage(args[3]))
+    case 'outcome':
+      return outcome(
+        data,
+        () => previous ?? undefined,
+        () => parseTriage(args[0]),
+      )
     case 'saveRule':
       return JSON.stringify(parseRule(args[0]), null, 2) + '\n'
     case 'loadRule':
@@ -107,6 +118,18 @@ async function run(input: Request) {
       if ((args[2] !== 'csv' && args[2] !== 'json') || typeof args[3] !== 'boolean')
         throw new Error('Format invalide.')
       return exportComparison(compare(previous, data, rule.check), rule, args[2], args[3])
+    }
+    case 'evolution':
+      return evolution(evolve(previous, data, parseTriage(args[1])))
+    case 'measures': {
+      const triage = parseTriage(args[1])
+      const found: (Measure | null)[] = []
+      // Un audit à la fois. Tous ensemble ne tiendraient pas en mémoire.
+      for (const id of args[0]) {
+        const crawl = (await request('audit', id)) as Crawl | null
+        found.push(crawl && measure(crawl, triage))
+      }
+      return found
     }
     case 'differences': {
       const check: Check = args[1]

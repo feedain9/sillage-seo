@@ -61,6 +61,7 @@ jobs:
           node-version: '24.x'
           architecture: arm64
           package-manager-cache: false
+      - run: npm ci
       - run: node tooling/native-render-smoke.mjs
       # Une longue visite continue écran éteint. La dernière ligne dit si celui-ci l’était vraiment.
       - run: |

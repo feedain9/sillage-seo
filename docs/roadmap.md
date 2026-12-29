@@ -48,7 +48,7 @@ Les [mesures et plafonds](performance.md) précisent les conditions de l’essai
 
 Tester deux déploiements autorisés, avec le même périmètre et le même mode de rendu. Mesurer la fréquence des contrôles incertains, le coût des ressources JavaScript, les coupures liées aux plafonds et le temps nécessaire pour vérifier les corrections. Évaluer ensuite les améliorations suivantes.
 
-- Importer des listes d’URL. Rapprocher les URL de deux modes de rendu avec une correspondance explicite.
+- Rapprocher les URL de deux modes de rendu avec une correspondance explicite.
 - Réduire le volume de données transféré à l’interface pour les sites denses et mesurer la latence sur les plus gros rapports.
 
 ## 0.4 · Questions composées et connecteurs
@@ -68,7 +68,7 @@ Livrée en bêta dans [Sillage Native](native.md). La version classique la recev
 
 | Fonction livrée | Scénario de vérification |
 |---|---|
-| [Audit technique de 124 contrôles](audit.md) | Sur la démonstration, ouvrir **Liens internes** et retrouver les quatre liens vers `/lampe-iris` et `/catalogue.pdf`. Un site sans défaut ne déclenche aucune règle dans les tests et chacune a son cas en défaut. |
+| [Audit technique de 126 contrôles](audit.md) | Sur la démonstration, ouvrir **Liens** et retrouver les quatre liens vers `/lampe-iris` et `/catalogue.pdf`. Un site sans défaut ne déclenche aucune règle dans les tests et chacune a son cas en défaut. |
 | Contenus proches, canoniques contradictoires, hreflang non réciproques, images sans alternative | Mêmes tests, avec deux moteurs qui doivent relever les mêmes signaux. |
 | Images, CSS et JavaScript | Sur la démonstration, ouvrir **Images** et retrouver l’image introuvable et la photo de 1,8 Mio. Un test suspend la visite pendant un fichier et la reprend sans redemander les autres. |
 | [Agents par projet](mcp.md) | Installer une fois, autoriser un site dans un worktree, le retrouver dans un autre et retirer l’accès sans reconnexion. |
@@ -76,14 +76,23 @@ Livrée en bêta dans [Sillage Native](native.md). La version classique la recev
 | [Rendu JavaScript dans WebKit](architecture.md#rendu-javascript) | Explorer une application Vite locale avec **Rendu JavaScript**, puis retrouver ses titres et ses liens. Les deux applications passent les mêmes pages d’essai, dont celles qui tentent de joindre un autre serveur. Demander ensuite à un agent d’auditer la même application et retrouver les mêmes pages. |
 | [Crawls des agents dans l’historique](mcp.md#retrouver-ses-crawls) | Fenêtre ouverte, demander un crawl à un agent. L’audit apparaît avec le nom de l’agent, s’ouvre et se compare au dernier audit complet du site. |
 | [Mesures Google dans Sillage Native](google.md) | Sur la démonstration, trier par sessions puis exporter le tableau. Sur un audit réel, importer un accès, refuser l’envoi, puis l’accepter. Rien ne part avant l’accord. |
+| [Huit tableaux tirés de ces mesures](google.md#les-huit-tableaux) | Sur la démonstration, retrouver dans **En perte** la page `/lampe-iris`, qui répond 404, et dans **Écarts avec le crawl** une page que rien ne relie au site. |
+| [Réglages du crawl](crawl.md) | Explorer un site, corriger un lien, puis relire sa page seule avec une liste. Le lien est résolu par rapport au premier audit. Exclure un dossier et demander la version mobile. L’audit rappelle ces réglages. |
+| [Site protégé par un mot de passe](crawl.md#site-protégé-par-un-mot-de-passe) | Lancer un crawl sans identifiant, puis avec un mauvais et avec le bon. Suspendre, fermer Sillage et reprendre. L’identifiant est redemandé et ne se trouve dans aucun fichier. |
+| [Liens vers d’autres sites](crawl.md#liens-vers-dautres-sites) | Activer l’option et retrouver un lien vers une page 404 d’un autre site. Sans l’option, aucune demande ne sort du site. |
+| [Visites planifiées dans Sillage Native](automatisation.md) | Planifier une liste d’adresses en version mobile, puis choisir **Exécuter maintenant**. Poser une question au chat pendant la visite, puis ouvrir son audit. Fermer Sillage avant une échéance et le rouvrir après. La visite est rattrapée une fois. |
+| [Suivi dans le temps](suivi.md) | Sur la démonstration, lire une santé de 61 %, en baisse de 4 points, puis le titre de `/nuancier` avant et après. Sur un site réel, corriger un lien et relancer le crawl. Le problème passe en résolu. Relancer avec une limite plus basse. Les pages laissées de côté restent « non vérifiées », jamais supprimées. |
+| [Alertes des visites planifiées](automatisation.md#être-prévenu) | Planifier un site, supprimer une page entre deux visites. Le bandeau et la notification nomment le contrôle. **Voir** ouvre les deux audits, puis l’alerte disparaît. |
+| [Tri des problèmes](tri.md) | Sur la démonstration, ignorer la cible `/lampe-iris` et retrouver une santé de 70 % dans **Suivi**. Sur un site réel, cocher un lien corrigé puis relancer le crawl. Le constat passe à « Corrigé ». Créer un contrôle, fermer Sillage, puis demander à un agent de l’auditer sous le code `own_1`. |
+| [Liens à ajouter](maillage.md) | Sur la démonstration, retrouver `/banc-aube` en tête, avec trois pages qui la citent. Sur un site réel, poser un lien proposé puis relancer le crawl. L’idée disparaît. En ignorer une autre et relancer. Elle reste ignorée. |
 
 ## Pistes pour la suite
 
-1. **Une seule application.** Porter dans Sillage Native le PDF et les visites planifiées. Elle remplacera alors la version classique.
-2. **Préproductions protégées.** Explorer une préproduction derrière un mot de passe, la protection de Vercel ou Cloudflare Access, sans enregistrer l’identifiant dans un audit ni le montrer à un agent.
-3. **Du constat au correctif.** Un agent peut déjà relier un constat au code du dépôt. Mesurer la justesse de ce lien sur plusieurs gabarits, puis proposer une demande de fusion vérifiée par un nouveau crawl.
-4. **Qualité des mesures.** Confronter les rapprochements à des propriétés Google autorisées et étudier CrUX en distinguant données de terrain et tests de laboratoire.
-5. **Surveillance.** Étudier un service macOS facultatif pour les visites lorsque la fenêtre est fermée, et les notifications de régression.
+1. **Une seule application.** Sillage Native fait maintenant tout ce que fait la version classique. La faire vérifier par Apple, puis retirer la version classique.
+2. **Autres protections de préproduction.** Explorer un déploiement derrière la protection de Vercel ou Cloudflare Access, sans enregistrer son jeton dans un audit ni le montrer à un agent. Étudier la limite de profondeur et un rythme de visite réglable.
+3. **Visites fenêtre fermée.** Étudier un service macOS facultatif qui fait les visites planifiées et prévient d’une régression quand Sillage est fermé.
+4. **Du constat au correctif.** Un agent peut déjà relier un constat au code du dépôt. Mesurer la justesse de ce lien sur plusieurs gabarits, puis proposer une demande de fusion vérifiée par un nouveau crawl.
+5. **Qualité des mesures.** Confronter les tableaux Google à des propriétés autorisées, de tailles différentes.
 6. **Assistant.** Mesurer les erreurs d’interprétation du français. Proposer le partage de passages choisis avec aperçu et vérifier la résistance aux consignes insérées dans les pages.
 
 ## Distribution et maintenance

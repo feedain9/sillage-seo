@@ -14,6 +14,13 @@ export function screenText() {
   return (fields.join('\n') + '\n' + text).slice(0, 60_000)
 }
 
+// Exécutée dans la page avant Sillage. Ce qu’il copie reste ici, et non dans le presse-papiers de la
+// personne devant ce Mac.
+export function clipboard() {
+  window.sillageCopies = []
+  navigator.clipboard.writeText = async (text) => void window.sillageCopies.push(text)
+}
+
 // Exécutée dans la page. Rend les blocs dont le contenu dépasse en largeur, sans points de suspension.
 export function overflowing() {
   const found = []

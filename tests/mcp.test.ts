@@ -6,9 +6,11 @@ import test from 'node:test'
 import { demo, demoBefore, demoSeed } from '../src/demo.ts'
 import { createMcpServer } from '../src/mcp.ts'
 import { auditRules } from '../src/technical-audit.ts'
+import { triagePath, writeTriage } from '../src/triage-store.ts'
+import { ignore, untouched } from '../src/triage.ts'
 import { call, directory, memory, reject, stdio } from './mcp-client.ts'
 
-test('MCP stdio réel · négociation, découverte et interrogation des onze outils hors ligne', async (t) => {
+test('MCP stdio réel · négociation, découverte et interrogation des treize outils hors ligne', async (t) => {
   const client = await stdio(t, [])
   assert.equal(client.getServerVersion()?.name, 'sillage')
   const { tools } = await client.listTools()
@@ -21,8 +23,10 @@ test('MCP stdio réel · négociation, découverte et interrogation des onze out
     'compare_runs',
     'get_links',
     'get_page',
+    'link_ideas',
     'list_issues',
     'list_pages',
+    'page_changes',
     'site_insights',
   ])
   assert.ok(tools.every((tool) => tool.annotations?.readOnlyHint && !tool.annotations.openWorldHint))
@@ -43,6 +47,14 @@ test('MCP stdio réel · négociation, découverte et interrogation des onze out
   assert.equal((await call(client, 'get_links', { targetStatus: 404 })).total, 4)
   assert.match(JSON.stringify(await call(client, 'list_issues')), /"code":"incoming404"/)
   assert.equal((await call(client, 'site_insights', { section: 'loops' })).total, 1)
+  const ideas = await call(client, 'link_ideas')
+  assert.deepEqual([ideas.total, ideas.ranked, ideas.notes], [2, 15, undefined])
+  const bench = await call(client, 'link_ideas', { page: '/banc-aube', limit: 2 })
+  assert.deepEqual([bench.total, bench.nextOffset], [3, 2])
+  assert.match(
+    JSON.stringify(bench.rows),
+    /"url":"[^"]+collection","status":200,"words":"Banc Aube","times":1/,
+  )
   const diff = await call(client, 'compare_runs', { change: 'new' })
   assert.equal(diff.total, 2)
   assert.deepEqual(diff.verdict, { status: 'fail', count: 2, threshold: 0 })
@@ -53,6 +65,7 @@ test('MCP stdio réel · négociation, découverte et interrogation des onze out
   await reject(client, 'audit_summary', { path: 'other.json' })
   await reject(client, 'get_page', { page: 'file:///etc/hosts' })
   await reject(client, 'get_links', { page: 'p2', command: 'echo hello' })
+  await reject(client, 'link_ideas', { page: '/absente' })
   assert.equal((await call(client, 'audit_summary')).source, 'demo')
 })
 
@@ -62,15 +75,21 @@ test('MCP stdio · capture explicite masquée, référence seulement si fournie'
   const old = join(dir, 'avant.json')
   const example = await demo()
   example.pages[0].canonical = demoSeed + '?private=original'
-  writeFileSync(path, JSON.stringify(example))
+  const bench = demoSeed + 'banc-aube'
+  writeFileSync(path, JSON.stringify(example).replaceAll(bench, bench + '?private=original'))
   writeFileSync(old, JSON.stringify(await demoBefore()))
   const masked = await stdio(t, ['--snapshot', path])
   assert.equal((await call(masked, 'audit_summary')).beforeAvailable, false)
   assert.doesNotMatch(JSON.stringify(await call(masked, 'get_page', { page: 'p1' })), /original/)
+  const [idea] = (await call(masked, 'link_ideas')).rows as { id: string; ideas: number }[]
+  assert.equal(idea.ideas, 3)
+  for (const args of [{}, { page: idea.id }])
+    assert.doesNotMatch(JSON.stringify(await call(masked, 'link_ideas', args)), /original/)
   await reject(masked, 'compare_runs')
   await reject(masked, 'compare_runs', { before: old })
   const visible = await stdio(t, ['--snapshot', path, '--before', old, '--include-query'])
   assert.match(JSON.stringify(await call(visible, 'get_page', { page: 'p1' })), /original/)
+  assert.match(JSON.stringify(await call(visible, 'link_ideas')), /original/)
   assert.equal((await call(visible, 'compare_runs', { check: 'title', change: 'new' })).total, 1)
 })
 
@@ -97,6 +116,10 @@ test('MCP stdio · deux captures SQLite anciennes, sans migration ni accès à u
   assert.equal(summary.created, (await demo()).created)
   assert.equal(summary.source, 'history')
   assert.equal((await call(client, 'compare_runs', { change: 'new' })).total, 2)
+  // Le tri est celui du fichier placé à côté de cet historique.
+  assert.equal((await call(client, 'audit_findings', { code: 'broken_link' })).total, 4)
+  writeTriage(triagePath(path), summary.seed as string, ignore(untouched, { code: 'broken_link' }))
+  assert.equal((await call(client, 'audit_findings', { code: 'broken_link' })).total, 0)
   await reject(client, 'audit_summary', { id: 6 })
   await assert.rejects(createMcpServer(['--history', path, '--id', '6']), /sélection/)
   assert.deepEqual(readFileSync(path), bytes)

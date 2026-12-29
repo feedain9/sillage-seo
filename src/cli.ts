@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { geoAudit, geoAnswer } from './geo.ts'
 import { queryAnswer } from './query.ts'
 import { defaultReportOptions, reportHtml } from './report.ts'
@@ -7,10 +8,12 @@ import { parseArgs } from 'node:util'
 import { demo, demoBefore } from './demo.ts'
 import { pending } from './checkpoint.ts'
 import { crawl } from './crawler.ts'
-import { continues, target } from './server.ts'
+import { entries, listLimit, readScope, scopeNotes } from './scope.ts'
+import { continues, LockedError, target } from './server.ts'
 import { serverNotes } from './technical-server.ts'
 import { insights } from './insights.ts'
 import { insightAnswer } from './insight-chat.ts'
+import { linking, linkNotes } from './linking.ts'
 import { answer, audit } from './audit.ts'
 import { providers } from './providers.ts'
 import { compare, evaluate } from './compare.ts'
@@ -28,13 +31,17 @@ process.stdout.once('error', () => {
 
 const help = `Sillage · node src/cli.ts <commande>
   demo [question]
-  crawl <URL> [limite] [question] [--server URL] [--sitemap URL] [--javascript] [--resources] [--checkpoint progression.sqlite]
+  crawl <URL> [limite] [question] [--server URL] [--login] [--sitemap URL] [--checkpoint progression.sqlite]
+        [--list adresses.txt] [--only DOSSIER] [--exclude DOSSIER] [--ignore PARAMÈTRE]
+        [--javascript] [--mobile] [--resources] [--external]
   insights <audit.json> | --demo
+  links <audit.json> | --demo
   geo <audit.json> | --demo
   report <audit.json> | --demo [options.json]
   mcp install [codex] [claude] [paradev] [--dry-run] | uninstall
   mcp site <origine> [--max-pages 100] | server localhost | status | reset
-  mcp tools | call <outil> [JSON] [--crawl [--server URL] [--javascript] [--resources]]
+  mcp tools | call <outil> [JSON] [--crawl [--server URL] [--urls CHEMIN] [--only DOSSIER] [--exclude DOSSIER]
+        [--ignore PARAMÈTRE] [--javascript] [--mobile] [--resources] [--external]]
   mcp --workspace [--project DOSSIER] | http [--port 37373]
   mcp [--snapshot audit.json | --history sillage.sqlite --id N] [--allow-origin URL]
   providers
@@ -50,10 +57,17 @@ La limite est de 1 à 10 000 URL. Le CLI lit le HTML initial.
 --javascript exécute d’abord les scripts de chaque page dans WebKit, sur Mac.
 --server désigne le serveur local ou la préproduction qui répond à la place du site.
 Un serveur local s’explore aussi seul, avec crawl http://localhost:3000.
+--login envoie l’identifiant et le mot de passe d’un site protégé, lus dans SILLAGE_LOGIN sous la forme
+identifiant:mot de passe. Ils ne partent que vers ce site ou ce serveur, et ne sont écrits nulle part.
+--list lit les adresses d’un fichier, une par ligne, sans suivre leurs liens.
+--only et --exclude choisissent des dossiers comme robots.txt, avec * et $. --ignore retire un paramètre
+des adresses, comme utm_*. Ces trois options se répètent.
+--mobile se présente comme un téléphone.
 --resources contrôle aussi les images, CSS et JavaScript du site, ${maxResources} au plus.
+--external contrôle aussi les liens vers d’autres sites, ${maxResources} au plus. Chacun reçoit une demande.
 Rejoue la commande avec le même --checkpoint pour reprendre une visite.
 Une fois le crawl terminé, utilise un nouveau fichier pour la prochaine visite.
-Les captures de crawl et demo et le rapport insights conservent les URL intégrales.
+Les captures de crawl et demo et les rapports insights et links conservent les URL intégrales.
 compare et check masquent les paramètres par défaut. --include-query les conserve.
 Sortie JSON ou CSV avec --csv. Rediriger stdout pour enregistrer le rapport.
 Règle par défaut    ${JSON.stringify(defaultRule)}
@@ -87,6 +101,26 @@ async function compareFiles(cmd: 'compare' | 'check', args: string[]) {
   }
 }
 
+/** Un mot de passe écrit dans la commande resterait dans l’historique du terminal. */
+function loginFromEnvironment() {
+  const { SILLAGE_LOGIN } = process.env
+  if (!SILLAGE_LOGIN)
+    throw new Error(
+      'Mets identifiant:mot de passe dans la variable SILLAGE_LOGIN avant d’utiliser --login.',
+    )
+  return SILLAGE_LOGIN
+}
+
+/** Sans Search Console, aucune page n’est prioritaire. */
+function linkReport(data: Crawl) {
+  const { targets, measured: _, ...counts } = linking(data)
+  return {
+    ...counts,
+    notes: linkNotes(counts, data),
+    targets: targets.map(({ priority: _, ...target }) => target),
+  }
+}
+
 async function main() {
   const [cmd, ...args] = process.argv.slice(2)
   if (!cmd || [cmd, ...args].some((arg) => arg === '--help' || arg === '-h')) return console.log(help)
@@ -102,16 +136,12 @@ async function main() {
       throw new Error('Options du rapport invalides.')
     return console.log(reportHtml(data, { ...defaultReportOptions, ...options }))
   }
-  if (cmd === 'insights') {
+  if (cmd === 'insights' || cmd === 'links') {
     if (args.length !== 1) throw new Error(help)
     const data = args[0] === '--demo' ? await demo() : await loadCrawl(args[0], 'Audit')
-    return console.log(
-      JSON.stringify(
-        { seed: data.seed, created: data.created, truncated: data.truncated, ...insights(data) },
-        null,
-        2,
-      ),
-    )
+    const { seed, created, truncated } = data
+    const report = cmd === 'insights' ? insights(data) : linkReport(data)
+    return console.log(JSON.stringify({ seed, created, truncated, ...report }, null, 2))
   }
   if (cmd !== 'demo' && cmd !== 'crawl') throw new Error(help)
   const { values, positionals } = parseArgs({
@@ -119,10 +149,17 @@ async function main() {
     allowPositionals: true,
     options: {
       server: { type: 'string' },
+      login: { type: 'boolean' },
       sitemap: { type: 'string' },
       checkpoint: { type: 'string' },
+      list: { type: 'string' },
+      only: { type: 'string', multiple: true },
+      exclude: { type: 'string', multiple: true },
+      ignore: { type: 'string', multiple: true },
       javascript: { type: 'boolean' },
+      mobile: { type: 'boolean' },
       resources: { type: 'boolean' },
+      external: { type: 'boolean' },
     },
   })
   if (cmd === 'demo' && Object.keys(values).length) throw new Error(help)
@@ -130,7 +167,11 @@ async function main() {
   if (cmd === 'demo') data = await demo()
   else {
     const address = positionals.shift() ?? ''
-    const limit = Number(positionals.shift() ?? 20)
+    const { list: file, only, exclude, ignore, checkpoint, resources, external, mobile } = values
+    const list = file === undefined ? undefined : entries(await readFile(file, 'utf8'))
+    if (list && !list.length) throw new Error('Cette liste d’adresses est vide.')
+    const limit = Number(positionals.shift() ?? Math.max(20, list ? listLimit(list.length) : 0))
+    const login = values.login ? loginFromEnvironment() : undefined
     if (values.checkpoint !== undefined && !values.checkpoint.trim())
       throw new Error('Chemin de reprise manquant.')
     const controller = new AbortController()
@@ -139,17 +180,20 @@ async function main() {
     try {
       const start = typedUrl(address)
       const place = values.server === undefined ? undefined : typedUrl(values.server)
-      const saved = values.checkpoint ? pending(values.checkpoint) : null
+      const scope = readScope({ list, only, exclude, ignore }, start, place)
+      const saved = checkpoint ? pending(checkpoint) : null
       const { seed, server } =
-        saved && continues(saved, start, place) ? saved : await target(start, place, controller.signal)
+        saved && continues(saved, start, place)
+          ? saved
+          : await target(start, place, controller.signal, login)
       const sitemap = values.sitemap ? URL.parse(values.sitemap, seed)?.href : undefined
       if (values.sitemap !== undefined && !sitemap) throw new Error('URL du sitemap invalide.')
       const { signal } = controller
-      const { checkpoint, resources } = values
-      const visit = (render?: Render) =>
-        crawl(seed, { server, limit, sitemap, checkpoint, resources, render, signal })
+      const options = { server, login, limit, sitemap, checkpoint, scope, mobile, resources, external }
+      const visit = (render?: Render) => crawl(seed, { ...options, render, signal })
       data = await (values.javascript ? withWebKit(signal, visit) : visit())
     } catch (e) {
+      if (e instanceof LockedError && !login) throw new Error(e.message + ' Ajoute --login.')
       if (controller.signal.aborted)
         throw new Error(
           values.checkpoint
@@ -160,7 +204,7 @@ async function main() {
     } finally {
       process.removeListener('SIGINT', stop)
     }
-    const notes = serverNotes(data)
+    const notes = [...scopeNotes(data), ...serverNotes(data)]
     if (notes.length) console.error(notes.join('\n'))
   }
   if (!positionals.length) return console.log(JSON.stringify(data, null, 2))

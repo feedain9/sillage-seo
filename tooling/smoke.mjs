@@ -71,6 +71,11 @@ try {
   await win.getByRole('button', { name: 'Recentrer sur /collection', exact: true }).first().click()
   await win.locator('.mapCenter h2').getByText('/collection', { exact: true }).waitFor()
   await shot('maillage')
+  await click('Liens à ajouter')
+  await win.getByText('3 pages la citent').waitFor()
+  await click('Liens à ajouter vers /nuancier')
+  await win.getByText('« nuancier sur mesure »').waitFor()
+  await shot('liens')
   await click('Chaînes et boucles')
   await win.locator('.mapMain h2').getByText('Chaîne de 2 redirections', { exact: true }).waitFor()
   await click('Boucles')
@@ -88,7 +93,9 @@ try {
   await win.getByRole('dialog').getByText('/livraison', { exact: true }).waitFor()
   await click('Fermer la fiche')
   await click('Nouvelle discussion')
-  console.log('OK · options, maillage, chaîne, boucle, sitemap, chat sur les doublons et fiche')
+  console.log(
+    'OK · options, maillage, liens à ajouter, chaîne, boucle, sitemap, chat sur les doublons et fiche',
+  )
 
   await win.getByText('Quelles pages pointent vers des 404 ?').click()
   await win.getByText('4 sur 24 URL').waitFor()
@@ -96,7 +103,7 @@ try {
   await win.getByText('Liens cassés · 1', { exact: true }).waitFor()
   await shot('preuve')
   await win.getByRole('button', { name: 'Fermer la fiche' }).click()
-  await win.getByRole('button', { name: 'Créer un contrôle' }).click()
+  await win.getByRole('button', { name: 'Créer une règle' }).click()
   await win.getByText('Régression détectée').waitFor()
   const rows = win.locator('.diffRow')
   assert.equal(await rows.count(), 6)

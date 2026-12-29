@@ -1,23 +1,32 @@
 import type { Crawl } from './types.ts'
 
+/** Ce que le site a reçu, ou le navigateur exécuté. Il répond autrement d’un mode à l’autre. */
+export type Mode = { javascript?: boolean; mobile?: boolean }
 /** Ce qu’il faut savoir d’un audit pour le choisir à la place d’un autre. */
-type Visit = { total: number; server?: string; javascript?: boolean }
+type Visit = Mode & {
+  total: number
+  server?: string
+  /** Il n’a lu qu’une liste d’adresses, sans suivre leurs liens. */
+  list?: boolean
+}
 type Saved = Visit & { seed: string; partial?: boolean; agent?: string }
 const short = ({ total }: Visit, pages: number) => total * 2 < pages
+export const sameMode = (a: Mode, b: Mode) => !a.javascript === !b.javascript && !a.mobile === !b.mobile
 
 /**
- * Référence d’un audit parmi d’autres, dans leur ordre de préférence. Elle a le même mode de rendu, sans
+ * Référence d’un audit parmi d’autres, dans leur ordre de préférence. Elle a le même mode de lecture, sans
  * quoi rien ne se compare. Le site en ligne passe avant un serveur. Un audit qui compte moins de la moitié
- * des pages du nouveau passe après les autres, car la plupart des liens y resteraient sans réponse.
+ * des pages du nouveau passe après les autres, car la plupart des liens y resteraient sans réponse. Celui
+ * d’une liste d’adresses aussi, car il n’a suivi aucun lien.
  * history.ts, mcp-history.ts et history.rs font de même en SQL.
  */
-export function pickReference<T extends Visit>(others: T[], { total, server, javascript }: Visit) {
+export function pickReference<T extends Visit>(others: T[], visit: Visit) {
   const known = others.filter(
-    (visit) => (!visit.server || visit.server === server) && !visit.javascript === !javascript,
+    (other) => (!other.server || other.server === visit.server) && sameMode(other, visit),
   )
-  const rank = (visit: T) => (visit.server ? 2 : 0) + (short(visit, total) ? 1 : 0)
+  const rank = (other: T) => (other.server ? 2 : 0) + (other.list || short(other, visit.total) ? 1 : 0)
   const best = Math.min(...known.map(rank))
-  return known.find((visit) => rank(visit) === best)
+  return known.find((other) => rank(other) === best)
 }
 
 const visit = (crawl: Crawl) => ({
@@ -25,6 +34,8 @@ const visit = (crawl: Crawl) => ({
   total: crawl.pages.length,
   server: crawl.server?.origin,
   javascript: crawl.javascript,
+  mobile: crawl.mobile,
+  list: crawl.scope?.list !== undefined,
 })
 export const closest = (current: Crawl, others: Crawl[]) =>
   pickReference(others.map(visit), visit(current))?.crawl
@@ -32,8 +43,9 @@ export const closest = (current: Crawl, others: Crawl[]) =>
 /**
  * Audit qui montre où en est un site, parmi ses visites de la plus récente à la plus ancienne. Un agent
  * en ajoute à chaque vérification. La sienne ne remplace pas la précédente si elle porte sur un serveur
- * et l’autre sur le site en ligne, ou si elle compte moins de la moitié de ses pages et des pages
- * permises. Allée au bout depuis la même adresse, elle la remplace, car le site a rétréci.
+ * et l’autre sur le site en ligne, si elle seule n’a lu qu’une liste, ou si elle compte moins de la moitié
+ * de ses pages et des pages permises. Allée au bout depuis la même adresse, elle la remplace, car le site
+ * a rétréci.
  */
 export function latest<T extends Saved>(visits: T[], allowed = Infinity) {
   let best: T | undefined
@@ -42,7 +54,9 @@ export function latest<T extends Saved>(visits: T[], allowed = Infinity) {
     const lesser =
       best &&
       visit.agent &&
-      ((visit.server && !best.server) || (!whole && short(visit, Math.min(best.total, allowed))))
+      ((visit.server && !best.server) ||
+        (visit.list && !best.list) ||
+        (!whole && short(visit, Math.min(best.total, allowed))))
     if (!lesser) best = visit
   }
   return best

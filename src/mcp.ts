@@ -7,7 +7,8 @@ import { locate } from './address.ts'
 import { checks, type Check } from './contracts.ts'
 import { crawl } from './crawler.ts'
 import { demo, demoBefore } from './demo.ts'
-import { changes, narrow, selection } from './mcp-audit.ts'
+import { pageChanges, ruleChanges } from './evolution.ts'
+import { narrow, selection } from './mcp-audit.ts'
 import { localCall } from './mcp-call.ts'
 import { registerCrawl } from './mcp-crawl.ts'
 import { readHistory } from './mcp-history.ts'
@@ -17,11 +18,13 @@ import { instructions, registerPrompts } from './mcp-prompts.ts'
 import { count, identifier, pageQuery, pagination, pathPrefix, result, status } from './mcp-schema.ts'
 import { createSession, waitMs, type Capture } from './mcp-session.ts'
 import { allowedOrigin, commandName, projectCommand, workspace } from './mcp-workspace.ts'
+import { healthBeside } from './measure.ts'
 import { paginate, sections, type PageQuery } from './query-engine.ts'
 import { open } from './server.ts'
 import { loadCrawl } from './snapshot.ts'
 import { unrendered } from './technical-page.ts'
 import { standalone } from './technical-server.ts'
+import { triagePath } from './triage-store.ts'
 import { findRenderer, withWebKit } from './webkit.ts'
 
 function positive(raw: string, max = Number.MAX_SAFE_INTEGER) {
@@ -87,7 +90,8 @@ async function settings(args: string[]) {
       ...readHistory(v.history, positive(v.id), before === undefined ? undefined : positive(before)),
     }
   } else capture = { source: 'demo', current: await demo(), before: await demoBefore() }
-  return { capture, project, grant, includeQuery: v['include-query'] ?? false }
+  const sorted = v.history && triagePath(v.history)
+  return { capture, project, grant, sorted, includeQuery: v['include-query'] ?? false }
 }
 
 const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
@@ -116,6 +120,9 @@ export async function createMcpServer(
       // Sans ces adresses, la visite partirait de l’accueil du site en ligne.
       const again = ['javascript', 'url ' + origin + pathname]
       if (current.server) again.push('server ' + current.server.origin)
+      const { list, ...folders } = current.scope ?? {}
+      const same = [...(list === undefined ? [] : ['urls']), ...Object.keys(folders)]
+      if (same.length) again.push('les mêmes ' + same.join(', '))
       return `Pages presque vides sans leurs scripts · ${empty} sur ${current.pages.length}. Relance crawl_site avec ${new Intl.ListFormat('fr').format(again)} pour les lire. Sinon, audit_overview pour les priorités.`
     }
     if (source !== 'demo' && grant && standalone(current))
@@ -193,19 +200,19 @@ export async function createMcpServer(
   )
   consult(
     'audit_overview',
-    'Plan de correction par gravité puis nombre d’URL. health est la part des pages lues sans erreur. sections montre les dossiers les plus touchés. checked compte les URL évaluées, affected celles avec constat, unknown les incertitudes.',
+    'Plan de correction par gravité puis nombre d’URL. health est la part des pages lues sans erreur. sections montre les dossiers les plus touchés. checked compte les URL évaluées, affected celles avec constat, unknown les incertitudes. ignored compte ce que la personne a choisi d’ignorer, et corrections où en sont celles qu’elle annonce.',
     { ...pagination, category: selection.category, severity: selection.severity, pathPrefix },
     (q) => session.view().overview(q),
   )
   consult(
     'audit_rules',
-    'Tous les contrôles, même sans constat, avec périmètre, correction et compteurs. Donne les codes de audit_findings.',
+    'Tous les contrôles, même sans constat, avec périmètre, correction et compteurs. Donne les codes de audit_findings. own_N désigne ceux de la personne, dismissed ceux qu’elle ignore.',
     { ...pagination, ...selection },
     (q) => session.view().catalog(q),
   )
   consult(
     'audit_findings',
-    'Preuves, URL sources et cibles. rules décrit chaque contrôle et sa correction. Une URL peut porter plusieurs preuves.',
+    'Preuves, URL sources et cibles. rules décrit chaque contrôle et sa correction. Une URL peut porter plusieurs preuves. done date la correction que la personne annonce.',
     {
       ...pagination,
       ...narrow,
@@ -220,9 +227,15 @@ export async function createMcpServer(
   )
   consult(
     'audit_changes',
-    'Évolution par contrôle et URL depuis l’audit de référence. counts précède le filtre change. Une URL non vérifiée reste unknown.',
-    { ...pagination, ...narrow, change: z.enum(changes).optional() },
+    'Évolution par contrôle et URL depuis l’audit de référence. counts précède le filtre change. Une URL non vérifiée reste unknown. removed compte les constats partis avec leur page, supprimée, redirigée ou qu’aucun lien n’atteint plus. outside, ceux des pages que cette visite ne devait pas lire.',
+    { ...pagination, ...narrow, change: z.enum(ruleChanges).optional() },
     (q) => session.view().delta(q),
+  )
+  consult(
+    'page_changes',
+    'Pages ajoutées, retirées ou modifiées depuis l’audit de référence. Titre, description, H1, canonique, noindex ajouté ou retiré et texte remanié. before et after citent le site. unread et unseen restent à vérifier, faute d’une visite complète. Les défauts sont dans audit_changes.',
+    { ...pagination, change: z.enum(pageChanges).optional(), pathPrefix },
+    (q) => session.view().turnover(q),
   )
   consult(
     'list_pages',
@@ -261,12 +274,18 @@ export async function createMcpServer(
     (q) => observation(session.query().analysis(q)),
   )
   consult(
+    'link_ideas',
+    'Liens internes à ajouter. Chaque page listée est citée par d’autres qui ne la lient pas, la moitié la moins bien reliée du site d’abord. ideas compte ces pages, rank est sa place parmi ranked selon les liens reçus, tied le nombre d’autres à égalité. Avec page, toutes celles qui la citent. words reprend le titre de la page à relier, pas la phrase de la source. Relis cette phrase avant de poser le lien.',
+    { ...pagination, page: identifier.optional() },
+    (q) => session.links()(q),
+  )
+  consult(
     'compare_runs',
     'Compare chaque couple source et cible avec l’audit de référence. Par défaut, nouveaux liens vers des 404. verdict précède la pagination.',
     {
       ...pagination,
       check: z.enum(Object.keys(checks) as Check[]).optional(),
-      change: z.enum(changes).optional(),
+      change: z.enum(['new', 'persistent', 'resolved', 'unknown']).optional(),
       threshold: count.optional(),
     },
     (q) => {
@@ -284,12 +303,22 @@ export async function createMcpServer(
     }
     consult(
       'list_audits',
-      'Audits du site autorisé enregistrés dans Sillage, du plus récent au plus ancien. agent nomme celui qui a lancé la visite, sinon elle vient de la personne.',
-      pagination,
-      (q) => {
+      'Audits du site autorisé enregistrés dans Sillage, du plus récent au plus ancien. agent nomme celui qui a lancé la visite, sinon elle vient de la personne. list signale une visite limitée à quelques adresses. health ajoute la santé de chacun, pour suivre le site dans le temps. Ne rapproche alors que les audits comparable, qui ont lu le même site avec les mêmes contrôles que l’audit ouvert.',
+      { ...pagination, health: z.boolean().optional() },
+      ({ health, ...q }) => {
         const origin = granted()
-        const { id: active } = session.capture()
-        const { audits, notice } = session.history(origin).list()
+        const { id: active, current } = session.capture()
+        const { list, read } = session.history(origin)
+        const { audits, notice } = list()
+        const healthOf = healthBeside(current, session.triage())
+        function measured(id: string) {
+          try {
+            return healthOf(read(id))
+          } catch {
+            // Un audit illisible garde sa ligne.
+            return { health: null, comparable: false }
+          }
+        }
         return {
           origin,
           active: active ?? null,
@@ -297,6 +326,7 @@ export async function createMcpServer(
           ...paginate(audits, q, ({ seed, ...audit }) => ({
             ...audit,
             seed: seed.split(/[?#]/, 1)[0],
+            ...(health && measured(audit.id)),
           })),
         }
       },

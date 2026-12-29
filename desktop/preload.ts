@@ -2,7 +2,9 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { Bridge } from './bridge.ts'
 const bridge: Bridge = {
   google: (id, command) => ipcRenderer.invoke('google', id, command),
-  saveReportFile: (id, options, format) => ipcRenderer.invoke('saveReportFile', id, options, format),
+  googleReport: (id) => ipcRenderer.invoke('googleReport', id),
+  saveReportFile: (...args) => ipcRenderer.invoke('saveReportFile', ...args),
+  triage: (...args) => ipcRenderer.invoke('triage', ...args),
   schedule: (action) => ipcRenderer.invoke('schedule', action),
   onSchedule(cb) {
     const listener = () => cb()
@@ -14,8 +16,10 @@ const bridge: Bridge = {
   mcpPaths: () => ipcRenderer.invoke('mcpPaths'),
   ollamaModels: () => ipcRenderer.invoke('ollamaModels'),
   list: () => ipcRenderer.invoke('list'),
-  rendered: (seed) => ipcRenderer.invoke('rendered', seed),
+  modes: (seed) => ipcRenderer.invoke('modes', seed),
   open: (id) => ipcRenderer.invoke('open', id),
+  measures: (...args) => ipcRenderer.invoke('measures', ...args),
+  evolution: (...args) => ipcRenderer.invoke('evolution', ...args),
   differences: (pair, check) => ipcRenderer.invoke('differences', pair, check),
   saveRule: (rule) => ipcRenderer.invoke('saveRule', rule),
   loadRule: () => ipcRenderer.invoke('loadRule'),
@@ -24,13 +28,12 @@ const bridge: Bridge = {
   remove: (id) => ipcRenderer.invoke('remove', id),
   pending: () => ipcRenderer.invoke('pending'),
   discard: () => ipcRenderer.invoke('discard'),
-  resume: () => ipcRenderer.invoke('resume'),
+  resume: (login) => ipcRenderer.invoke('resume', login),
   scan: (seed, limit, config) => ipcRenderer.invoke('scan', seed, limit, config),
   stop: () => ipcRenderer.invoke('stop'),
   providers: () => ipcRenderer.invoke('providers'),
   modelCatalog: (id, refresh) => ipcRenderer.invoke('modelCatalog', id, refresh),
-  ask: (id, question, mode, model, effort) =>
-    ipcRenderer.invoke('ask', id, question, mode, model, effort),
+  ask: (...args) => ipcRenderer.invoke('ask', ...args),
   export: (id) => ipcRenderer.invoke('export', id),
   progress(cb) {
     const listener = (_event: unknown, total: number, url: string) => cb(total, url)

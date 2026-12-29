@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { crawlWithTransport, type CrawlOptions } from '../src/crawler.ts'
 import { demo, demoBefore, demoSeed } from '../src/demo.ts'
 import { localCall } from '../src/mcp-call.ts'
+import { ideaCode } from '../src/linking.ts'
 import { listenHttp } from '../src/mcp-http.ts'
+import { triagePath, writeTriage } from '../src/triage-store.ts'
+import { ignore, mark, untouched, withRule, type Triage } from '../src/triage.ts'
 import { call, memory, project, reject, remote, type Run } from './mcp-client.ts'
 
 const origin = demoSeed.slice(0, -1)
@@ -52,7 +56,7 @@ test('Sans site choisi, crawl_site demande l’accord de la personne et l’enre
   assert.equal(done.state, 'done')
   assert.equal(done.source, 'crawl')
   assert.equal(done.beforeAvailable, false)
-  assert.deepEqual(p.read(), { origin, maxPages: 100, scripts: true })
+  assert.deepEqual(p.read(), { origin, maxPages: 100, scripts: true, external: true })
   assert.equal(messages.length, 3)
   assert.match(messages[2], /https:\/\/maison-orme\.test pour le projet site, 100 URL/)
   // L’accord suffit pour la suite. Un plafond plus haut demande une nouvelle réponse.
@@ -132,7 +136,7 @@ test('Changer de site attend la fin du crawl en cours et annonce le remplacement
   }
   await reject(client, 'crawl_site', other, /déjà en cours/)
   assert.match(messages[0], /Ce site remplacera https:\/\/maison-orme\.test, qui ne sera plus autorisé/)
-  assert.deepEqual(p.read(), { origin, maxPages: 40, scripts: true })
+  assert.deepEqual(p.read(), { origin, maxPages: 40, scripts: true, external: true })
   assert.equal(site.calls[1].options.signal?.aborted, false)
   assert.equal((await call(client, 'crawl_status', { stop: true })).pages, 3)
 
@@ -141,7 +145,7 @@ test('Changer de site attend la fin du crawl en cours et annonce le remplacement
     p.site(origin, 1000)
   }
   await reject(client, 'crawl_site', other, /a changé entre-temps/)
-  assert.deepEqual(p.read(), { origin, maxPages: 1000, scripts: true })
+  assert.deepEqual(p.read(), { origin, maxPages: 1000, scripts: true, external: true })
 
   answer = async () => {}
   assert.equal((await call(client, 'crawl_site', other)).state, 'running')
@@ -195,7 +199,7 @@ test('Une visite sans page lue explique la cause sans remplacer l’audit ni cit
   )
   for (const [code, message] of [
     ['robots', /robots\.txt interdit/],
-    ['robots-unavailable', /robots\.txt est inaccessible/],
+    ['robots-unavailable', /Le site ne répond pas, ou son robots\.txt est illisible/],
     ['tls', /certificat/],
     ['size', /dépasse 2 Mio/],
     ['fetch', /Impossible de lire la première page/],
@@ -527,6 +531,134 @@ test('Seuls les audits enregistrés du site autorisé sont listés, ouverts et c
   await reject(client, 'crawl_status', {}, /Aucun crawl/)
 })
 
+test('La santé de chaque audit se lit dans la liste, avec ceux qui se comparent à l’audit ouvert', async (t) => {
+  const p = project(t)
+  const [before, after] = [await demoBefore(), await demo()]
+  const at = (day: number) => `2026-12-${20 + day}T10:00:00.000Z`
+  // Sans contrôle des fichiers, l’image introuvable ne compte plus. La santé monte sans correction.
+  const light = after.pages.map(({ resources: _, ...page }) => page)
+  const { path } = p.save(
+    'org.sillage.native',
+    before,
+    { ...after, created: at(1), mobile: true },
+    { ...after, created: at(2), pages: light },
+    { ...after, created: at(3), pages: after.pages.slice(0, 5), truncated: true },
+    { ...after, created: at(4) },
+    { ...after, created: at(5) },
+  )
+  const db = new DatabaseSync(path)
+  db.exec("UPDATE audits SET snapshot = '{}' WHERE id = 5")
+  db.close()
+  p.site(origin)
+  const client = await memory(t, await p.start())
+  const list = await call(client, 'list_audits', { health: true })
+  assert.equal(list.active, 'native-6')
+  const rows = list.rows as { id: string; health: number | null; comparable: boolean }[]
+  assert.deepEqual(
+    rows.map(({ id, comparable }) => [id, comparable]),
+    [
+      ['native-6', true],
+      // Illisible, puis arrêté trop tôt, moins contrôlé, et lu en version mobile.
+      ['native-5', false],
+      ['native-4', false],
+      ['native-3', false],
+      ['native-2', false],
+      ['native-1', true],
+    ],
+  )
+  const health = Object.fromEntries(rows.map((row) => [row.id, row.health]))
+  assert.equal(health['native-6'], (await call(client, 'audit_overview')).health)
+  assert.equal(health['native-5'], null)
+  assert.ok(health['native-3']! > health['native-6']!)
+  await call(client, 'open_audit', { id: 'native-1' })
+  assert.equal(health['native-1'], (await call(client, 'audit_overview')).health)
+  // Sans la demander, la liste reste légère.
+  const plain = (await call(client, 'list_audits')).rows as object[]
+  assert.ok(plain.every((row) => !('health' in row) && !('comparable' in row)))
+})
+
+test('Le tri de la personne s’applique aux audits d’un agent et suit ses changements', async (t) => {
+  const p = project(t)
+  const [before, after] = [await demoBefore(), await demo()]
+  const native = p.save('org.sillage.native', before, after)
+  const classic = p.save('Sillage', { ...before, created: '2026-12-01T10:00:00.000Z' })
+  const sort = ({ path }: { path: string }, triage: Triage, seed = demoSeed) =>
+    writeTriage(triagePath(path), seed, triage)
+  const rule = { title: 'Titre maison', severity: 'error', field: 'title', test: 'lacks' } as const
+  const own = withRule(untouched, { ...rule, code: 'own_1', value: 'Maison Orme' })
+  // Dans Sillage classique, tous les liens cassés sont ignorés. Native ne connaît pas encore ce site.
+  sort(classic, ignore(own, { code: 'broken_link' }))
+  sort(native, ignore(untouched, { code: 'http_4xx' }), 'https://autre.test/')
+
+  const client = await memory(t, await p.start())
+  // La démonstration appartient à tout le monde. Aucun tri ne s’y applique.
+  assert.equal((await call(client, 'audit_overview')).ignored, undefined)
+  p.site(origin)
+  const links = () => call(client, 'audit_findings', { code: 'broken_link' })
+  const list = await call(client, 'audit_overview', { limit: 50 })
+  assert.equal(list.source, 'history')
+  assert.deepEqual(list.ignored, { rules: 1, findings: 4 })
+  assert.equal((await links()).total, 0)
+  assert.ok((await call(client, 'audit_findings', { code: 'own_1' })).total)
+  const { health } = list
+  const rows = (await call(client, 'list_audits', { health: true })).rows as { health: number }[]
+  assert.equal(rows[0].health, health)
+
+  // La personne trie dans Native, dont l’audit vient. Ce tri remplace celui de la classique.
+  const [url, target] = [demoSeed + 'collection', demoSeed + 'lampe-iris']
+  sort(native, mark(untouched, { code: 'broken_link', url, target }))
+  const found = await links()
+  assert.equal(found.total, 4)
+  assert.equal(found.ignored, undefined)
+  assert.equal((found.rows as { done?: string }[]).filter(({ done }) => done).length, 1)
+  assert.deepEqual((await call(client, 'audit_overview')).corrections, { pending: 1 })
+  await reject(client, 'audit_findings', { code: 'own_1' }, /Code inconnu/)
+  // Un audit de la classique garde le sien. Une visite de l’agent entre dans Native.
+  await call(client, 'open_audit', { id: 'classic-1' })
+  assert.equal((await links()).total, 0)
+  assert.equal((await call(client, 'crawl_site')).source, 'crawl')
+  assert.equal((await links()).total, 4)
+
+  // Abîmé, le tri est signalé. Il ne passe ni pour vide, ni pour celui de l’autre application.
+  writeFileSync(triagePath(native.path), '{')
+  assert.equal((await links()).total, 4)
+  assert.match(
+    String((await call(client, 'audit_summary')).notice),
+    /tri\.json.*illisible.*sans ce tri/,
+  )
+  rmSync(triagePath(native.path))
+  assert.equal((await links()).total, 0)
+  assert.equal((await call(client, 'audit_summary')).notice, undefined)
+  // Le tri du site part avec son accord.
+  p.reset()
+  assert.equal((await call(client, 'audit_overview')).ignored, undefined)
+})
+
+test('Les liens à ajouter suivent le tri de la personne et disent ce que l’audit ne sait pas', async (t) => {
+  const p = project(t)
+  const current = await demo()
+  const pages = current.pages.map(({ prose: _, ...page }) => page)
+  const old = { ...current, pages, created: '2026-12-01T10:00:00.000Z' }
+  const { path } = p.save('org.sillage.native', old, current)
+  p.site(origin)
+  const client = await memory(t, await p.start())
+  const ideas = (args = {}) => call(client, 'link_ideas', args)
+  const count = ({ total, ignored }: Record<string, unknown>) => [total, ignored]
+  assert.deepEqual(count(await ideas()), [2, undefined])
+  const target = demoSeed + 'banc-aube'
+  const sort = (triage: Triage) => writeTriage(triagePath(path), demoSeed, triage)
+  sort(ignore(untouched, { code: ideaCode, url: demoSeed + 'entretien', target }))
+  assert.deepEqual(count(await ideas({ page: '/banc-aube' })), [2, 1])
+  sort(ignore(untouched, { code: ideaCode, target }))
+  assert.deepEqual(count(await ideas()), [1, 3])
+  assert.deepEqual(count(await ideas({ page: '/banc-aube' })), [0, 3])
+  // Un audit d’avant ne garde pas les mots. Il ne dit pas qu’il n’y a rien à relier.
+  await call(client, 'open_audit', { id: 'native-1' })
+  const { total, notes } = await ideas()
+  assert.equal(total, 0)
+  assert.match(String(notes), /ne garde pas les mots des pages/)
+})
+
 test('Les audits d’un serveur sont signalés et prennent le site en ligne pour référence', async (t) => {
   const p = project(t)
   const online = await demoBefore()
@@ -673,10 +805,10 @@ test('Raccourcis et consignes · demande explicite avant tout crawl', async (t) 
 test('En ligne de commande, --crawl attend la fin de la visite avant de répondre', async (t) => {
   const p = project(t)
   p.site(origin)
-  const asked: (boolean | undefined)[] = []
+  const asked: CrawlOptions[] = []
   let status = 200
   const run: Run = async (_, options) => {
-    asked.push(options.resources)
+    asked.push(options)
     await new Promise((done) => setTimeout(done, 60))
     const data = await demo()
     return status === 200 ? data : { ...data, pages: [{ ...data.pages[0], status, links: [] }] }
@@ -687,16 +819,39 @@ test('En ligne de commande, --crawl attend la fin de la visite avant de répondr
   assert.equal((findings as { source: string }).source, 'crawl')
   assert.doesNotMatch(String(lines.mock.calls[0].arguments), /fichiers/)
   await cli('call', 'audit_overview', '--crawl', '--resources')
-  assert.match(String(lines.mock.calls.at(-1)!.arguments), /0 fichiers contrôlés/)
+  assert.match(String(lines.mock.calls.at(-1)!.arguments), /0 fichiers ou liens contrôlés/)
   const crawled = await cli('call', 'crawl_site')
   assert.equal((crawled as { state: string }).state, 'done')
-  assert.deepEqual(asked, [false, true, false])
+  assert.deepEqual(
+    asked.map((options) => !!options.resources),
+    [false, true, false],
+  )
   await assert.rejects(cli('call', 'crawl_site', '--crawl'), /outil de consultation/)
   await assert.rejects(
     cli('call', 'audit_overview', '--resources'),
-    /--crawl \[--server \S+\] \[--javascript\] \[--resources\]/,
+    /--crawl \[--server \S+\] \[--urls \S+\] .*\[--resources\] \[--external\]/,
   )
   assert.equal(asked.length, 3)
+  const pages = ['--urls', '/guide', '--urls', '/contact', '--only', '/', '--exclude', '/prive/']
+  await cli(
+    'call',
+    'audit_findings',
+    '--crawl',
+    ...pages,
+    '--ignore',
+    'utm_*',
+    '--mobile',
+    '--external',
+  )
+  const { scope, mobile, external } = asked[3]
+  assert.deepEqual(scope, {
+    list: ['/guide', '/contact'],
+    only: ['/'],
+    exclude: ['/prive/'],
+    ignore: ['utm_*'],
+  })
+  assert.deepEqual([mobile, external], [true, true])
+  assert.match(String(lines.mock.calls.at(-1)!.arguments), /0 fichiers ou liens contrôlés/)
   assert.doesNotMatch(JSON.stringify(lines.mock.calls.map((line) => line.arguments)), /historique/)
   // Absente de l’historique, une visite ne se retrouve plus après la commande.
   status = 502

@@ -29,9 +29,9 @@ function fixture(t: TestContext) {
   /** Accord tel que les versions précédentes l’écrivaient. */
   function older() {
     const path = join(choices, readdirSync(choices)[0])
-    const { scripts, servers, ...site } = JSON.parse(readFileSync(path, 'utf8'))
-    const before = servers?.map(({ scripts, ...server }: { scripts: boolean }) => server)
-    writeFileSync(path, JSON.stringify({ ...site, servers: before }))
+    const before = ({ scripts, external, ...accord }: Record<string, unknown>) => accord
+    const { servers, ...site } = JSON.parse(readFileSync(path, 'utf8'))
+    writeFileSync(path, JSON.stringify({ ...before(site), servers: servers?.map(before) }))
   }
   return { ...p, visits, start, older }
 }
@@ -53,7 +53,7 @@ test('Un ancien accord n’annonçait pas les scripts. Il est redemandé une foi
   await call(client, 'crawl_site', args)
   assert.match(messages[1], /^L’accord actuel ne couvre pas l’exécution des scripts\. Autoriser/)
   assert.match(messages[1], /400 URL au plus par crawl, .* et 12 fichiers par page si ses scripts/)
-  assert.deepEqual(p.read(), { origin, maxPages: 400, scripts: true })
+  assert.deepEqual(p.read(), { origin, maxPages: 400, scripts: true, external: true })
   await call(client, 'crawl_site', args)
   assert.deepEqual([messages.length, p.visits], [2, [false, true, true]])
 })
@@ -99,7 +99,7 @@ test('Sans formulaire, l’agent transmet la commande qui couvre aussi les scrip
   const client = await memory(t, await p.start())
   const args = { limit: 20, javascript: true }
   for (const [input, message] of [
-    [args, /l’exécution des scripts de https:\/\/maison-orme\.test\..* site \S+ --max-pages 400/],
+    [args, /l’exécution des scripts pour https:\/\/maison-orme\.test\..* site \S+ --max-pages 400/],
     [
       { ...args, server: 'http://localhost:3000' },
       /l’exécution des scripts avec les serveurs de ce Mac\..* server localhost/,

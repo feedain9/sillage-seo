@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { isCrawl } from '../src/snapshot.ts'
 import { auditRules, technicalAudit } from '../src/technical-audit.ts'
+import { oneTarget, perTarget } from '../src/technical-rules.ts'
 import type { Crawl, Page, PageHttp, PageResource, TechnicalPage } from '../src/types.ts'
 import { healthyMarkup } from './technical-markup.ts'
 
@@ -58,6 +59,9 @@ function healthy(seed = 'https://audit.test/'): Site {
           'OAI-SearchBot': allowed,
           'Claude-SearchBot': allowed,
           PerplexityBot: allowed,
+          'ChatGPT-User': allowed,
+          'Claude-User': allowed,
+          'Perplexity-User': allowed,
           GPTBot: allowed,
           ClaudeBot: allowed,
         },
@@ -89,8 +93,11 @@ function healthy(seed = 'https://audit.test/'): Site {
     html: false,
     blocked: [],
   }))
-  for (const [i, page] of pages.entries())
+  const partner = { url: 'https://partenaire.example/', status: 200, error: '' }
+  for (const [i, page] of pages.entries()) {
     page.resources = { checked: i ? [] : files, used: [0, 1, 2], unchecked: 0, external: 0 }
+    page.outbound = { checked: i ? [] : [partner], used: [0], unchecked: 0 }
+  }
   const moved = pages.at(-1)!
   Object.assign(moved, { status: 301, redirect: url('guide'), links: [], canonical: '' })
   for (const key of [
@@ -100,6 +107,7 @@ function healthy(seed = 'https://audit.test/'): Site {
     'contentHash',
     'wordCount',
     'resources',
+    'outbound',
   ] as const)
     delete moved[key]
   const listed = ['', 'guide', 'guide-en', 'contact'].map(url)
@@ -140,6 +148,10 @@ const both =
   (site) =>
     changes.forEach((change) => change(site))
 const partial: Change = ({ data }) => Object.assign(data, { truncated: true, reasons: ['limit'] })
+const scope =
+  (values: Crawl['scope']): Change =>
+  ({ data }) =>
+    Object.assign(data, { scope: values })
 const unread = (path: Path = 'guide') => set(path, { status: null, error: 'fetch' })
 const target =
   (path: Path, key: 'redirect' | 'canonical', to: string): Change =>
@@ -190,6 +202,10 @@ const file =
       values,
     )
 const silent = { status: null, error: 'fetch', bytes: null }
+const partner =
+  (status: number | null, error = ''): Change =>
+  ({ at }) =>
+    Object.assign(at('').outbound!.checked[0], { status, error })
 
 type Case = {
   bad: Change
@@ -213,7 +229,11 @@ const cases: Record<string, Case> = {
     bad: both(set('contact', { status: 301 }), target('contact', 'redirect', '')),
     unknown: unread('contact'),
   },
-  deep_page: { bad: set('guide', { depth: 4 }) },
+  broken_external: { bad: partner(404), unknown: partner(null, 'fetch') },
+  deep_page: {
+    bad: set('guide', { depth: 4 }),
+    unknown: both(set('guide', { depth: 4 }), scope({ exclude: ['/blog/'] })),
+  },
   single_incoming_link: {
     bad: linkedFrom('contact'),
     unknown: both(linkedFrom('contact'), partial),
@@ -439,6 +459,11 @@ const cases: Record<string, Case> = {
     bad: ({ at }) => (at('guide').geo!.bots['OAI-SearchBot'] = { allowed: false, line: 2 }),
     unknown: ({ at }) => (at('guide').geo!.bots.PerplexityBot = null),
   },
+  user_bot_blocked: {
+    bad: ({ at }) => (at('guide').geo!.bots['Claude-User'] = { allowed: false, line: 2 }),
+    // Un audit d’avant la 0.5.0-beta.9 ne connaît pas ces agents.
+    unknown: ({ at }) => delete at('guide').geo!.bots['ChatGPT-User'],
+  },
 }
 
 test('un site sans défaut ne déclenche aucun contrôle et chacun a pu conclure', () => {
@@ -471,6 +496,74 @@ test('chaque règle distingue le défaut, sa correction et la donnée manquante'
     unknown(blind)
     assert.equal(technicalAudit(blind.data).state(code, blind.url(on)), 'unknown', code)
   }
+})
+
+test('une cible est un défaut à part, la seule de sa page, ou un simple exemple', () => {
+  const citing = Object.entries(cases).flatMap(([code, { bad, seed }]) => {
+    const site = healthy(seed)
+    bad(site)
+    const { findings } = technicalAudit(site.data)
+    return findings.some((f) => f.code === code && f.target) ? [code] : []
+  })
+  assert.deepEqual(citing.filter((code) => !perTarget.has(code) && !oneTarget.has(code)).sort(), [
+    'asset_uncached',
+    'asset_uncompressed',
+    'duplicate_content',
+    'duplicate_description',
+    'duplicate_h1',
+    'duplicate_title',
+    'hreflang_shared',
+    'near_duplicate',
+    'nofollow_link',
+    'nofollow_only_incoming',
+    'resource_blocked',
+    'single_incoming_link',
+  ])
+  for (const code of [...perTarget, ...oneTarget]) assert.ok(citing.includes(code), code)
+
+  // Une page avec deux cibles en défaut de chaque sorte.
+  const { data, at, url } = healthy()
+  const [guide, home] = [at('guide'), at('')]
+  const [languages, files, partners] = [
+    ['es', 'it', 'nl', 'pt', 'pl', 'sv'],
+    home.resources!.checked,
+    home.outbound!.checked,
+  ]
+  const image = files.find(({ kind }) => kind === 'image')!
+  const script = files.find(({ kind }) => kind === 'script')!
+  for (const n of [1, 2]) {
+    const pages: [string, Partial<Page>][] = [
+      ['perdue-' + n, { status: 404 }],
+      ['deplacee-' + n, { status: 301, redirect: home.url }],
+      ['cachee-' + n, { noindex: true, canonical: at('contact').url }],
+    ]
+    for (const [path, values] of pages) {
+      data.pages.push({ ...structuredClone(at('contact')), url: url(path), ...values })
+      guide.links.push(url(path))
+      guide.technical!.hreflang.push({ lang: languages.shift()!, url: url(path) })
+    }
+    const wrong: [PageResource, Partial<PageResource>][] = [
+      [image, { status: 404 }],
+      [image, { bytes: 600_000 }],
+      [image, { status: 301, redirect: 'https://cdn.test/a.png', bytes: null }],
+      [script, { status: 404 }],
+      [script, { bytes: 600_000 }],
+      [script, { compressed: false }],
+      [script, { cached: false }],
+      [script, { blocked: ['Googlebot'] }],
+    ]
+    for (const [kind, values] of wrong)
+      files.push({ ...kind, ...values, url: url('fichier-' + files.length) })
+    partners.push({ ...partners[0], status: 410, url: 'https://partenaire.example/' + n })
+  }
+  guide.resources!.used = files.map((_, i) => i)
+  guide.outbound!.used = partners.map((_, i) => i)
+  assert.ok(isCrawl(data))
+  const counts = new Map<string, number>()
+  for (const { code, url } of technicalAudit(data).findings)
+    if (url === guide.url) counts.set(code, (counts.get(code) ?? 0) + 1)
+  const repeated = [...counts].flatMap(([code, count]) => (count > 1 ? [code] : []))
+  assert.deepEqual(repeated.sort(), [...perTarget].sort())
 })
 
 test('un fichier redirigé est jugé sur sa destination, et un réglage du serveur donne un constat par page', () => {
@@ -539,6 +632,41 @@ test('un fichier redirigé est jugé sur sa destination, et un réglage du serve
   )
   // Une position hors de la liste ne désigne aucun fichier connu.
   assert.equal(read(({ at }) => at('guide').resources!.used.push(40)).state('asset_heavy'), 'unknown')
+})
+
+test('une absence ne prouve rien quand une partie du site n’a pas été explorée', () => {
+  for (const values of [{ only: ['/guide'] }, { exclude: ['/blog/'] }, { list: 4 }]) {
+    for (const [code, change] of [
+      ['single_incoming_link', linkedFrom('contact')],
+      ['nofollow_only_incoming', nofollowGuide],
+      ['sitemap_unlinked', linkedFrom()],
+      ['duplicate_title', both()],
+      ['near_duplicate', both()],
+    ] as const) {
+      const site = healthy()
+      both(change, scope(values))(site)
+      assert.ok(isCrawl(site.data))
+      const state = technicalAudit(site.data).state(code, site.url('guide'))
+      assert.equal(state, 'unknown', `${code} ${JSON.stringify(values)}`)
+    }
+    // Un doublon trouvé reste un doublon.
+    const site = healthy()
+    both(twin('title'), scope(values))(site)
+    assert.equal(technicalAudit(site.data).state('duplicate_title', site.url('guide')), 'affected')
+  }
+  // Ignorer un paramètre ne laisse aucune page de côté.
+  const site = healthy()
+  scope({ ignore: ['utm_*'] })(site)
+  assert.equal(technicalAudit(site.data).state('duplicate_title', site.url('guide')), 'clear')
+  // Les adresses d’une liste sont toutes au départ. Leur profondeur reste inconnue.
+  const state = (values: Crawl['scope'], depth: number) => {
+    const site = healthy()
+    both(scope(values), set('guide', { depth }))(site)
+    return technicalAudit(site.data).state('deep_page', site.url('guide'))
+  }
+  assert.equal(state({ list: 4 }, 0), 'unknown')
+  assert.equal(state({ only: ['/guide'] }, 2), 'clear')
+  assert.equal(state({ only: ['/guide'] }, 4), 'unknown')
 })
 
 test('les repères excluent les cas légitimes connus', () => {

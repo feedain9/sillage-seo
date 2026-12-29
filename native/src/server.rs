@@ -50,6 +50,30 @@ impl Server {
     }
 }
 
+/// Le site attend un mot de passe, ou refuse celui qui vient de lui être envoyé.
+pub(crate) fn locked(origin: &str, sent: bool) -> String {
+    if sent {
+        return format!("{origin} refuse cet identifiant ou ce mot de passe (HTTP 401).");
+    }
+    format!("{origin} demande un mot de passe (HTTP 401).")
+}
+
+/// Vérifier un identifiant avant de l’envoyer. Sur Internet, il ne part que par HTTPS.
+pub(crate) fn check_login(login: &str, origin: &str, network: Network) -> Result<(), String> {
+    let plain = |text: &str| !text.is_empty() && !text.contains(|c: char| c.is_ascii_control());
+    let short = login.encode_utf16().take(1001).count() <= 1000;
+    let pair = login.split_once(':').filter(|_| short);
+    if !pair.is_some_and(|(name, password)| plain(name) && plain(password)) {
+        return Err("Indique un identifiant et un mot de passe.".into());
+    }
+    if network == Network::Public && !origin.starts_with("https:") {
+        return Err(format!(
+            "{origin} n’est pas en HTTPS. Le mot de passe passerait en clair sur Internet."
+        ));
+    }
+    Ok(())
+}
+
 /// Correspondance entre les adresses du site et celles du serveur qui répond à sa place.
 pub(crate) struct Links {
     site: Url,
@@ -98,6 +122,23 @@ impl Links {
 /// Ramène au site une adresse du serveur. Les autres reviennent telles quelles.
 pub(crate) fn home(links: Option<&Links>, url: Url) -> Url {
     links.and_then(|links| links.home(&url)).unwrap_or(url)
+}
+
+/// Personne ne peut détenir ce nom sur Internet. Le chercher ne révèle rien à un tiers.
+pub(crate) fn unowned(url: &Url) -> bool {
+    const SUFFIXES: [&str; 6] = [
+        ".test",
+        ".localhost",
+        ".local",
+        ".internal",
+        ".lan",
+        ".home.arpa",
+    ];
+    let Some(Host::Domain(name)) = url.host() else {
+        return true;
+    };
+    let name = name.strip_suffix('.').unwrap_or(name);
+    !name.contains('.') || SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
 }
 
 /// L’adresse nomme elle-même un serveur, au lieu de suivre celui de la page.

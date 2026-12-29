@@ -198,7 +198,7 @@ try {
   await count(1)
   // La visite en ligne de cette page n’a pas exécuté ses scripts. Aucune ne sert de référence à l’autre.
   await click('Comparer')
-  await win.getByText('Les audits précédents n’ont pas le même mode de rendu.').waitFor()
+  await win.getByText('Les audits précédents n’ont pas lu le site de la même façon.').waitFor()
   await after.selectOption(String(plain))
   await win.getByRole('heading', { name: 'Un deuxième crawl est nécessaire' }).waitFor()
   assert.equal(await win.getByRole('alert').count(), 0)

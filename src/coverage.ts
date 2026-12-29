@@ -34,8 +34,8 @@ export function failure({ pages, server }: Pick<Crawl, 'pages' | 'server'>) {
         : 'robots.txt interdit cette adresse à Sillage.'
     case 'robots-unavailable':
       return server
-        ? `robots.txt de ${server.origin} est inaccessible ou demande un délai trop long. Un accès protégé par mot de passe n’est pas pris en charge.`
-        : 'robots.txt est inaccessible ou demande un délai trop long.'
+        ? `${server.origin} ne répond pas, ou son robots.txt est illisible ou demande un délai trop long.`
+        : 'Le site ne répond pas, ou son robots.txt est illisible ou demande un délai trop long.'
     case 'tls':
       return `Le certificat HTTPS ${server ? 'de ' + server.origin : 'du site'} n’est pas vérifiable.`
     case 'size':

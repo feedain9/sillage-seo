@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import executable from 'electron'
 import { _electron as electron } from 'playwright-core'
-import { overflowing, screenText } from './ecran.mjs'
+import { clipboard, overflowing, screenText } from './ecran.mjs'
 
 const root = resolve(import.meta.dirname, '../../..')
 delete process.env.ELECTRON_RUN_AS_NODE
@@ -92,6 +92,7 @@ export async function open(profile, shots) {
   await win.evaluate(() => {
     localStorage['sillage.assistant'] ??= 'local'
   })
+  await win.addInitScript(clipboard)
   await win.reload()
   // La fenêtre est prête quand l’audit de départ est affiché.
   const rows = win.locator('button.row')
@@ -189,6 +190,7 @@ export async function open(profile, shots) {
     },
     reply: (button) => prepare('answer', button),
     pick: (path) => prepare('file', resolve(path)),
+    copies: () => win.evaluate(() => window.sillageCopies.splice(0)),
     async events() {
       const events = await app.evaluate(() => globalThis.events.splice(0))
       if (failures().length) throw new Error('Une erreur est survenue pendant cette étape.')

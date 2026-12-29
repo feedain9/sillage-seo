@@ -18,6 +18,9 @@ const policy = [
   "object-src 'none'",
 ].join('; ')
 const maxOutput = 2 * 1024 * 1024
+const computer = { width: 1280, height: 800 }
+/** Écran d’un téléphone courant, en points. */
+const phone = { width: 390, height: 844 }
 // Un flux ouvert pour recharger la page pendant le développement. Il ne finit jamais et ne porte
 // aucun contenu. Vite et Next passent par WebSocket, déjà refusé.
 const live = /^\/(?:browser-sync|socket\.io|sockjs-node|__webpack_hmr|_next\/webpack-hmr)(?:\/|$)/
@@ -173,8 +176,9 @@ export async function renderPage(
   })
   const window = new BrowserWindow({
     show: false,
-    width: 1280,
-    height: 800,
+    ...(budget.agent ? phone : computer),
+    // Avec un cadre, macOS réduit la fenêtre à la taille de l’écran, moins une barre de titre.
+    frame: false,
     focusable: false,
     skipTaskbar: true,
     webPreferences: {
@@ -195,6 +199,7 @@ export async function renderPage(
   })
   const contents = window.webContents
   contents.setAudioMuted(true)
+  if (budget.agent) contents.setUserAgent(budget.agent)
   // WebRTC ignore le mode hors ligne et enverrait ses paquets directement à une adresse.
   contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))

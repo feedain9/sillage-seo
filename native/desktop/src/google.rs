@@ -28,15 +28,26 @@ fn outline(data: &Value) -> Result<Value> {
             "url": page["url"],
             "status": page["status"],
             "error": page["error"],
-            "contentType": page["contentType"]
+            "contentType": page["contentType"],
+            "title": page["title"],
+            "h1": page["h1"],
+            "noindex": page["noindex"],
+            "canonical": page["canonical"],
+            "redirect": page["redirect"]
         })
     };
     let pages = data["pages"].as_array().ok_or(INVALID)?;
-    Ok(json!({
+    let mut audit = json!({
         "seed": data["seed"],
         "server": data["server"],
+        "truncated": data["truncated"],
         "pages": pages.iter().map(page).collect::<Vec<_>>()
-    }))
+    });
+    // Une visite de tout le site n’en a pas.
+    if let Some(scope) = data.get("scope") {
+        audit["scope"] = scope.clone();
+    }
+    Ok(audit)
 }
 
 fn request(id: i64, command: &Value, audit: &Value, session: Value) -> Value {
@@ -56,7 +67,7 @@ impl Google {
         self.lock().take_if(|s| id.is_none_or(|id| s.id == id));
     }
 
-    /// Mesures de cet audit, pour le chat. Elles restent vides tant que le panneau n’a pas servi.
+    /// Mesures de cet audit, pour le chat et les liens à ajouter. Vides tant que le panneau n’a pas servi.
     pub fn report(&self, id: i64) -> Value {
         let slot = self.lock();
         let session = slot.as_ref().filter(|s| s.id == id);

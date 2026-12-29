@@ -1,11 +1,15 @@
 import { answered, failure } from './coverage.ts'
 import type { crawl } from './crawler.ts'
+import { linking, type Linking } from './linking.ts'
 import { auditView } from './mcp-audit.ts'
-import { savedHistory, saveVisit } from './mcp-history.ts'
+import { savedHistory, saveVisit, sortedBeside } from './mcp-history.ts'
+import { linkView } from './mcp-links.ts'
 import type { Grant, Project } from './mcp-workspace.ts'
 import { createQuery } from './query-engine.ts'
-import { closest, latest } from './reference.ts'
-import { open as openServer, ServerError, type Start } from './server.ts'
+import { closest, latest, type Mode } from './reference.ts'
+import type { ScopeOptions } from './scope.ts'
+import { LockedError, open as openServer, ServerError, type Start } from './server.ts'
+import { followTriage, type Followed } from './triage-store.ts'
 import type { Crawl, Server } from './types.ts'
 import { RenderError, withWebKit, type Render } from './webkit.ts'
 
@@ -21,13 +25,15 @@ type Options = {
   includeQuery: boolean
   project?: Project
   grant?: Grant
+  /** Tri à côté de l’historique que la personne a désigné au démarrage. */
+  sorted?: string
 }
 export type Job = {
   url: string
   server?: Server
   limit: number
   pages: number
-  /** Images, CSS et JavaScript demandés. Absent quand leur contrôle ne l’est pas. */
+  /** Fichiers et liens vers d’autres sites déjà contrôlés. Absent quand ces contrôles ne sont pas demandés. */
   resources?: number
   started: number
   state: 'running' | 'done' | 'failed'
@@ -44,9 +50,14 @@ export type CrawlRequest = {
   server?: Server
   limit: number
   sitemap?: string
+  /** Pages à lire, à laisser de côté et paramètres à ignorer. */
+  scope?: ScopeOptions
   resources?: boolean
+  /** Contrôler les liens vers d’autres sites. */
+  external?: boolean
   /** Lire chaque page après l’exécution de ses scripts. */
   javascript?: boolean
+  mobile?: boolean
   /** Nom du client qui demande la visite. */
   agent?: string
 }
@@ -70,19 +81,50 @@ export function createSession(
   let active = options.capture
   let index: ReturnType<typeof createQuery> | undefined
   let report: ReturnType<typeof auditView> | undefined
+  let linked: Linking | undefined
   let bound: string | undefined
   let synced = !project
   let notice: string | undefined
   let job: Job | undefined
+  let follow = sorting(active)
+  let applied: Followed | undefined
 
+  /**
+   * Tri de la personne pour le site de cet audit. Le port d’un serveur sert à plusieurs projets, le sien ne
+   * se lit donc pas.
+   */
+  function sorting({ source, id, current }: Capture) {
+    const files = options.sorted ? [options.sorted] : project ? sortedBeside(id, project.home) : []
+    const real = source === 'history' || source === 'crawl'
+    const here = !project || new URL(current.seed).origin === bound
+    return followTriage(real && here ? files : [], current.seed)
+  }
   function use(capture: Capture) {
     active = capture
     index = undefined
     report = undefined
+    linked = undefined
     notice = undefined
+    follow = sorting(capture)
   }
   const query = () => (index ??= createQuery(active.current, includeQuery))
-  const view = () => (report ??= auditView(active.current, active.before, query(), active.source))
+  function view() {
+    // La personne peut trier pendant que l’agent travaille.
+    const sorted = follow()
+    if (sorted !== applied) report = undefined
+    applied = sorted
+    return (report ??= auditView(active.current, active.before, query(), active.source, sorted.triage))
+  }
+  function links() {
+    const { current, source } = active
+    linked ??= linking(current)
+    return linkView(current, linked, query(), source, follow().triage)
+  }
+  function remarks() {
+    const { problem } = follow()
+    const all = [notice, problem && problem + ' L’audit est montré sans ce tri.'].filter(Boolean)
+    return all.length ? all.join(' ') : undefined
+  }
   // L’accord du site donne la lecture de ses audits. Celui qu’un agent a fait sur un serveur demande
   // aussi l’accord de ce serveur.
   const readable = ({ agent, server }: Pick<Crawl, 'agent' | 'server'>) =>
@@ -110,6 +152,8 @@ export function createSession(
     const moved = !synced || grant?.origin !== bound
     synced = true
     bound = grant?.origin
+    // L’audit d’un serveur survit au changement de site. Le tri de ce site, lui, demande son accord.
+    if (moved) follow = sorting(active)
     const expired = (server?: Server) => (server ? project.allows(server) === undefined : moved)
     if (job && expired(job.server)) {
       job.abort()
@@ -179,7 +223,8 @@ export function createSession(
   }
 
   function start(request: CrawlRequest) {
-    const { url, server, limit, sitemap, resources = false, javascript, agent } = request
+    const { url, server, limit, sitemap, scope, resources, external, javascript, mobile, agent } =
+      request
     idle()
     const abort = new AbortController()
     const stop = new AbortController()
@@ -188,7 +233,7 @@ export function createSession(
       ...(server ? { server } : {}),
       limit,
       pages: 0,
-      ...(resources ? { resources: 0 } : {}),
+      ...(resources || external ? { resources: 0 } : {}),
       started: Date.now(),
       state: 'running',
       stop: () => stop.abort(),
@@ -205,8 +250,12 @@ export function createSession(
         signal: abort.signal,
         finish: AbortSignal.any([stop.signal, AbortSignal.timeout(maxDuration)]),
         sitemap,
-        discoverSitemap: !sitemap,
+        // Pour vérifier quelques pages, relire tout le sitemap n’apporte rien.
+        discoverSitemap: !sitemap && !scope?.list,
+        scope,
         resources,
+        external,
+        mobile,
         render,
         // Un site retiré arrête la visite, même si l’agent n’appelle plus aucun outil.
         onPage: () => {
@@ -214,7 +263,7 @@ export function createSession(
           sync()
         },
         onResource: () => {
-          next.resources!++
+          next.resources = (next.resources ?? 0) + 1
           sync()
         },
       })
@@ -241,6 +290,10 @@ export function createSession(
           error instanceof ServerError || error instanceof RenderError
             ? error.message
             : 'Crawl interrompu ou site inaccessible.'
+        // Un agent ne reçoit jamais ce mot de passe. L’audit de la personne lui suffit.
+        if (error instanceof LockedError)
+          next.error +=
+            ' La personne peut l’explorer elle-même, avec son mot de passe dans les options du crawl de Sillage. Ne le lui demande pas.'
       }
     }
     job = next
@@ -248,12 +301,13 @@ export function createSession(
     return next
   }
 
-  /** L’audit ouvert porte sur l’une de ces origines et ses scripts ont été exécutés. */
-  function rendered(...origins: (string | undefined)[]) {
+  /** Façon dont l’audit ouvert a lu le site, s’il porte sur l’une de ces origines. */
+  function mode(...origins: (string | undefined)[]): Mode {
     const { source, current } = active
     const places = [new URL(current.seed).origin, current.server?.origin]
     const here = origins.some((origin) => origin && places.includes(origin))
-    return source !== 'demo' && here && !!current.javascript
+    if (source === 'demo' || !here) return {}
+    return { javascript: current.javascript, mobile: current.mobile }
   }
 
   /** Attendre la fin du crawl, sans dépasser le délai ni survivre à l’annulation de l’appel. */
@@ -273,16 +327,18 @@ export function createSession(
   return {
     query,
     view,
+    links,
     sync,
     idle,
     open: openAudit,
-    rendered,
+    mode,
     start,
     wait,
     history,
     capture: () => active,
+    triage: () => follow().triage,
     job: () => job,
-    notice: () => notice,
+    notice: remarks,
     close: () => job?.abort(),
   }
 }

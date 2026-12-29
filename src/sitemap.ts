@@ -112,6 +112,8 @@ export async function readSitemap(
   halted = () => false,
   /** Présent quand un serveur local ou une préproduction répond à la place du site. */
   home?: Home,
+  /** Adresse sous laquelle une page annoncée est explorée, sans les paramètres ignorés. */
+  follow = home,
 ): Promise<Report> {
   signal?.throwIfAborted()
   const scope = home ? origin : publicOrigin(origin)
@@ -199,7 +201,7 @@ export async function readSitemap(
     }
     skipped += parsed.skipped
     for (const raw of parsed.locations) {
-      const href = location(raw, scope, home)
+      const href = location(raw, scope, parsed.index ? home : follow)
       if (!href) {
         skipped++
         continue

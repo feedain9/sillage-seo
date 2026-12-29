@@ -1,6 +1,7 @@
 // Contrôles qui comparent une page aux autres. Une cible non vérifiée n’est jamais déclarée saine.
 import { incomplete } from './compare.ts'
 import { insights } from './insights.ts'
+import { narrowed } from './scope.ts'
 import { distance, neighbours } from './similarity.ts'
 import {
   hasOtherCanonical,
@@ -13,6 +14,9 @@ import {
 } from './technical-record.ts'
 import type { AuditCode } from './technical-rules.ts'
 import type { Crawl, Page } from './types.ts'
+
+/** Une page jamais lue peut contenir le lien ou le doublon cherché. */
+const unfinished = (data: Crawl) => incomplete(data) || narrowed(data)
 
 export function checkRedirects(data: Crawl, graph: Graph, { check }: Recorder) {
   const { loops, chains } = insights(data, graph)
@@ -115,7 +119,7 @@ export function checkLinks(
 
 /** Liens reçus par chaque page. Une page ne compte pas ses propres liens vers elle-même. */
 export function checkIncoming(data: Crawl, graph: Graph, { check }: Recorder) {
-  const partial = incomplete(data)
+  const partial = unfinished(data)
   const followed = new Set<string>()
   const unread = new Set<string>()
   for (const { url, links, technical, http } of graph.pages.values()) {
@@ -281,13 +285,17 @@ export function checkVariants(p: Page, graph: Graph, record: Recorder) {
     if (target !== url) checkDestination('hreflang', url, target, graph, record)
 }
 
+/** Vrai quand aucun fichier ni aucune adresse du sitemap n’a manqué. */
+export const sitemapRead = ({ sitemap }: Pick<Crawl, 'sitemap'>) =>
+  !!sitemap && sitemap.files > 0 && !sitemap.errors.length && !sitemap.skipped
+
 export function checkSitemap(
   data: Crawl,
   listed: Set<string>,
   graph: Graph,
   { check, unknown }: Recorder,
 ) {
-  const partial = incomplete(data)
+  const partial = unfinished(data)
   for (const url of listed) {
     const p = graph.pages.get(url)
     check(
@@ -338,9 +346,8 @@ export function checkSitemap(
     )
   }
   // Un seul sitemap est lu. Un site qui en déclare plusieurs peut lister la page ailleurs.
-  const { sitemap } = data
   const others = (graph.pages.get(data.seed)?.site?.sitemaps ?? 0) > 1
-  const complete = sitemap && sitemap.files > 0 && !sitemap.errors.length && !sitemap.skipped && !others
+  const complete = sitemapRead(data) && !others
   for (const p of graph.pages.values()) {
     if (!indexable(p)) continue
     check(
@@ -389,7 +396,7 @@ const identical: [AuditCode, string, (p: Page) => string | undefined][] = [
 export function checkDuplicates(data: Crawl, record: Recorder) {
   const { check, unknown } = record
   const pages = data.pages.filter(indexable)
-  const partialCrawl = incomplete(data)
+  const partialCrawl = unfinished(data)
   for (const [code, evidence, read] of identical) {
     const text = code === 'duplicate_content'
     const groups = new Map<string, Page[]>()

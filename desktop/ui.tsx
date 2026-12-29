@@ -3,7 +3,7 @@ import { SessionHelp, useSessions } from './sessions.tsx'
 import { ChatMarkdown, CopyText } from './markdown.tsx'
 import { extendedEffort } from '../src/model-options.ts'
 import { agentNames as agents } from '../src/session.ts'
-import { Workspace } from './workspace.tsx'
+import { Workspace, type Tool } from './workspace.tsx'
 import { PanelsTopLeft, Sun, Moon } from 'lucide-react'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -49,23 +49,42 @@ import {
   Route,
   Copy,
   ListTree,
+  TrendingUp,
+  TriangleAlert,
 } from 'lucide-react'
-import { ScanOptions } from './scan-options.tsx'
+import {
+  badges,
+  choicesOf,
+  ScanOptions,
+  siteKeys,
+  typed,
+  untouched,
+  without,
+  type Choices,
+  type Login,
+  type SiteKey,
+} from './scan-options.tsx'
 import { MapScreen } from './map.tsx'
 import type { Pending } from '../src/checkpoint.ts'
 import { mapLabels, type MapTab } from '../src/insight-chat.ts'
 import { ComparisonScreen } from './comparison.tsx'
 import { SavedAudits } from './history.tsx'
+import { PageProblems } from './page-problems.tsx'
+import { useTriage } from './use-triage.ts'
 import { checkByFilter, type Focus, type ChatReply } from '../src/comparison-chat.ts'
+import type { Track } from '../src/evolution-chat.ts'
 import { failure as problemOf, partialReasons } from '../src/coverage.ts'
+import { alertTitle } from '../src/outcome.ts'
 import { opening } from '../src/reference.ts'
+import { entries as lines, listLimit, readScope, scopeNotes } from '../src/scope.ts'
 import { accessNotes, servedBy } from '../src/technical-server.ts'
 import { mapping, typedUrl } from '../src/urls.ts'
 import { agentVisits } from '../src/agents.ts'
 import { audit, labels, keys, type Filter } from '../src/audit.ts'
 import type { Entry } from '../src/history.ts'
+import type { Visit } from '../src/schedule.ts'
 import type { Page } from '../src/types.ts'
-import type { Mode, Snapshot, ScanConfig, ChatFailure } from './bridge.ts'
+import type { Mode, Snapshot, ChatFailure } from './bridge.ts'
 import './ui.css'
 import './chat-menu.css'
 import './markdown.css'
@@ -84,8 +103,9 @@ const questions = [
   'Quels liens vers des 404 sont nouveaux ?',
   'Y a-t-il des contenus dupliqués ?',
   'Quelles URL sont en noindex ?',
+  'Qu’est-ce qui a changé ?',
 ]
-const glyphs = [Link2Off, GitCompareArrows, Copy, FileSearch]
+const glyphs = [Link2Off, GitCompareArrows, Copy, FileSearch, TrendingUp]
 type Message = ChatReply & { question: string; mode: Mode; generation?: string }
 function errorText(e: unknown) {
   return (
@@ -95,6 +115,19 @@ function errorText(e: unknown) {
       ?.replace('AbortError: The operation was aborted', 'Opération annulée.') || 'Erreur.'
   )
 }
+/** Ce qui vient d’arriver de Sillage classique. */
+function imported(audits: number, plans: number, sites: number) {
+  const copied = [
+    audits > 0 && (audits > 1 ? `${audits} audits importés.` : 'Un audit importé.'),
+    plans > 0 &&
+      (plans > 1 ? `${plans} visites planifiées copiées` : 'Une visite planifiée copiée') +
+        ', en pause dans Outils → Planification.',
+    sites > 0 && (sites > 1 ? `Tri de ${sites} sites copié.` : 'Tri d’un site copié.'),
+  ].filter(Boolean)
+  return copied.join(' ') || 'Rien de nouveau à importer.'
+}
+/** Le site attend un mot de passe, ou refuse celui qu’il vient de recevoir. */
+const isLocked = (message: string) => /\(HTTP 401\)/.test(message)
 const pretty = (url: string) => {
   const u = new URL(url)
   try {
@@ -159,6 +192,7 @@ function PageLinks({
 }
 function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>()
+  const sorting = useTriage(snapshot)
   const [entries, setEntries] = useState<Entry[]>([])
   // Un agent ajoute ses visites depuis un autre processus. La lecture commencée en dernier l’emporte.
   const reading = useRef(0)
@@ -171,8 +205,15 @@ function App() {
   }
   const [address, setAddress] = useState('')
   const [limit, setLimit] = useState(20)
-  const [tools, setTools] = useState(false)
-  const [automatic, setAutomatic] = useState(false)
+  /** turn change à chaque demande. Elle ramène au bon onglet, même si elle est la même. */
+  const [tools, setTools] = useState<Tool & { turn: number }>()
+  const openTool = (tool: Tool) => setTools((open) => ({ ...tool, turn: (open?.turn ?? 0) + 1 }))
+  const [visits, setVisits] = useState<Visit[]>([])
+  const planned = visits.find((visit) => visit.state === 'running')
+  // Une visite en cours dira elle-même où en est le site.
+  const alerts = visits
+    .filter(({ alert, state }) => alert && state !== 'running')
+    .sort((x, y) => (y.last ?? 0) - (x.last ?? 0))
   const session = useSessions()
   const { mode, model } = session
   const [theme, setTheme] = useState(initialTheme)
@@ -191,12 +232,19 @@ function App() {
   const [evidence, setEvidence] = useState<ChatReply['evidence']>()
   const [map, setMap] = useState<{ tab: MapTab; url?: string }>()
   const [paused, setPaused] = useState<Pending | null>(null)
-  const [config, setConfig] = useState<ScanConfig>({ javascript: false })
-  // Site de l’audit qui a fourni le serveur. Avec une autre adresse, ce serveur ne sert plus.
-  const [servedSite, setServedSite] = useState<string>()
-  const server =
-    !servedSite || URL.parse(typedUrl(address))?.origin === servedSite ? config.server : undefined
-  const [settings, setSettings] = useState(false)
+  const [config, setConfig] = useState<Choices>({ javascript: false, scope: {} })
+  // Réglages repris d’un audit, et son site. Avec une autre adresse, ils ne servent plus.
+  const [inherited, setInherited] = useState<{ origin: string; keys: readonly SiteKey[] }>()
+  const elsewhere = inherited && URL.parse(typedUrl(address))?.origin !== inherited.origin
+  const choices = elsewhere ? without(config, inherited.keys) : config
+  const { server } = choices
+  const [login, setLogin] = useState<Login>()
+  const secret = (origin?: string, access = login) =>
+    access?.password && access.origin === origin ? access.user + ':' + access.password : undefined
+  const contacted = URL.parse(server ?? typedUrl(address))?.origin
+  const marks = badges(choices, !!secret(contacted))
+  const waiting = paused?.server?.origin ?? (paused ? new URL(paused.seed).origin : undefined)
+  const [settings, setSettings] = useState<boolean | 'login'>(false)
   const [cursor, setCursor] = useState(0)
   const size = 100
   const [busy, setBusy] = useState<'scan' | 'ask' | 'import' | null>(null)
@@ -249,19 +297,11 @@ function App() {
   const edited = useRef(false)
   const latest = useRef(0)
   function show(s: Snapshot, first = false) {
-    const { seed, server } = s.data
-    const served = servedBy(seed, server?.origin)
     latest.current++
     setSnapshot(s)
     if (first && edited.current) return
-    setConfig({
-      javascript: !!s.id && !!s.data.javascript,
-      sitemap: s.id ? s.data.sitemap?.url : undefined,
-      resources: !!s.id && s.data.pages.some((page) => page.resources),
-      server: served && server?.origin,
-    })
-    setServedSite(served && new URL(seed).origin)
-    // Un agent vérifie parfois trois pages. Son plafond ne vaut pas pour la personne.
+    setConfig(choicesOf(s))
+    setInherited({ origin: new URL(s.data.seed).origin, keys: siteKeys })
     if (s.id && s.data.limit && !s.data.agent) setLimit(s.data.limit)
     setAddress(s.id ? s.data.seed : '')
     if (first) return
@@ -272,28 +312,49 @@ function App() {
     setQuestion('')
     setNotice('')
   }
+  /** Rend vrai si cet audit s’affiche. */
   async function load(id: number, first = false) {
     const turn = ++latest.current
     try {
       const next = await api.open(id)
-      if (turn === latest.current) show(next, first)
+      if (turn !== latest.current) return false
+      show(next, first)
+      return true
     } catch (e) {
       if (turn === latest.current) setNotice(errorText(e))
+      return false
+    }
+  }
+  function dismiss({ id }: Visit) {
+    void api
+      .schedule({ action: 'seen', id })
+      .then(setVisits)
+      .catch((e) => setNotice(errorText(e)))
+  }
+  /** Montrer ce qu’une alerte a trouvé. Une fois vue, elle disparaît. */
+  async function consult(visit: Visit) {
+    const pair = visit.alert?.pair
+    try {
+      // Affichée dès la fin de la visite, l’alerte peut précéder l’audit dans la liste.
+      const items = await refresh()
+      const kept = (wanted: number) => items.some(({ id }) => id === wanted)
+      if (!pair || !kept(pair.a) || !kept(pair.b)) openTool({ module: 'planner' })
+      else if (snapshot?.id === pair.b || (await load(pair.b))) openTool({ module: 'tracking', pair })
+      else return
+      dismiss(visit)
+    } catch (e) {
+      setNotice(errorText(e))
     }
   }
   async function importHistory() {
     if (busy || !api.importHistory) return
     setBusy('import')
     try {
-      const count = await api.importHistory()
-      if (count !== null)
-        setNotice(
-          count === 0
-            ? 'Aucun nouvel audit à importer.'
-            : count === 1
-              ? 'Un audit importé.'
-              : count + ' audits importés.',
-        )
+      const copied = await api.importHistory()
+      if (copied) {
+        setNotice(imported(copied.audits, copied.plans, copied.sites))
+        sorting.reload()
+      }
     } catch (error) {
       setNotice(errorText(error))
     } finally {
@@ -313,7 +374,8 @@ function App() {
       })
       .catch((e) => setNotice(errorText(e)))
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      // Dans un écran ouvert par-dessus, Échap y a déjà servi. La fiche reste pour le retour.
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         setOptions(false)
         setSelected(undefined)
       }
@@ -325,7 +387,10 @@ function App() {
     // Un échec est déjà signalé au démarrage. La lecture suivante le corrige.
     const reread = () => void refresh().catch(() => {})
     const updated = () => {
-      void api.schedule().then((jobs) => setAutomatic(jobs.some((j) => j.state === 'running')))
+      void api
+        .schedule()
+        .then(setVisits)
+        .catch(() => {})
       reread()
     }
     const unsubscribe = api.onSchedule(updated)
@@ -357,7 +422,7 @@ function App() {
       if (offset < 12) pane.scrollTop += offset - 12
     }
   }, [messages, busy, panel])
-  async function start(resume = false) {
+  async function start(resume = false, access = login) {
     if (busy) return
     if (!resume && paused) {
       setNotice(
@@ -372,19 +437,27 @@ function App() {
       return
     }
     const seed = typedUrl(value)
-    const xml = config.sitemap ? URL.parse(config.sitemap, seed) : undefined
+    const xml = choices.sitemap ? URL.parse(choices.sitemap, seed) : undefined
     const origins = [seed, server].map((url) => url && URL.parse(url)?.origin)
-    if (!resume && config.sitemap && (!xml || !origins.includes(xml.origin))) {
+    if (!resume && choices.sitemap && (!xml || !origins.includes(xml.origin))) {
       setNotice('Le sitemap doit avoir la même origine que le site. Vérifie les options du crawl.')
+      return
+    }
+    let scope: ReturnType<typeof readScope>
+    try {
+      if (!resume) scope = readScope(choices.scope, seed, server)
+    } catch (e) {
+      setNotice(errorText(e))
       return
     }
     if (resume && paused) {
       setLimit(paused.limit)
       setAddress(paused.seed)
-      const { javascript, sitemap, resources, server } = paused
+      const { javascript, sitemap, resources, external, mobile, server, scope } = paused
       const served = servedBy(paused.seed, server?.origin)
-      setConfig({ javascript, sitemap, resources, server: served && server?.origin })
-      setServedSite(served && new URL(paused.seed).origin)
+      const same = { javascript, sitemap, resources, external, mobile, scope: typed(scope) }
+      setConfig({ ...same, server: served && server?.origin })
+      setInherited({ origin: new URL(paused.seed).origin, keys: siteKeys })
     }
     edited.current = true
     setBusy('scan')
@@ -397,13 +470,21 @@ function App() {
     setSelected(undefined)
     try {
       const next = resume
-        ? await api.resume()
-        : await api.scan(seed, limit, { ...config, server, sitemap: xml?.href })
+        ? await api.resume(secret(waiting, access))
+        : await api.scan(seed, limit, {
+            ...choices,
+            sitemap: xml?.href,
+            scope,
+            login: secret(contacted, access),
+          })
       show(next)
       setNotice(problemOf(next.data) ?? '')
       await refresh()
     } catch (e) {
-      setNotice(errorText(e) === 'Crawl suspendu.' ? '' : errorText(e))
+      const problem = errorText(e)
+      // Refusé, le mot de passe est à ressaisir. L’identifiant reste.
+      if (isLocked(problem)) setLogin(access && { ...access, password: '' })
+      setNotice(problem === 'Crawl suspendu.' ? '' : problem)
     } finally {
       try {
         setPaused(await api.pending())
@@ -436,6 +517,7 @@ function App() {
         target,
         target === 'ollama' ? model : localOnly ? '' : picker.options.model,
         localOnly ? '' : picker.options.effort,
+        sorting.triage,
       )
       if ('failure' in item) {
         setQuestion(q)
@@ -454,7 +536,7 @@ function App() {
           generation: picker.provider ? picker.caption : mode === 'ollama' ? model : undefined,
         },
       ])
-      if (!item.focus && !item.map) view(item.filter, item.evidence)
+      if (!item.focus && !item.map && !item.track) view(item.filter, item.evidence)
     } catch (e) {
       setQuestion(q)
       setFailure({ mode: target, kind: 'unknown', message: errorText(e) })
@@ -470,6 +552,10 @@ function App() {
     } catch (e) {
       setNotice(errorText(e))
     }
+  }
+  function follow({ part, baseline }: Track) {
+    const pair = snapshot && baseline !== undefined ? { a: baseline, b: snapshot.id } : undefined
+    openTool({ module: 'tracking', part, pair })
   }
   // Les visites d’agents en trop s’effacent, même celle qui est affichée. Une visite tout juste finie
   // manque aussi à la liste, mais aucune n’est plus récente.
@@ -508,27 +594,34 @@ function App() {
   const domain = data ? new URL(data.seed).host : ''
   const served = data && servedBy(data.seed, data.server?.origin)
   const limits = data ? accessNotes(data) : []
+  const notes = data ? scopeNotes(data) : []
   const items = match.slice(cursor, cursor + size)
   if (tools && snapshot)
     return (
       <Workspace
+        key={tools.turn}
+        initial={tools}
         snapshot={snapshot}
         entries={entries}
-        close={() => setTools(false)}
+        sorting={sorting}
+        close={() => setTools(undefined)}
         inspect={(url) => {
-          setTools(false)
+          setTools(undefined)
           setSelected(pages.get(url))
         }}
         open={(id) => {
-          setTools(false)
+          setTools(undefined)
           void load(id)
         }}
+        consult={(visit) => void consult(visit)}
       />
     )
   if (map && data)
     return (
       <MapScreen
         data={data}
+        id={snapshot.id}
+        sorting={sorting}
         nativeReport={snapshot?.report}
         initial={map.tab}
         startUrl={map.url}
@@ -536,6 +629,10 @@ function App() {
         inspect={(url) => {
           setMap(undefined)
           setSelected(pages.get(url))
+        }}
+        measure={() => {
+          setMap(undefined)
+          openTool({ module: 'google' })
         }}
       />
     )
@@ -552,13 +649,20 @@ function App() {
     <div className={'app ' + (panel ? '' : 'wide')}>
       {settings && (
         <ScanOptions
-          config={{ ...config, server }}
-          save={(next) => {
+          choices={choices}
+          address={address}
+          login={login}
+          locked={settings === 'login'}
+          save={(next, access, site) => {
             edited.current = true
             setSettings(false)
             setConfig(next)
-            // Validé ici, le serveur vaut pour toute adresse saisie.
-            if (next.server !== server) setServedSite(undefined)
+            setLogin(access)
+            setAddress(address.trim() || site)
+            // Un réglage choisi ici vaut pour toute adresse saisie. Les autres restent ceux de l’audit.
+            setInherited(inherited && { ...inherited, keys: untouched(choices, next, inherited.keys) })
+            const { length } = lines(next.scope.list ?? '')
+            if (length) setLimit(Math.max(limit, listLimit(length)))
             setNotice('')
           }}
           close={() => setSettings(false)}
@@ -585,11 +689,7 @@ function App() {
               value={address}
               disabled={!!busy}
               spellCheck={false}
-              onChange={(e) => {
-                if (address !== e.target.value && config.sitemap?.includes('://'))
-                  setConfig({ ...config, sitemap: undefined })
-                setAddress(e.target.value)
-              }}
+              onChange={(e) => setAddress(e.target.value)}
               placeholder="votre-site.fr ou localhost:3000"
             />
             {server && (
@@ -632,18 +732,19 @@ function App() {
           </div>
           <button
             type="button"
-            className={
-              'configure' + (config.sitemap || config.javascript || config.resources ? ' on' : '')
-            }
+            className={'configure' + (marks.length ? ' on' : '')}
             aria-label="Options du crawl"
-            title="Options du crawl · Serveur, sitemap, fichiers et JavaScript"
+            title={
+              'Options du crawl · ' + (marks.join(', ') || 'Pages, rendu, serveur et mot de passe')
+            }
             disabled={!!busy}
             onClick={() => setSettings(true)}
           >
             <Settings2 size={17} />
-            {config.javascript && <span>JS</span>}
-            {config.sitemap && <span>XML</span>}
-            {config.resources && <span>Fichiers</span>}
+            {marks.slice(0, 2).map((mark) => (
+              <span key={mark}>{mark}</span>
+            ))}
+            {marks.length > 2 && <span>+{marks.length - 2}</span>}
           </button>
           {busy === 'scan' ? (
             <button className="primary" type="button" onClick={() => api.stop()}>
@@ -677,7 +778,7 @@ function App() {
           className="compareLink"
           autoFocus={left.current === 'tools'}
           disabled={!!busy || !snapshot}
-          onClick={() => setTools(true)}
+          onClick={() => openTool({ module: 'geo' })}
         >
           <PanelsTopLeft size={16} /> Outils
         </button>
@@ -707,6 +808,7 @@ function App() {
           <h4>Analyse du site</h4>
           {(
             [
+              ['links', 'Liens à ajouter', Link2],
               ['chains', 'Chaînes et boucles', Route],
               ['duplicates', 'Contenus dupliqués', Copy],
               ['sitemap', 'Sitemap', ListTree],
@@ -739,7 +841,7 @@ function App() {
               className="navitem"
               disabled={!!busy}
               onClick={importHistory}
-              title="Copier les audits enregistrés dans Sillage classique sans modifier les originaux"
+              title="Copier les audits, les visites planifiées et le tri de Sillage classique, sans modifier les originaux"
             >
               <ArrowDownToLine size={15} />
               {busy === 'import' ? 'Import en cours…' : 'Importer les audits'}
@@ -759,12 +861,47 @@ function App() {
         </div>
       </aside>
       <main>
-        {automatic && (
+        {planned && (
           <div className="notice" role="status">
             <LoaderCircle className="spin" size={16} />
-            Crawl planifié en cours<button onClick={() => setTools(true)}>Outils</button>
+            <strong>
+              {planned.read ?? 0} / {planned.limit}
+            </strong>
+            <span>Visite planifiée de {new URL(planned.seed).host}</span>
+            <button
+              className="reply"
+              disabled={!snapshot}
+              onClick={() => openTool({ module: 'planner' })}
+            >
+              Voir
+            </button>
           </div>
         )}
+        {alerts.slice(0, 1).map((visit) => (
+          <div key={visit.id} className="notice warn" role="status">
+            <TriangleAlert size={16} />
+            <strong>{alertTitle(visit)}</strong>
+            <span title={visit.alert?.text}>
+              {[
+                visit.alert?.text,
+                visit.alert?.pair && visit.state === 'failed' && 'Dernière visite en échec',
+                alerts.length > 1 && 'Autres alertes · ' + (alerts.length - 1),
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+            <button
+              className="reply"
+              disabled={!!busy || !snapshot}
+              onClick={() => void consult(visit)}
+            >
+              Voir
+            </button>
+            <button aria-label="Fermer l’alerte" onClick={() => dismiss(visit)}>
+              <X size={15} />
+            </button>
+          </div>
+        ))}
         {busy === 'scan' && (
           <div className="notice" role="status">
             <LoaderCircle className="spin" size={16} />
@@ -780,14 +917,60 @@ function App() {
             <span title={paused.seed}>
               {paused.outdated
                 ? `Le crawl en pause de ${new URL(paused.seed).host} vient d’une autre version de Sillage. Il ne peut pas reprendre.`
-                : `En pause · ${paused.total} / ${paused.limit} URL · ${[new URL(paused.seed).host, servedBy(paused.seed, paused.server?.origin)].filter(Boolean).join(' sur ')}`}
+                : [
+                    'En pause',
+                    `${paused.total} / ${paused.limit} URL`,
+                    [new URL(paused.seed).host, servedBy(paused.seed, paused.server?.origin)]
+                      .filter(Boolean)
+                      .join(' sur '),
+                    badges(paused).join(', '),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
             </span>
-            {!paused.outdated && (
-              <button disabled={!!busy} onClick={() => void start(true)}>
-                <Play size={13} /> Reprendre
-              </button>
-            )}
+            {!paused.outdated &&
+              (paused.login && !secret(waiting) ? (
+                <form
+                  title={'Envoyés seulement à ' + waiting}
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    const [user, password] = new FormData(e.currentTarget).values()
+                    const access = { origin: waiting!, user: String(user), password: String(password) }
+                    setLogin(access)
+                    void start(true, access)
+                  }}
+                >
+                  <input
+                    name="user"
+                    aria-label="Identifiant"
+                    placeholder="Identifiant"
+                    defaultValue={login?.origin === waiting ? login?.user : ''}
+                    autoComplete="off"
+                    spellCheck={false}
+                    maxLength={400}
+                    pattern="[^:]+"
+                    required
+                  />
+                  <input
+                    name="password"
+                    type="password"
+                    aria-label="Mot de passe"
+                    placeholder="Mot de passe"
+                    autoComplete="off"
+                    maxLength={400}
+                    required
+                  />
+                  <button className="reply" disabled={!!busy}>
+                    <Play size={13} /> Reprendre
+                  </button>
+                </form>
+              ) : (
+                <button className="reply" disabled={!!busy} onClick={() => void start(true)}>
+                  <Play size={13} /> Reprendre
+                </button>
+              ))}
             <button
+              className={paused.outdated && 'reply'}
               disabled={!!busy}
               aria-label="Supprimer la progression"
               onClick={() =>
@@ -810,6 +993,11 @@ function App() {
           <div role="alert" className="notice warn">
             <AlertCircle size={16} />
             <span>{notice}</span>
+            {isLocked(notice) && !paused?.login && (
+              <button className="reply" onClick={() => setSettings('login')}>
+                Indiquer le mot de passe
+              </button>
+            )}
             <button aria-label="Fermer" onClick={() => setNotice('')}>
               <X size={15} />
             </button>
@@ -841,6 +1029,11 @@ function App() {
           {data?.javascript ? ' · Rendu JavaScript' : ''}
           {data?.sitemap ? ' · Sitemap XML' : ''}
         </div>
+        {notes.length > 0 && (
+          <div className="subtitle" title={notes.join(' ')}>
+            {notes.join(' ')}
+          </div>
+        )}
         {data?.truncated && (
           <div className="partialReasons">
             <AlertCircle size={13} />
@@ -1043,6 +1236,14 @@ function App() {
                   </div>
                 ))}
               </dl>
+              {data && (
+                <PageProblems
+                  data={data}
+                  url={selected.url}
+                  sorting={sorting}
+                  open={(code) => openTool({ module: 'technical', code })}
+                />
+              )}
               {[
                 { title: 'Liens cassés', urls: selected.links.filter((l) => results.brokenSet.has(l)) },
                 { title: 'Pages sources', urls: results.sources.get(selected.url) || [] },
@@ -1118,17 +1319,21 @@ function App() {
                   onClick={() =>
                     m.map
                       ? setMap({ tab: m.map })
-                      : m.focus
-                        ? setComparison(m.focus)
-                        : view(m.filter, m.evidence)
+                      : m.track
+                        ? follow(m.track)
+                        : m.focus
+                          ? setComparison(m.focus)
+                          : view(m.filter, m.evidence)
                   }
                 >
                   <CornerDownRight size={15} />
                   {m.map
                     ? mapLabels[m.map]
-                    : m.focus
-                      ? 'Voir la comparaison'
-                      : (m.evidence?.label ?? labels[m.filter]) + ' · ' + m.count}
+                    : m.track
+                      ? 'Voir le suivi'
+                      : m.focus
+                        ? 'Voir la comparaison'
+                        : (m.evidence?.label ?? labels[m.filter]) + ' · ' + m.count}
                   <ArrowRight size={14} />
                 </button>
                 {!m.focus && checkByFilter[m.filter] && (
@@ -1137,7 +1342,7 @@ function App() {
                     disabled={!!busy}
                     onClick={() => setComparison({ check: checkByFilter[m.filter]! })}
                   >
-                    <ListChecks size={15} /> Créer un contrôle
+                    <ListChecks size={15} /> Créer une règle
                   </button>
                 )}
                 {m.explanation && (

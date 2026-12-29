@@ -12,6 +12,8 @@ import {
   variantUrl,
 } from './technical-collect.ts'
 import { readFile, stat } from 'node:fs/promises'
+import { validProse } from './prose.ts'
+import { maxList, validEntries } from './scope.ts'
 import type { Crawl, Server, TechnicalPage } from './types.ts'
 
 export async function jsonFile(path: string, limit: number, label: string): Promise<unknown> {
@@ -46,6 +48,16 @@ function validServer(value: unknown) {
   )
 }
 const optional = (value: unknown) => value === undefined || value === true
+
+function validScope(value: unknown) {
+  return (
+    record(value) &&
+    (value.list === undefined || bounded(value.list, 0, maxList)) &&
+    (['only', 'exclude', 'ignore'] as const).every(
+      (key) => value[key] === undefined || validEntries(key, value[key]),
+    )
+  )
+}
 
 function bounded(value: unknown, min: number, max: number) {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
@@ -88,6 +100,29 @@ function validResource(file: unknown, origin?: string) {
   )
 }
 
+function validLink(link: unknown, origin?: string) {
+  if (!record(link)) return false
+  const url = urlOf(link.url)
+  return (
+    !!url &&
+    url.origin !== origin &&
+    (link.status === null || bounded(link.status, 100, 999)) &&
+    ['', 'robots', 'dns', 'tls', 'fetch'].includes(link.error as string)
+  )
+}
+
+/** Contrôles faits une seule fois par crawl. Les pages les désignent ensuite par leur position. */
+function validControls(value: unknown, valid: (entry: unknown) => boolean) {
+  return (
+    record(value) &&
+    Array.isArray(value.checked) &&
+    value.checked.length <= maxResources &&
+    value.checked.every(valid) &&
+    positions(value.used, maxResources) &&
+    bounded(value.unchecked, 0, maxCount)
+  )
+}
+
 function validTechnical(value: unknown, links: number): boolean {
   if (!record(value) || !conforms(value, technicalFields)) return false
   const { images, missingAlt, emptyAlt, missingDimensions } = value as TechnicalPage
@@ -120,9 +155,11 @@ function validTechnical(value: unknown, links: number): boolean {
 
 /** Relevés facultatifs d’une page. Leur absence reste inconnue, leur altération est refusée. */
 export function validSignals(page: Record<string, unknown>, links: number): boolean {
-  const { geo, technical, http, similarity, searchBlocked, resources, site, serverUrls } = page
+  const { geo, technical, http, similarity, searchBlocked, resources, outbound, site } = page
+  const origin = urlOf(page.url)?.origin
   return (
-    optional(serverUrls) &&
+    optional(page.serverUrls) &&
+    (page.prose === undefined || validProse(page.prose)) &&
     (geo === undefined || isGeo(geo)) &&
     (technical === undefined || validTechnical(technical, links)) &&
     (http === undefined ||
@@ -133,13 +170,10 @@ export function validSignals(page: Record<string, unknown>, links: number): bool
       (typeof similarity === 'string' && /^(?:[0-9a-f]{16})?$/.test(similarity))) &&
     (searchBlocked === undefined || engines(searchBlocked)) &&
     (resources === undefined ||
-      (record(resources) &&
-        Array.isArray(resources.checked) &&
-        resources.checked.length <= maxResources &&
-        resources.checked.every((file) => validResource(file, urlOf(page.url)?.origin)) &&
-        positions(resources.used, maxResources) &&
-        bounded(resources.unchecked, 0, maxCount) &&
+      (validControls(resources, (file) => validResource(file, origin)) &&
+        record(resources) &&
         bounded(resources.external, 0, maxCount))) &&
+    (outbound === undefined || validControls(outbound, (link) => validLink(link, origin))) &&
     (site === undefined ||
       (record(site) &&
         bounded(site.robots, 200, 999) &&
@@ -149,18 +183,15 @@ export function validSignals(page: Record<string, unknown>, links: number): bool
   )
 }
 
+const validDate = (value: unknown) =>
+  typeof value === 'string' && /^\d{4}-\d\d-\d\dT/.test(value) && Number.isFinite(Date.parse(value))
+
 export function isCrawl(data: unknown): data is Crawl {
   if (!record(data) || typeof data.truncated !== 'boolean' || !Array.isArray(data.pages)) return false
   const seed = urlOf(data.seed)
   if (!seed || !bounded(data.pages.length, 1, 10000)) return false
   if (data.limit !== undefined && !bounded(data.limit, data.pages.length, 10000)) return false
-  if (
-    data.created !== undefined &&
-    (typeof data.created !== 'string' ||
-      !/^\d{4}-\d\d-\d\dT/.test(data.created) ||
-      !Number.isFinite(Date.parse(data.created)))
-  )
-    return false
+  if (![data.started, data.created].every((at) => at === undefined || validDate(at))) return false
   if (data.rulesVersion !== undefined && typeof data.rulesVersion !== 'string') return false
   if (
     data.reasons !== undefined &&
@@ -169,6 +200,7 @@ export function isCrawl(data: unknown): data is Crawl {
     return false
 
   if (data.javascript !== undefined && typeof data.javascript !== 'boolean') return false
+  if (!optional(data.mobile) || (data.scope !== undefined && !validScope(data.scope))) return false
   if (data.server !== undefined && !validServer(data.server)) return false
   if (data.agent !== undefined && !validAgent(data.agent)) return false
   if (data.sitemap !== undefined) {

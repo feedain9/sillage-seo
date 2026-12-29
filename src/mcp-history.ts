@@ -2,9 +2,10 @@ import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { History } from './history.ts'
+import { fromList, History } from './history.ts'
 import { closest } from './reference.ts'
 import { isCrawl } from './snapshot.ts'
+import { triagePath } from './triage-store.ts'
 import type { Crawl } from './types.ts'
 
 const folders = { native: 'org.sillage.native', classic: 'Sillage' } as const
@@ -17,6 +18,8 @@ export type SavedAudit = {
   pages: number
   limit: number | null
   truncated: boolean | null
+  /** La visite n’a lu qu’une liste d’adresses. */
+  list?: true
   /** Serveur exploré à la place du site en ligne. */
   server?: string
   /** Agent qui a demandé la visite. Absent pour celles de la personne. */
@@ -25,6 +28,12 @@ export type SavedAudit = {
 }
 const store = (home: string, app: App) =>
   join(home, 'Library', 'Application Support', folders[app], 'sillage.sqlite')
+
+/** Fichiers du tri, d’abord celui de l’application qui garde cet audit. Une visite d’agent va dans Native. */
+export function sortedBeside(id = '', home = homedir()) {
+  const apps: App[] = id.startsWith('classic-') ? ['classic', 'native'] : ['native', 'classic']
+  return apps.map((app) => triagePath(store(home, app)))
+}
 
 // Ne pas ouvrir History ici. Son constructeur migre les anciennes bases.
 function readOnly<T>(path: string, work: (db: DatabaseSync) => T): T {
@@ -142,6 +151,7 @@ export function savedHistory(
             pages: Number(row.total),
             limit: row.url_limit === null ? null : Number(row.url_limit),
             truncated: row.truncated === null ? null : !!row.truncated,
+            ...(row.truncated === fromList ? { list: true } : {}),
             ...(row.server ? { server: String(row.server) } : {}),
             ...(row.agent ? { agent: String(row.agent) } : {}),
             app,
@@ -169,21 +179,21 @@ export function savedHistory(
     return crawl
   }
 
+  function locate(id: string) {
+    const [, app, n] = /^(native|classic)-([1-9]\d{0,15})$/.exec(id) ?? []
+    const store = stores.find((s) => s.app === app)
+    if (!store) throw new Error('Audit introuvable. Reprends un identifiant de list_audits.')
+    return { path: store.path, n: Number(n) }
+  }
+  function read(id: string) {
+    const { path, n } = locate(id)
+    try {
+      return readOnly(path, (db) => take(db, n))
+    } catch {
+      throw new Error('Audit introuvable. Reprends un identifiant de list_audits.')
+    }
+  }
   function open(id: string, beforeId?: string) {
-    const locate = (value: string) => {
-      const [, app, n] = /^(native|classic)-([1-9]\d{0,15})$/.exec(value) ?? []
-      const store = stores.find((s) => s.app === app)
-      if (!store) throw new Error('Audit introuvable. Reprends un identifiant de list_audits.')
-      return { path: store.path, n: Number(n) }
-    }
-    const read = (value: string) => {
-      const { path, n } = locate(value)
-      try {
-        return readOnly(path, (db) => take(db, n))
-      } catch {
-        throw new Error('Audit introuvable. Reprends un identifiant de list_audits.')
-      }
-    }
     const current = read(id)
     if (beforeId) return { current, before: read(beforeId) }
     const { path, n } = locate(id)
@@ -199,8 +209,10 @@ export function savedHistory(
             `SELECT id, agent, visited FROM ${known(db)}
              WHERE seed = ?1 AND (created < ?2 OR (created = ?2 AND id < ?3))
                AND COALESCE(json_extract(snapshot, '$.javascript'), 0) = ?4
+               AND COALESCE(json_extract(snapshot, '$.mobile'), 0) = ?7
                AND (server IS NULL OR server = ?5)
-             ORDER BY server IS NOT NULL, total * 2 < ?6, created DESC, id DESC`,
+             ORDER BY server IS NOT NULL, total * 2 < ?6 OR truncated IS ${fromList},
+               created DESC, id DESC`,
           )
           .all(
             current.seed,
@@ -209,6 +221,7 @@ export function savedHistory(
             Number(!!current.javascript),
             current.server?.origin ?? null,
             current.pages.length,
+            Number(!!current.mobile),
           )
         const row = rows.find(shown)
         return row ? take(db, Number(row.id)) : undefined
@@ -224,5 +237,5 @@ export function savedHistory(
     found.sort((a, b) => (b.created ?? '').localeCompare(a.created ?? ''))
     return closest(current, found)
   }
-  return { list, open, reference }
+  return { list, open, read, reference }
 }

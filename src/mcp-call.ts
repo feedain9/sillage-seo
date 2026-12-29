@@ -16,16 +16,22 @@ export async function localCall(server: McpServer, [command, ...args]: string[])
       allowPositionals: true,
       options: {
         crawl: { type: 'boolean' },
-        javascript: { type: 'boolean' },
-        resources: { type: 'boolean' },
         server: { type: 'string' },
+        urls: { type: 'string', multiple: true },
+        only: { type: 'string', multiple: true },
+        exclude: { type: 'string', multiple: true },
+        ignore: { type: 'string', multiple: true },
+        javascript: { type: 'boolean' },
+        mobile: { type: 'boolean' },
+        resources: { type: 'boolean' },
+        external: { type: 'boolean' },
       },
     })
     const [name, raw = '{}', ...rest] = positionals
     const { crawl, ...visit } = values
     if (command !== 'call' || !name || rest.length || (!crawl && Object.keys(visit).length))
       throw new Error(
-        'Usage · sillage-mcp call <outil> [JSON] [--crawl [--server http://localhost:3000] [--javascript] [--resources]]',
+        'Usage · sillage-mcp call <outil> [JSON] [--crawl [--server http://localhost:3000] [--urls /page] [--only /blog/] [--exclude /panier/] [--ignore utm_*] [--javascript] [--mobile] [--resources] [--external]]',
       )
     let params: unknown
     try {
@@ -47,7 +53,8 @@ export async function localCall(server: McpServer, [command, ...args]: string[])
     const complete = async (tool: string, values: Record<string, unknown>) => {
       let state = await call(tool, values)
       while (state.state === 'running') {
-        const files = state.resources === undefined ? '' : ` · ${state.resources} fichiers contrôlés`
+        const files =
+          state.resources === undefined ? '' : ` · ${state.resources} fichiers ou liens contrôlés`
         console.error(`${state.pages} URL lues sur ${state.limit} au plus${files}`)
         state = await call('crawl_status', {})
       }

@@ -5,7 +5,8 @@ import { createSocket } from 'node:dgram'
 import { once } from 'node:events'
 import { createServer, type AddressInfo } from 'node:net'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { CrawlOptions, ReadResource } from '../src/crawler.ts'
+import type { CrawlOptions, ReadResource, RenderBudget } from '../src/crawler.ts'
+import { mobileAgent } from '../src/transport.ts'
 
 type Render = NonNullable<CrawlOptions['render']>
 /** Dirige toute recherche de nom vers un port de ce Mac, pour la voir sans rien demander à Internet. */
@@ -101,6 +102,27 @@ async function surroundings(render: Render, signal: AbortSignal) {
     'location.reload()',
   ])
     await assert.rejects(route(leave), Error, leave)
+}
+
+/** En version mobile, la page se croit sur un téléphone. La suivante retrouve un ordinateur. */
+async function phone(render: Render, signal: AbortSignal) {
+  const show = async (limits: RenderBudget) => {
+    const page = await render(
+      url,
+      `<title></title><script>
+      const small = matchMedia('(max-width: 600px)').matches
+      document.title = [innerWidth + ' × ' + innerHeight, small, navigator.userAgent].join(' · ')
+      </script>`,
+      signal,
+      refuse,
+      limits,
+    )
+    return /<title>(.*)<\/title>/.exec(page)![1]
+  }
+  assert.equal(await show({ ...budget, agent: mobileAgent }), '390 × 844 · true · ' + mobileAgent)
+  const computer = await show(budget)
+  assert.match(computer, /^1280 × 800 · false · Mozilla/)
+  assert.doesNotMatch(computer, /Android|Mobile/)
 }
 
 /** Alpine et les gabarits de Vue fabriquent leur code. htmx et jQuery chargent des morceaux de page. */
@@ -384,6 +406,7 @@ type Case = (render: Render, signal: AbortSignal, names?: Names) => Promise<void
 export const renderCases: Record<string, Case> = {
   contents,
   surroundings,
+  phone,
   fragments,
   modules,
   endless,

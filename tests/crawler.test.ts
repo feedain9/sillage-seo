@@ -76,6 +76,7 @@ test('extracts static SEO fields, resolves URLs, deduplicates targets and visits
     contentHash: '46ca8a9b1e2b7546ac46002cfffaa927dfad472a6f860a7b7a1ee30206ff7bf7',
     wordCount: 8,
     similarity: '',
+    prose: '',
     searchBlocked: [],
     redirect: '',
     error: '',

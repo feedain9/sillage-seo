@@ -65,6 +65,45 @@ test('liens uniques, preuves, conseils et pagination des analyses', async () => 
   assert.equal(old.pages({ maxWords: 10 }).total, 0)
 })
 
+test('une visite réduite dit ses réglages et laisse les pages orphelines inconnues', async () => {
+  const data = await demo()
+  const scope = { exclude: ['/*?private=secret'], ignore: ['utm_*'] }
+  const q = createQuery({ ...data, scope, mobile: true })
+  const { scope: notes, mobile, sitemap } = q.summary()
+  assert.deepEqual(notes, ['Sans /*?….', 'Paramètres ignorés · utm_*.', 'Version mobile.'])
+  assert.deepEqual([mobile, sitemap!.orphans, sitemap!.total], [true, null, 15])
+  for (const ask of [
+    () => q.pages({ filters: ['orphan'] }),
+    () => q.pages({ exclude: ['orphan'] }),
+    () => q.analysis({ section: 'orphans' }),
+  ])
+    assert.throws(ask, /ne suivait pas tous les liens/)
+  assert.equal(createQuery({ ...data, scope }, true).summary().scope![0], 'Sans /*?private=secret.')
+  assert.equal(createQuery(data).summary().scope, undefined)
+})
+
+test('les liens externes contrôlés se lisent dans le résumé et sur chaque page', async () => {
+  const data = await demo()
+  assert.equal(createQuery(data).summary().externalLinks, null)
+  assert.equal(createQuery(data).detail('p1').externalLinks, null)
+  const link = (path: string, status: number | null, error = '') => ({
+    url: 'https://ailleurs.example/' + path,
+    status,
+    error,
+  })
+  const checked = [link('sain', 200), link('mort?private=1', 404), link('muet', null, 'fetch')]
+  data.pages[0].outbound = { checked, used: [0, 1, 2], unchecked: 0 }
+  data.pages[1].outbound = { checked: [], used: [1], unchecked: 3 }
+  const q = createQuery(data)
+  assert.deepEqual(q.summary().externalLinks, { checked: 3, unverified: 1, pagesWithUnchecked: 1 })
+  assert.deepEqual(q.detail('p2').externalLinks, {
+    checked: 1,
+    unchecked: 3,
+    links: [link('mort', 404)],
+  })
+  assert.equal(q.detail('p1').externalLinks!.links.length, 2)
+})
+
 test('la pagination et le filtre d’état ne changent pas le verdict général', async () => {
   const before = await demoBefore()
   const after = await demo()
@@ -115,12 +154,30 @@ test('chat local · recherche, opérateurs, combinaisons, classement et inspecti
   assert.equal(n('Pages sans description avec un titre'), 3)
   assert.equal(n('Pages sans H1 avec une description'), 1)
   assert.equal(n('Pages 200 avec au moins 2 liens entrants'), 2)
+  // « Reliées » et « liées » demandent le même classement.
+  for (const rank of ['plus', 'moins'])
+    assert.deepEqual(
+      queryAnswer(data, `Top 5 des pages les ${rank} reliées`),
+      queryAnswer(data, `Top 5 des pages les ${rank} liées`),
+    )
+  assert.match(queryAnswer(data, 'Quelles pages sont les moins reliées ?')!.text, /moins de liens/)
   assert.equal(n('Liens sortants de /contact'), 4)
   assert.equal(n('Quelles pages 200 pointent vers des 404 ?'), 4)
   assert.equal(n('Quelles pages pointent vers des 301 ?'), 2)
   assert.equal(n('Quels titres contiennent « bois » ?'), 3)
   assert.equal(n('Liste des 4xx et 5xx'), 2)
   assert.equal(n('URL avec une profondeur supérieure à 2'), 3)
+  // Un seuil peut suivre le nombre. « et moins de 40 mots » et « et moins liées » n’en font pas partie.
+  assert.equal(n('Quelles pages sont à 2 clics ou plus ?'), 14)
+  assert.equal(n('Pages de profondeur 2 ou plus'), 14)
+  assert.equal(n('Pages à 2 clics maximum'), 21)
+  assert.equal(n('Pages avec 1 lien entrant ou moins'), 20)
+  assert.equal(n('Pages à 1 clic et moins de 40 mots'), n('Pages de moins de 40 mots à 1 clic'))
+  assert.notEqual(n('Pages à 1 clic et moins de 40 mots'), n('Pages à 1 clic'))
+  assert.equal(n('Pages à 2 clics et moins liées'), 11)
+  assert.equal(n('Pages à 2 clics et moins de contenu'), 11)
+  for (const end of ['de profondeur', 'de la page d’accueil'])
+    assert.equal(n('Pages à 2 clics ou moins ' + end), 21, end)
   assert.equal(n('Quelles pages 200 en noindex ?'), 2)
   assert.equal(n('Pages de plus de 100 mots'), 0)
   assert.equal(n('Quels titres comptent plus de 20 caractères ?'), 3)

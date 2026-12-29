@@ -1,4 +1,5 @@
 //! Schema shared with src/history.ts. Electron imports never run a migration.
+use crate::scope;
 use crate::server::Server;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::Deserialize;
@@ -37,6 +38,8 @@ const SCHEMA: &str = "
 // Chaque colonne arrive avec le premier audit qui en a besoin, toujours dans cet ordre. Les autres
 // historiques restent lisibles par une version antérieure de Sillage.
 const COLUMNS: [(&str, i64); 2] = [("server", 3), ("agent", 4)];
+/// Valeur de truncated pour une visite d’après une liste, comme dans src/history.ts.
+const FROM_LIST: i64 = 2;
 
 fn database_error(error: rusqlite::Error) -> String {
     use rusqlite::ErrorCode::*;
@@ -241,8 +244,12 @@ fn validate(data: &Value) -> Result<(&str, &[Value])> {
                 .is_some_and(|n| (pages.len() as u64..=10_000).contains(&n))
         })
         || data.get("rulesVersion").is_some_and(|v| !v.is_string())
-        || data.get("created").is_some_and(|v| !v.is_string())
+        || ["started", "created"]
+            .iter()
+            .any(|&at| data.get(at).is_some_and(|v| !v.is_string()))
         || data.get("javascript").is_some_and(|v| !v.is_boolean())
+        || data.get("mobile").is_some_and(|v| v != true)
+        || data.get("scope").is_some_and(|v| !scope::valid(v))
         || data.get("server").is_some_and(|v| !valid_server(v))
         || data.get("agent").is_some_and(|v| !valid_agent(v))
         || data
@@ -335,13 +342,15 @@ fn tag(db: &Connection, id: i64, column: &str, value: &str) -> Result<()> {
 fn index(db: &Connection, id: i64, data: &Value) -> Result<()> {
     let metadata = "INSERT INTO audit_metadata(audit_id,rules_version,url_limit,truncated,reasons)
                     VALUES(?,?,?,?,?)";
+    let partial = data["truncated"] == true || scope::narrowed(data);
+    let listed = !data["scope"]["list"].is_null();
     db.execute(
         metadata,
         params![
             id,
             data["rulesVersion"].as_str().unwrap_or("0.1"),
             data["limit"].as_i64(),
-            data["truncated"].as_bool(),
+            if listed { FROM_LIST } else { partial.into() },
             data.get("reasons").map(Value::to_string)
         ],
     )
@@ -444,8 +453,14 @@ fn entries(db: &Connection, import: bool) -> Result<Value> {
                     entry[name] = value.into();
                 }
             }
-            if r.get(6)? {
-                entry["partial"] = true.into();
+            let truncated: i64 = r.get(6)?;
+            for (on, name) in [
+                (truncated != 0, "partial"),
+                (truncated == FROM_LIST, "list"),
+            ] {
+                if on {
+                    entry[name] = true.into();
+                }
             }
             Ok(entry)
         })
@@ -464,7 +479,16 @@ fn entries(db: &Connection, import: bool) -> Result<Value> {
     Ok(Value::Array(entries))
 }
 
-fn load(db: &Connection, id: i64, legacy: bool) -> Result<Value> {
+/// Un audit tel qu’il est enregistré, pas encore vérifié.
+struct Saved {
+    snapshot: String,
+    created: String,
+    rules: Option<String>,
+    seed: String,
+    total: i64,
+}
+
+fn find(db: &Connection, id: i64, legacy: bool) -> Result<Saved> {
     let sql = if legacy {
         "SELECT snapshot,created,NULL,seed,total FROM audits WHERE id=?"
     } else {
@@ -481,22 +505,34 @@ fn load(db: &Connection, id: i64, legacy: bool) -> Result<Value> {
     if raw.len() > MAX_SNAPSHOT {
         return Err(INVALID.into());
     }
-    let mut data: Value = serde_json::from_str(raw).map_err(|_| INVALID)?;
+    Ok(Saved {
+        snapshot: raw.to_owned(),
+        created: row.get(1).map_err(database_error)?,
+        rules: row.get(2).map_err(database_error)?,
+        seed: row.get(3).map_err(database_error)?,
+        total: row.get(4).map_err(database_error)?,
+    })
+}
+
+fn parse(saved: Saved) -> Result<Value> {
+    let mut data: Value = serde_json::from_str(&saved.snapshot).map_err(|_| INVALID)?;
     let (seed, pages) = validate(&data)?;
-    if seed != row.get::<_, String>(3).map_err(database_error)?
-        || pages.len() as i64 != row.get::<_, i64>(4).map_err(database_error)?
-    {
+    if seed != saved.seed || pages.len() as i64 != saved.total {
         return Err(INVALID.into());
     }
     if data["created"].is_null() {
-        data["created"] = Value::String(row.get(1).map_err(database_error)?);
+        data["created"] = saved.created.into();
     }
-    if let Some(version) = row.get::<_, Option<String>>(2).map_err(database_error)? {
-        data["rulesVersion"] = Value::String(version);
+    if let Some(version) = saved.rules {
+        data["rulesVersion"] = version.into();
     } else if data["rulesVersion"].is_null() {
         data["rulesVersion"] = json!("0.1");
     }
     Ok(data)
+}
+
+fn load(db: &Connection, id: i64, legacy: bool) -> Result<Value> {
+    parse(find(db, id, legacy)?)
 }
 
 pub fn list(path: &Path) -> Result<Value> {
@@ -504,55 +540,95 @@ pub fn list(path: &Path) -> Result<Value> {
 }
 
 pub fn read(path: &Path, id: i64) -> Result<Value> {
-    local(path, |db| load(db, id, false))
+    // La base est libre pendant la vérification, qui prend dix fois plus de temps que la lecture.
+    parse(local(path, |db| find(db, id, false))?)
 }
 
-/// Audits de cette adresse dont les scripts ont été exécutés. Le savoir demande de lire les captures,
-/// donc list ne le dit pas.
-pub fn rendered(path: &Path, seed: &str) -> Result<Value> {
+/// Façon de lire les pages. Deux audits ne se comparent que s’ils les ont lues de la même façon.
+#[derive(Clone, Copy, Default)]
+pub struct Mode {
+    pub javascript: bool,
+    pub mobile: bool,
+}
+
+impl Mode {
+    /// `data` est un audit, ou les réglages d’une visite.
+    pub fn of(data: &Value) -> Self {
+        Self {
+            javascript: data["javascript"] == true,
+            mobile: data["mobile"] == true,
+        }
+    }
+}
+
+/// Audits de cette adresse lus avec leurs scripts ou en version mobile. Le savoir demande de lire les
+/// captures, donc list ne le dit pas.
+pub fn modes(path: &Path, seed: &str) -> Result<Value> {
     local(path, |db| {
-        let sql = "SELECT id FROM audits WHERE seed=? AND json_extract(snapshot,'$.javascript')";
+        let sql = "SELECT id, COALESCE(json_extract(snapshot,'$.javascript'),0) AS javascript,
+                       COALESCE(json_extract(snapshot,'$.mobile'),0) AS mobile
+                   FROM audits WHERE seed=? AND (javascript OR mobile) ORDER BY id";
         let mut query = db.prepare(sql).map_err(database_error)?;
         let rows = query
-            .query_map([seed], |r| r.get(0))
+            .query_map([seed], |r| {
+                let mut reading = json!({ "id": r.get::<_, i64>(0)? });
+                for (column, name) in [(1, "javascript"), (2, "mobile")] {
+                    if r.get(column)? {
+                        reading[name] = true.into();
+                    }
+                }
+                Ok(reading)
+            })
             .map_err(database_error)?;
-        let ids: Vec<i64> = rows
-            .collect::<rusqlite::Result<_>>()
-            .map_err(database_error)?;
-        Ok(json!(ids))
+        let readings = rows.collect::<rusqlite::Result<_>>();
+        readings.map(Value::Array).map_err(database_error)
     })
 }
 
 /// Audits comparables à une visite.
-pub struct Series<'a> {
-    pub seed: &'a str,
-    pub javascript: bool,
+pub struct Series {
+    pub seed: String,
+    pub mode: Mode,
     /// Serveur exploré à la place du site en ligne.
-    pub server: Option<&'a str>,
+    pub server: Option<String>,
     /// Nombre de pages lues par la visite.
     pub total: i64,
 }
 
+impl Series {
+    pub fn of(audit: &Value) -> Result<Self> {
+        let field = |found: Option<&str>| found.map(String::from);
+        Ok(Self {
+            seed: field(audit["seed"].as_str()).ok_or(INVALID)?,
+            mode: Mode::of(audit),
+            server: field(audit["server"]["origin"].as_str()),
+            total: audit["pages"].as_array().ok_or(INVALID)?.len() as i64,
+        })
+    }
+}
+
 /// Dernier audit du site en ligne. À défaut, l’audit précédent du même serveur. Un audit qui compte moins
-/// de la moitié des pages passe après les autres, comme dans src/reference.ts.
+/// de la moitié des pages, ou qui n’a lu qu’une liste, passe après les autres, comme dans
+/// src/reference.ts.
 pub fn baseline(path: &Path, series: &Series, before: i64) -> Result<Option<i64>> {
     local(path, |db| {
         let source = audits(db)?;
         let sql = format!(
             "SELECT id FROM {source} WHERE id < ? AND seed=?
              AND COALESCE(json_extract(snapshot,'$.javascript'),0)=?
+             AND COALESCE(json_extract(snapshot,'$.mobile'),0)=?
              AND (server IS NULL OR server=?)
-             ORDER BY server IS NOT NULL,total*2 < ?,id DESC LIMIT 1"
+             ORDER BY server IS NOT NULL,total*2 < ? OR truncated IS {FROM_LIST},id DESC LIMIT 1"
         );
         let Series {
             seed,
-            javascript,
+            mode,
             server,
             total,
         } = series;
         db.query_row(
             &sql,
-            params![before, seed, javascript, server, total],
+            params![before, seed, mode.javascript, mode.mobile, server, total],
             |r| r.get(0),
         )
         .optional()
@@ -569,20 +645,23 @@ pub fn previous(path: &Path, series: &Series, before: i64) -> Result<Option<i64>
              WHERE seed=?2 AND (created,id) < (
                  SELECT created,id FROM audits WHERE id=?1 AND seed=?2
                  AND COALESCE(json_extract(snapshot,'$.javascript'),0)=?3
+                 AND COALESCE(json_extract(snapshot,'$.mobile'),0)=?4
              )
              AND COALESCE(json_extract(snapshot,'$.javascript'),0)=?3
-             AND (server IS NULL OR server=?4)
-             ORDER BY server IS NOT NULL,total*2 < ?5,created DESC,id DESC LIMIT 1"
+             AND COALESCE(json_extract(snapshot,'$.mobile'),0)=?4
+             AND (server IS NULL OR server=?5)
+             ORDER BY server IS NOT NULL,
+             total*2 < ?6 OR truncated IS {FROM_LIST},created DESC,id DESC LIMIT 1"
         );
         let Series {
             seed,
-            javascript,
+            mode,
             server,
             total,
         } = series;
         db.query_row(
             &sql,
-            params![before, seed, javascript, server, total],
+            params![before, seed, mode.javascript, mode.mobile, server, total],
             |r| r.get(0),
         )
         .optional()
@@ -641,10 +720,14 @@ mod tests {
     }
 
     const SEED: &str = "https://exemple.test/";
-    fn online(seed: &str, javascript: bool) -> Series<'_> {
-        Series {
-            seed,
+    fn online(seed: &str, javascript: bool) -> Series {
+        let mode = Mode {
             javascript,
+            mobile: false,
+        };
+        Series {
+            seed: seed.into(),
+            mode,
             server: None,
             total: 0,
         }
@@ -710,6 +793,8 @@ mod tests {
             ("http", with(&http, "ms", json!(12))),
             ("similarity", json!("")),
             ("similarity", json!("0123456789abcdef")),
+            ("prose", json!("")),
+            ("prose", json!("abcd-_09.ABCDEFGHIJKL")),
             ("searchBlocked", json!(["Bingbot", "Googlebot"])),
             ("site", site.clone()),
             ("site", with(&site, "closed", json!(true))),
@@ -724,6 +809,12 @@ mod tests {
             ("http", with(&http, "ms", json!(-1))),
             ("similarity", json!("xyz")),
             ("similarity", json!("0123456789ABCDEF")),
+            ("prose", json!("abcd")),
+            ("prose", json!("abcdefgh.")),
+            ("prose", json!("abcdefg")),
+            ("prose", json!("abcd fgh")),
+            ("prose", json!("abcdefgh.".repeat(999) + "abcdefghijkl")),
+            ("prose", json!(null)),
             ("searchBlocked", json!(["Autre"])),
             ("searchBlocked", json!(["Bingbot", "Bingbot"])),
             ("searchBlocked", json!("Googlebot")),
@@ -838,8 +929,9 @@ mod tests {
             Some(other)
         );
         assert_eq!(baseline(&path, &online(SEED, true), js).unwrap(), None);
-        assert_eq!(rendered(&path, SEED).unwrap(), json!([js]));
-        assert_eq!(rendered(&path, "https://autre.test/").unwrap(), json!([]));
+        let readings = modes(&path, SEED).unwrap();
+        assert_eq!(readings, json!([{"id": js, "javascript": true}]));
+        assert_eq!(modes(&path, "https://autre.test/").unwrap(), json!([]));
         assert_eq!(
             baseline(&path, &online("https://autre.test/", false), i64::MAX).unwrap(),
             None
@@ -866,6 +958,121 @@ mod tests {
             )
             .unwrap();
         assert_eq!(reasons, r#"["limit"]"#);
+    }
+
+    #[test]
+    fn a_mobile_visit_is_compared_with_another_mobile_visit() {
+        let tmp = Temp::new();
+        let path = tmp.0.join("audit.sqlite");
+        let mut day = 0;
+        let mut save = |javascript: bool, mobile: bool| {
+            day += 1;
+            let mut data = sample();
+            data["created"] = json!(format!("2026-03-{day:02}T10:20:30.000Z"));
+            for (key, on) in [("javascript", javascript), ("mobile", mobile)] {
+                if on {
+                    data[key] = json!(true);
+                }
+            }
+            assert_eq!(Mode::of(&data).mobile, mobile);
+            archive(&path, &data).unwrap()
+        };
+        let [computer, phone, both, last] = [
+            save(false, false),
+            save(false, true),
+            save(true, true),
+            save(false, false),
+        ];
+        let found = json!([
+            {"id": phone, "mobile": true},
+            {"id": both, "javascript": true, "mobile": true}
+        ]);
+        assert_eq!(modes(&path, SEED).unwrap(), found);
+        let series = |javascript, mobile| Series {
+            mode: Mode { javascript, mobile },
+            ..online(SEED, false)
+        };
+        for search in [baseline, previous] {
+            let before =
+                |javascript, mobile, id| search(&path, &series(javascript, mobile), id).unwrap();
+            assert_eq!(before(false, false, last), Some(computer));
+            assert_eq!(before(false, true, phone), None);
+            assert_eq!(before(true, true, both), None);
+        }
+        let next = save(false, true);
+        for search in [baseline, previous] {
+            assert_eq!(
+                search(&path, &series(false, true), next).unwrap(),
+                Some(phone)
+            );
+        }
+    }
+
+    #[test]
+    fn a_list_is_the_last_choice() {
+        let tmp = Temp::new();
+        let path = tmp.0.join("audit.sqlite");
+        let mut day = 0;
+        let mut save = |scope: Value| {
+            day += 1;
+            let mut data = sample();
+            data["created"] = json!(format!("2026-03-{day:02}T10:20:30.000Z"));
+            if !scope.is_null() {
+                data["scope"] = scope;
+            }
+            archive(&path, &data).unwrap()
+        };
+        let scope = json!({"list": 1});
+        let [whole, first, last] = [save(Value::Null), save(scope.clone()), save(scope)];
+        for search in [baseline, previous] {
+            let before = |id| search(&path, &online(SEED, false), id).unwrap();
+            assert_eq!((before(first), before(last)), (Some(whole), Some(whole)));
+        }
+        let marked = |entry: &Value| (entry["id"].clone(), entry.get("list").is_some());
+        let rows = list(&path).unwrap();
+        let found: Vec<_> = rows.as_array().unwrap().iter().map(marked).collect();
+        let expected = [(last, true), (first, true), (whole, false)];
+        assert_eq!(found, expected.map(|(id, listed)| (json!(id), listed)));
+        remove(&path, whole).unwrap();
+        for search in [baseline, previous] {
+            assert_eq!(
+                search(&path, &online(SEED, false), last).unwrap(),
+                Some(first)
+            );
+        }
+    }
+
+    #[test]
+    fn a_narrowed_visit_is_marked_partial() {
+        let tmp = Temp::new();
+        let path = tmp.0.join("audit.sqlite");
+        for (day, (scope, partial)) in [
+            (json!({"only": ["/blog/"]}), true),
+            (json!({"list": 3}), true),
+            (json!({"ignore": ["utm_*"]}), false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut data = sample();
+            data["truncated"] = json!(false);
+            data["created"] = json!(format!("2026-03-{:02}T10:20:30.000Z", day + 1));
+            data["scope"] = scope.clone();
+            let id = archive(&path, &data).unwrap();
+            assert_eq!(read(&path, id).unwrap()["scope"], scope);
+            assert_eq!(list(&path).unwrap()[0].get("partial").is_some(), partial);
+        }
+        for (key, value) in [
+            ("mobile", json!(false)),
+            ("mobile", json!("oui")),
+            ("scope", json!({"list": ["/a"]})),
+            ("scope", json!({"only": []})),
+            ("scope", Value::Null),
+        ] {
+            let mut data = sample();
+            data[key] = value;
+            assert_eq!(archive(&path, &data).unwrap_err(), INVALID, "{key}");
+        }
     }
 
     #[test]
@@ -957,8 +1164,8 @@ mod tests {
             ];
             assert_eq!(json!(found), json!(expected));
         }
-        let on = |server| Series {
-            server: Some(server),
+        let on = |server: &str| Series {
+            server: Some(server.into()),
             ..online(SEED, false)
         };
         for search in [baseline, previous] {
@@ -1037,7 +1244,7 @@ mod tests {
                 data["created"] = json!(format!("2026-03-1{total}T10:20:30.000Z"));
                 let last = archive(&path, &data).unwrap();
                 let series = Series {
-                    server: earlier,
+                    server: earlier.map(String::from),
                     total,
                     ..online(SEED, false)
                 };

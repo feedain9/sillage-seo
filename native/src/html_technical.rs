@@ -1,16 +1,16 @@
 //! Signaux collectés pendant la lecture du DOM, sans téléchargement des ressources ou des variantes.
 //! Les mêmes règles de lecture existent dans src/technical-collect.ts.
 use super::{space, target, within_url_limit, Place, TABLES};
-use crate::server::{home, written};
+use crate::server::{home, unowned, written};
 use regex::Regex;
 use scraper::node::Element;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::LazyLock;
-use url::{Host, Url};
+use url::{Host, Origin, Url};
 
-/// Fichiers demandés au plus pendant un crawl, une requête chacun.
+/// Fichiers demandés au plus pendant un crawl, une requête chacun. Même limite pour les liens externes.
 pub(crate) const MAX_RESOURCES: usize = 500;
 const MAX_VARIANTS: usize = 32;
 const MAX_VARIANT_BYTES: usize = 32 * 1024;
@@ -22,10 +22,14 @@ struct Variant {
     url: String,
 }
 
-/// Fichiers du même site, dans l’ordre du document, et nombre de fichiers hébergés ailleurs.
+/// Ce que la page appelle et désigne, dans l’ordre du document.
 pub(crate) struct Found {
+    /// Fichiers du même site.
     pub files: Vec<(Url, &'static str)>,
+    /// Nombre de fichiers hébergés ailleurs.
     pub external: usize,
+    /// Liens vers d’autres sites.
+    pub outbound: Vec<Url>,
 }
 
 #[derive(Default, Serialize)]
@@ -74,6 +78,11 @@ pub(super) struct Collector {
     seen: HashSet<String>,
     #[serde(skip)]
     external: usize,
+    #[serde(skip)]
+    outbound: Vec<Url>,
+    /// Liens externes déjà relevés sur cette page.
+    #[serde(skip)]
+    left: HashSet<String>,
     #[serde(skip)]
     pub(super) ids: HashSet<String>,
     #[serde(skip)]
@@ -291,6 +300,7 @@ impl Collector {
         Found {
             files: self.files,
             external: self.external,
+            outbound: self.outbound,
         }
     }
 
@@ -464,6 +474,22 @@ impl Collector {
         }
     }
 
+    /// Lien vers un autre site, quand son nom peut exister sur Internet. Un bouton de partage porte
+    /// l’adresse de la page. Il change partout et n’a rien à vérifier.
+    pub(super) fn leave(&mut self, url: Url, at: Place) {
+        let own = |word: &str| {
+            let target = Url::parse(word).map(|target| home(at.server, target));
+            target.is_ok_and(|target| target.origin() == at.page.origin())
+        };
+        let shares = |url: &Url| {
+            url.query_pairs()
+                .any(|(_, value)| value.split(space).any(own))
+        };
+        if !unowned(&url) && !shares(&url) && self.left.insert(url.as_str().to_owned()) {
+            self.outbound.push(url);
+        }
+    }
+
     /// Texte d’un lien interne tel qu’un lecteur d’écran l’annonce.
     pub(super) fn anchor(&mut self, name: &str) {
         static LETTERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]+").unwrap());
@@ -536,31 +562,42 @@ fn address(value: &Value) -> Option<Url> {
     (web(&url) && url.username().is_empty() && url.password().is_none()).then_some(url)
 }
 
-fn valid_resources(v: &Value, page: &Value) -> bool {
-    let origin = address(&page["url"]).map(|url| url.origin());
-    let given = |file: &Value, key: &str, check: &dyn Fn(&Value) -> bool| {
-        file.get(key).is_some_and(|v| v.is_null() || check(v))
-    };
-    counts(v, &["unchecked", "external"])
+/// Nombre, ou null quand la réponse manque.
+fn known(file: &Value, key: &str, range: std::ops::Range<u64>) -> bool {
+    let within = |v: &Value| v.is_null() || v.as_u64().is_some_and(|n| range.contains(&n));
+    file.get(key).is_some_and(within)
+}
+
+/// Contrôles faits une seule fois par crawl. Les pages les désignent ensuite par leur position.
+fn valid_controls(v: &Value, valid: impl Fn(&Value) -> bool) -> bool {
+    counts(v, &["unchecked"])
         && positions(&v["used"], MAX_RESOURCES)
-        && v["checked"].as_array().is_some_and(|files| {
-            files.len() <= MAX_RESOURCES
-                && files.iter().all(|file| {
-                    address(&file["url"]).map(|url| url.origin()) == origin
-                        && matches!(file["kind"].as_str(), Some("image" | "script" | "style"))
-                        && given(file, "status", &|n| {
-                            n.as_u64().is_some_and(|n| (100..=999).contains(&n))
-                        })
-                        && matches!(
-                            file["error"].as_str(),
-                            Some("" | "robots" | "tls" | "fetch" | "size")
-                        )
-                        && (file["redirect"] == "" || address(&file["redirect"]).is_some())
-                        && given(file, "bytes", &|n| n.as_u64().is_some_and(|n| n < 1 << 53))
-                        && flags(file, &["compressed", "cached", "html"])
-                        && engines(&file["blocked"])
-                })
-        })
+        && v["checked"]
+            .as_array()
+            .is_some_and(|checked| checked.len() <= MAX_RESOURCES && checked.iter().all(valid))
+}
+
+fn valid_resource(file: &Value, origin: Option<&Origin>) -> bool {
+    address(&file["url"]).map(|url| url.origin()).as_ref() == origin
+        && matches!(file["kind"].as_str(), Some("image" | "script" | "style"))
+        && known(file, "status", 100..1000)
+        && matches!(
+            file["error"].as_str(),
+            Some("" | "robots" | "tls" | "fetch" | "size")
+        )
+        && (file["redirect"] == "" || address(&file["redirect"]).is_some())
+        && known(file, "bytes", 0..1 << 53)
+        && flags(file, &["compressed", "cached", "html"])
+        && engines(&file["blocked"])
+}
+
+fn valid_link(link: &Value, origin: Option<&Origin>) -> bool {
+    address(&link["url"]).is_some_and(|url| Some(&url.origin()) != origin)
+        && known(link, "status", 100..1000)
+        && matches!(
+            link["error"].as_str(),
+            Some("" | "robots" | "dns" | "tls" | "fetch")
+        )
 }
 
 fn valid_technical(v: &Value, links: usize) -> bool {
@@ -636,6 +673,8 @@ fn valid_technical(v: &Value, links: usize) -> bool {
 /// une altération est refusée. Même contrat que validSignals dans src/snapshot.ts.
 pub(crate) fn valid(page: &Value, links: usize) -> bool {
     let given = |key: &str, check: &dyn Fn(&Value) -> bool| page.get(key).is_none_or(check);
+    let origin = address(&page["url"]).map(|url| url.origin());
+    let origin = origin.as_ref();
     given("technical", &|v| valid_technical(v, links))
         && given("http", &|v| {
             counts(v, &["bytes"])
@@ -656,8 +695,14 @@ pub(crate) fn valid(page: &Value, links: usize) -> bool {
                             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
             })
         })
+        && given("prose", &crate::prose::valid)
         && given("searchBlocked", &engines)
-        && given("resources", &|v| valid_resources(v, page))
+        && given("resources", &|v| {
+            counts(v, &["external"]) && valid_controls(v, |file| valid_resource(file, origin))
+        })
+        && given("outbound", &|v| {
+            valid_controls(v, |link| valid_link(link, origin))
+        })
         && given("site", &|v| {
             counts(v, &["invalid", "sitemaps"])
                 && matches!(v["robots"].as_u64(), Some(200..=999))

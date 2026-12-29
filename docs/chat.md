@@ -9,9 +9,13 @@ Pour essayer la démonstration sans appel à un modèle, choisir **Mode de répo
 | Top 3 des pages avec le plus de liens entrants | Les trois premiers résultats dans l’ordre du classement |
 | Montre les 301 | Les deux redirections permanentes correspondantes |
 | Quelles pages ont des erreurs JSON-LD ? | Le signal sur `/le-bois` |
+| Qu’est-ce qui a changé ? | La santé, à 61 %, puis les problèmes et les pages qui ont changé depuis l’audit précédent. **Voir le suivi** ouvre l’[écran correspondant](suivi.md) |
+| Quels liens internes ajouter ? | Six liens vers trois pages. **Voir les liens à ajouter** ouvre [la liste](maillage.md) |
 | Quelles sont les opportunités SEO ? | Les lignes de la démonstration après avoir ouvert **Outils → Google** |
 
 ![Deux questions sur la démonstration et le classement des trois premières pages](requete.png)
+
+La santé, les problèmes apparus ou résolus et les liens à ajouter suivent le [tri](tri.md) du site. Les réponses sur les pages donnent toutes les lignes, même celles que l’on ignore.
 
 Chaque réponse conserve son propre bouton de résultats. L’utiliser pour retrouver les lignes après une autre question. La recherche réduit ces lignes, la croix retire la sélection et un clic sur une ligne ouvre les détails. Les règles reconnaissent des constructions françaises et des critères précis. Chaque question est analysée séparément. Vérifier les filtres interprétés, surtout avec une formulation ambiguë ou des données partielles.
 

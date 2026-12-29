@@ -28,6 +28,6 @@ Nom, formulation, style, simplification. Cinq au plus par review.
 1. **Les deux moteurs.** Un changement du crawl, du réseau ou de la lecture du HTML dans `src/` a son équivalent dans `native/src/`. Un nouveau relevé a son cas dans `tests/fixtures/technical.json`.
 2. **La donnée absente.** Un champ ajouté à une page ou à un audit manque dans tous les anciens. Son absence donne `undefined`, donc « inconnu ».
 3. **Le chemin des requêtes.** Vers un site, elles passent toutes par `src/transport.ts`, ou en Rust par `Transport` dans `native/src/crawl.rs` puis `native/src/http.rs`. L’adresse, le rythme et la taille se contrôlent là.
-4. **Le texte du site.** Il n’est jamais affiché comme du HTML ni cité dans une preuve. Ses formules sont neutralisées dans un CSV. Un agent reçoit les adresses sans leurs paramètres, sauf avec `--include-query`.
+4. **Le texte du site.** Il n’est jamais affiché comme du HTML ni cité dans une preuve. Une idée de lien ne cite que des mots de la page à relier ou d’une recherche Google, sans leur ponctuation. Ses formules sont neutralisées dans un CSV. Un agent reçoit les adresses sans leurs paramètres, sauf avec `--include-query`.
 5. **La base SQLite.** Une migration tient dans une transaction, et `src/history.ts` et `native/src/history.rs` ouvrent la même version.
 6. **Ce qui décrit le comportement.** La page de `docs/`, le CHANGELOG, et le skill [`verify`](.claude/skills/verify/SKILL.md) s’il cite un libellé ou un compte modifié.

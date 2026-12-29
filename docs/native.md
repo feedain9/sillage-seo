@@ -1,20 +1,25 @@
-# Sillage Native 0.5.0-beta.8 sur Mac
+# Sillage Native 0.5.0-beta.9 sur Mac
 
-**Sillage Native s’installe à côté de Sillage classique 0.4.7.** La bêta permet de visiter un site, avec ou sans ses scripts, d’examiner les résultats et d’interroger le crawl. Les deux applications ont des historiques distincts. Les [crawls des agents](mcp.md#retrouver-ses-crawls) rejoignent celui de Sillage Native. Sillage Native remplacera la version classique quand elle aura le PDF et les visites planifiées. **Une visite mise en pause avant la bêta 4 ne peut plus être reprise.** La terminer avant la mise à jour. Les audits enregistrés restent lisibles.
+**Sillage Native s’installe à côté de Sillage classique 0.4.7.** La bêta permet de visiter un site, avec ou sans ses scripts, d’examiner les résultats et d’interroger le crawl. Les deux applications ont des historiques distincts. Les [crawls des agents](mcp.md#retrouver-ses-crawls) rejoignent celui de Sillage Native. Sillage Native fait maintenant tout ce que fait la version classique. Elle la remplacera une fois [vérifiée par Apple](roadmap.md#distribution-et-maintenance). **Une visite mise en pause avant la bêta 4 ne peut plus être reprise.** La terminer avant la mise à jour. Les audits enregistrés restent lisibles.
 
 | Besoin | Application à utiliser |
 |---|---|
 | Crawl du HTML initial, sitemap XML, pause et reprise | Les deux versions. Reprendre une visite dans l’application qui l’a commencée. |
-| Maillage, redirections, contenus dupliqués, audit GEO, comparaison et rapports HTML | Les deux versions |
-| [Audit technique de 124 contrôles](audit.md), contrôle des images, CSS et JavaScript, [agents par projet](mcp.md), [serveur local ou préproduction](serveurs.md) | Sillage Native. La version classique 0.4.7 ne les propose pas encore. |
+| Maillage, redirections, contenus dupliqués, audit GEO, comparaison et rapports HTML ou PDF | Les deux versions |
+| [Audit technique de 126 contrôles](audit.md), contrôle des images, CSS et JavaScript, [agents par projet](mcp.md), [serveur local ou préproduction](serveurs.md) | Sillage Native. La version classique 0.4.7 ne les propose pas encore. |
+| [Réglages du crawl](crawl.md) · liste d’adresses, dossiers, paramètres à ignorer, version mobile, liens vers d’autres sites, site protégé | Sillage Native |
 | Chat local, Codex ou Claude Code avec sélection du modèle et du niveau de réflexion | Les deux versions |
 | Pages dont le contenu apparaît après exécution du JavaScript | Les deux versions. Sillage Native les affiche dans WebKit, la version classique dans Chromium. |
 | [Mesures Google](google.md) en face de chaque URL, avec Search Console, GA4 et PageSpeed Insights | Les deux versions |
-| Rapports PDF et visites planifiées | Sillage classique |
+| [Tableaux](google.md#les-huit-tableaux) tirés de ces mesures, réponses des IA et indexation | Sillage Native |
+| [Visites planifiées](automatisation.md) | Les deux versions. Sillage Native y reprend tous les réglages du crawl. |
+| [Tri des problèmes](tri.md), contrôles créés par la personne, tickets | Sillage Native |
+| [Liens internes à ajouter](maillage.md) | Sillage Native |
+| [Suivi dans le temps](suivi.md), [alertes](automatisation.md#être-prévenu) des visites planifiées | Sillage Native |
 
 ## Installer la bêta
 
-Sur un Mac Apple Silicon (arm64) sous macOS 14.5 ou version ultérieure, télécharger `Sillage-Native-0.5.0-beta.8-arm64.dmg` depuis la [liste des versions](https://github.com/feedain9/sillage-seo/releases). Ouvrir le DMG, faire glisser **Sillage Native.app** dans **Applications**, éjecter l’image puis ouvrir **Sillage Native**. Le repère **Rust · Bêta locale** se trouve en bas de la barre latérale.
+Sur un Mac Apple Silicon (arm64) sous macOS 14.5 ou version ultérieure, télécharger `Sillage-Native-0.5.0-beta.9-arm64.dmg` depuis la [liste des versions](https://github.com/feedain9/sillage-seo/releases). Ouvrir le DMG, faire glisser **Sillage Native.app** dans **Applications**, éjecter l’image puis ouvrir **Sillage Native**. Le repère **Rust · Bêta locale** se trouve en bas de la barre latérale.
 
 Le rendu JavaScript est vérifié sur macOS 15, 26 et 27. Il n’a pas été essayé sur macOS 14.
 
@@ -26,7 +31,7 @@ La signature est locale et la bêta ne bénéficie pas de la notarisation Apple.
 2. En bas du chat, ouvrir le sélecteur puis choisir **Mode de réponse → Analyse locale** avant d’envoyer une question. Vérifier la mention **Sans IA**.
 3. Saisir « Montre les 301 » et appuyer sur Entrée. Les deux résultats sont `/boutique` et `/soldes`. Ouvrir une ligne pour voir la cible de la redirection.
 4. Dans **Contenus dupliqués**, retrouver `/livraison` et `/livraison-impression`. La seconde page figure aussi dans **Sitemap → Sans lien entrant**. Les deux constats proviennent du même audit.
-5. Ouvrir **Outils → Audit technique**. Choisir **Liens internes** pour retrouver les liens vers `/lampe-iris` et leur correction.
+5. Ouvrir **Outils → Audit technique**. Choisir **Liens** pour retrouver les liens vers `/lampe-iris` et leur correction.
 6. Pour essayer un site réel, revenir au crawl, saisir son adresse, choisir une limite d’URL puis cliquer sur **Lancer le crawl**. Un [serveur de développement](serveurs.md) s’explore de la même façon, avec `localhost:3000`. Si la limite est atteinte, les résultats portent seulement sur la partie explorée.
 
 ### Utiliser un assistant
@@ -35,11 +40,11 @@ Codex et Claude Code utilisent les sessions de leurs logiciels respectifs sur le
 
 **Entrée, la flèche d’envoi ou un clic sur une suggestion transmettent directement la demande au mode affiché.** Avec un assistant externe, la question et les compteurs du diagnostic peuvent consommer du quota. Le texte saisi est transmis intégralement, y compris les informations que l’on y colle. En cas de refus, le chat conserve la question et propose une reprise locale.
 
-## Importer les audits de Sillage classique
+## Importer les données de Sillage classique
 
-Dans **Sillage Native**, choisir **Historique → Importer les audits** puis confirmer avec **Importer**. L’application lit la base d’origine en lecture seule et copie les audits archivés dans sa propre base SQLite. Après l’import, vérifier le nombre d’audits ajoutés puis ouvrir une visite depuis l’historique de la bêta.
+Dans **Sillage Native**, choisir **Historique → Importer les audits** puis confirmer avec **Importer**. L’application lit la base d’origine en lecture seule et copie les audits archivés dans sa propre base SQLite, avec les [visites planifiées](automatisation.md#reprendre-les-visites-de-sillage-classique), en pause, et le [tri](tri.md#où-il-est-enregistré) des sites que la bêta ne connaît pas encore. Après l’import, vérifier le nombre d’audits ajoutés puis ouvrir une visite depuis l’historique de la bêta.
 
-L’import est volontaire et ponctuel. La copie exclut les réglages, les comptes, les planifications et les visites en pause. Répéter l’import après de nouvelles visites si nécessaire. La bêta traite les audits un par un. En cas d’interruption, les copies terminées restent disponibles. Un nouvel import reconnaît les captures déjà présentes à l’identique.
+L’import est volontaire et ponctuel. La copie exclut les réglages, les comptes et les crawls suspendus. Répéter l’import après de nouvelles visites si nécessaire. La bêta traite les audits un par un. En cas d’interruption, les copies terminées restent disponibles. Un nouvel import reconnaît les captures déjà présentes à l’identique.
 
 Supprimer un audit importé dans la bêta retire uniquement sa copie locale. L’original reste consultable dans Sillage classique. Pour revenir à la version classique, ouvrir **Sillage.app**. Les nouvelles visites effectuées dans la bêta restent dans son historique. Pour garder une copie indépendante, ouvrir un audit puis choisir **Exporter** pour enregistrer son fichier JSON.
 
@@ -51,13 +56,13 @@ La fenêtre React envoie une commande à Tauri. Le [moteur Rust](../native/src/c
 
 1. Le [client HTTP et HTTPS](../native/src/http.rs) limite les requêtes à l’origine du site. Il contrôle toutes les adresses de la réponse DNS avant de les confier à la connexion. Un site en ligne qui mène à une adresse privée est refusé. Un [serveur choisi par la personne](../native/src/server.rs) garde le réseau où il a été trouvé. Le certificat est vérifié avec le service TLS du Mac, sauf sur ce Mac même. Il ignore les proxys d’environnement et ne suit aucune redirection automatiquement.
 2. Le moteur consulte [robots.txt](../native/src/robots.rs) avant toute page, y compris à la reprise. Deux départs de requêtes sont espacés d’au moins 500 ms, sauf vers un serveur de ce Mac. Une directive plus longue est respectée jusqu’à 30 s. Au-delà, le moteur interrompt la visite. Une réponse 429 ou 503 suspend les requêtes restantes et l’audit indique sa couverture partielle. Un serveur local ou privé qui redémarre est attendu 15 s, ou 5 s avant sa première réponse.
-3. Le [lecteur HTML](../native/src/html.rs) extrait les titres, descriptions, H1, directives d’indexation, liens, URL canoniques, [indicateurs GEO](../native/src/html_geo.rs) et [signaux de l’audit technique](../native/src/html_technical.rs). Les groupes de textes identiques reposent sur une empreinte SHA-256 du texte normalisé, les textes proches sur une [empreinte SimHash](../native/src/similarity.rs). Les liens externes et les cibles de redirection hors origine ne sont jamais visités.
+3. Le [lecteur HTML](../native/src/html.rs) extrait les titres, descriptions, H1, directives d’indexation, liens, URL canoniques, [indicateurs GEO](../native/src/html_geo.rs) et [signaux de l’audit technique](../native/src/html_technical.rs). Les groupes de textes identiques reposent sur une empreinte SHA-256 du texte normalisé, les textes proches sur une [empreinte SimHash](../native/src/similarity.rs). Les pages d’autres sites, liées ou redirigées, ne sont jamais visitées.
 4. Avec l’option **Rendu JavaScript**, le moteur confie chaque page HTML en 200 à un [programme séparé](../native/render/main.swift), qui l’exécute dans WebKit sans accès au réseau. La page demande ses scripts au [moteur](../native/src/crawl_render.rs), qui leur applique les mêmes règles qu’aux pages. Le HTML obtenu remplace celui du serveur pour toute l’analyse. L’[architecture](architecture.md#rendu-javascript) détaille ce mode et ses limites.
-5. Avec l’option **Images, CSS et JavaScript**, le moteur [demande une fois chaque fichier du site](../native/src/crawl_resources.rs), juste après la première page qui l’appelle. Il relève le statut, le poids et les en-têtes, sans conserver le contenu.
-6. La [file](../native/src/frontier.rs) parcourt les liens du site par profondeur avant d’ajouter les adresses du [sitemap](../native/src/sitemap.rs). La taille maximale d’un document est de 2 Mio, y compris après décompression. Le lecteur XML refuse les DTD et la compression imbriquée. Il limite les index à 25 documents sur trois niveaux, avec 10 000 URL au maximum. Il borne aussi la profondeur du XML à 64 et le nombre de nœuds à 262 144.
+5. Avec l’option **Images, CSS et JavaScript**, le moteur [demande une fois chaque fichier du site](../native/src/crawl_resources.rs), juste après la première page qui l’appelle. Il relève le statut, le poids et les en-têtes, sans conserver le contenu. Avec **Liens vers d’autres sites**, il [demande de même chaque adresse externe](../native/src/crawl_links.rs) et n’en garde que le statut.
+6. La [file](../native/src/frontier.rs) parcourt les liens du site par profondeur avant d’ajouter les adresses du [sitemap](../native/src/sitemap.rs). Les [pages choisies](../native/src/scope.rs) dans les réglages la bornent. La taille maximale d’un document est de 2 Mio, y compris après décompression. Le lecteur XML refuse les DTD et la compression imbriquée. Il limite les index à 25 documents sur trois niveaux, avec 10 000 URL au maximum. Il borne aussi la profondeur du XML à 64 et le nombre de nœuds à 262 144.
 7. Le [point de reprise](../native/src/checkpoint.rs) conserve chaque page et ses nouvelles destinations dans une transaction SQLite avant de signaler la progression. Après enregistrement dans [l’historique](../native/src/history.rs), le moteur supprime le point de reprise et calcule les [analyses du maillage](../native/src/insights.rs).
 
-Le [service Node.js 24](../desktop/native-service.ts) fourni avec Sillage Native gère le chat, les assistants, les mesures Google, les comparaisons de visites et les rapports. Il communique avec [Tauri](../native/desktop/src/service.rs) par des tubes privés. La fenêtre applique elle-même les [règles de l’audit technique](../src/technical-rules.ts) aux signaux relevés par Rust. Le [serveur MCP](mcp.md) est un programme Node distinct. Un crawl lancé par MCP ou par la CLI utilise le moteur TypeScript de Sillage classique, qui relève les mêmes signaux et [lance le même programme](../src/webkit.ts) pour exécuter les scripts. Celui d’un agent est ensuite enregistré dans la base de Sillage Native.
+Le [service Node.js 24](../desktop/native-service.ts) fourni avec Sillage Native gère le chat, les assistants, les mesures Google, les comparaisons de visites et les rapports. Il communique avec [Tauri](../native/desktop/src/service.rs) par des tubes privés. Un rapport PDF est [imprimé par WebKit](../native/render/print.swift), sans réseau ni script. La fenêtre applique elle-même les [règles de l’audit technique](../src/technical-rules.ts) aux signaux relevés par Rust. Le [serveur MCP](mcp.md) est un programme Node distinct. Un crawl lancé par MCP ou par la CLI utilise le moteur TypeScript de Sillage classique, qui relève les mêmes signaux et [lance le même programme](../src/webkit.ts) pour exécuter les scripts. Celui d’un agent est ensuite enregistré dans la base de Sillage Native.
 
 ## Compiler et tester
 
@@ -69,11 +74,11 @@ npm run test:native
 npm run package:native
 ```
 
-Le paquet produit contient le programme Rust, celui du rendu JavaScript, l’interface React, le service Node et leurs licences. Le script écrit l’application dans `dist/native/Sillage Native.app` et l’image disque dans `dist/Sillage-Native-0.5.0-beta.8-arm64.dmg`.
+Le paquet produit contient le programme Rust, celui du rendu JavaScript, l’interface React, le service Node et leurs licences. Le script écrit l’application dans `dist/native/Sillage Native.app` et l’image disque dans `dist/Sillage-Native-0.5.0-beta.9-arm64.dmg`.
 
 ## Mesurer la parité et les performances
 
-Exécuter `npm run benchmark:native` plusieurs fois sur le même Mac. Le [pilote de parité](../tooling/native-parity.mjs) utilise des données fictives et des bases temporaires. Il compare deux visites de la démonstration et les signaux d’une [quarantaine de documents difficiles](../tests/fixtures/technical.json), vérifie la lecture croisée des historiques et reprend après sept pages dans les deux sens entre les moteurs Node et Rust, avec et sans contrôle des fichiers. Il rejoue aussi 90 visites de serveurs locaux, privés et publics, y compris en panne ou fermés, puis un site dont les liens viennent de ses scripts. Les deux moteurs le lisent dans WebKit et une visite suspendue par l’un est finie par l’autre. Le banc de volume compare chaque page, les 19 999 liens et les résultats des analyses.
+Exécuter `npm run benchmark:native` plusieurs fois sur le même Mac. Le [pilote de parité](../tooling/native-parity.mjs) utilise des données fictives et des bases temporaires. Il compare deux visites de la démonstration et les signaux d’une [quarantaine de documents difficiles](../tests/fixtures/technical.json), vérifie la lecture croisée des historiques et reprend après sept pages dans les deux sens entre les moteurs Node et Rust, avec et sans contrôle des fichiers. Il rejoue aussi 90 visites de serveurs locaux, privés et publics, y compris en panne ou fermés, et 128 visites aux [réglages](crawl.md) variés. Il lit ensuite un site dont les liens viennent de ses scripts. Les deux moteurs le lisent dans WebKit et une visite suspendue par l’un est finie par l’autre. Les visites planifiées suivent les mêmes étapes des deux côtés, et leurs échéances tombent à la même heure dans cinq fuseaux, changements d’heure compris. Le banc de volume compare chaque page, les 19 999 liens et les résultats des analyses.
 
 Les deux lecteurs HTML, parse5 et html5ever, suivent la même norme à des versions différentes. Sur des balises très mal formées, ils peuvent diverger. C’est le cas d’un `template` non fermé dans un tableau ou d’une balise inattendue dans un `select`.
 
@@ -121,4 +126,4 @@ Les autres opérations sont chronométrées séparément sur le même audit de l
 
 Le calcul des analyses est plus rapide en Rust. L’archivage et la lecture restent plus rapides en Node.
 
-Les 124 contrôles de l’audit sont calculés en TypeScript, dans la fenêtre comme dans le serveur MCP. Sur 10 000 pages de 250 mots, dont 150 communs à toutes, ils demandent **0,6 s** au meilleur essai. La recherche des textes proches en occupe un peu plus de la moitié.
+Les 126 contrôles de l’audit sont calculés en TypeScript, dans la fenêtre comme dans le serveur MCP. Sur 10 000 pages de 250 mots, dont 150 communs à toutes, ils demandent **0,6 s** au meilleur essai. La recherche des textes proches en occupe un peu plus de la moitié.

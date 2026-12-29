@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { agentVisits } from './agents.ts'
-import { latest } from './reference.ts'
+import { latest, type Mode } from './reference.ts'
+import { narrowed } from './scope.ts'
 import type { Crawl } from './types.ts'
 
 export type Entry = {
@@ -12,9 +13,15 @@ export type Entry = {
   server?: string
   /** Agent qui a demandé la visite. */
   agent?: string
-  /** La visite s’est arrêtée avant d’avoir tout lu. */
+  /** La visite n’a pas lu tout le site, parce qu’elle s’est arrêtée ou parce qu’on le lui a demandé. */
   partial?: true
+  /** Elle n’a lu qu’une liste d’adresses, sans suivre leurs liens. */
+  list?: true
 }
+/** Audit lu avec ses scripts ou en version mobile. */
+export type Reading = Mode & { id: number }
+/** Valeur de truncated pour une visite d’après une liste. Une version antérieure la lit comme partielle. */
+export const fromList = 2
 
 export class History {
   private db: DatabaseSync
@@ -101,7 +108,7 @@ export class History {
       id,
       crawl.rulesVersion ?? '0.1',
       crawl.limit ?? null,
-      Number(crawl.truncated),
+      crawl.scope?.list === undefined ? Number(crawl.truncated || narrowed(crawl)) : fromList,
       crawl.reasons === undefined ? null : JSON.stringify(crawl.reasons),
     )
     if (crawl.server) this.tag(id, 'server', crawl.server.origin)
@@ -148,7 +155,7 @@ export class History {
   private forget(crawl: Crawl) {
     const site = ({ seed }: { seed: string }) => new URL(seed).origin
     const rows = this.db.prepare(`
-      SELECT id, seed, total, truncated AS partial, server, agent
+      SELECT id, seed, total, truncated AS partial, truncated = ${fromList} AS list, server, agent
       FROM audits JOIN audit_metadata ON audit_id = id ORDER BY created DESC, id DESC
     `)
     const visits = rows.all() as unknown as Entry[]
@@ -178,25 +185,32 @@ export class History {
       ...(server ? { server } : {}),
       ...(agent ? { agent } : {}),
       ...(truncated ? { partial: true } : {}),
+      ...(truncated === fromList ? { list: true } : {}),
     }))
     return entries as unknown as Entry[]
   }
 
   /**
-   * Audits de cette adresse dont les scripts ont été exécutés. Le savoir demande de lire les captures,
-   * donc list() ne le dit pas.
+   * Audits de cette adresse lus avec leurs scripts ou en version mobile. Le savoir demande de lire les
+   * captures, donc list() ne le dit pas.
    */
-  rendered(seed: string) {
-    const rows = this.db.prepare(
-      "SELECT id FROM audits WHERE seed = ? AND json_extract(snapshot, '$.javascript')",
-    )
-    return rows.all(seed).map(({ id }) => Number(id))
+  modes(seed: string): Reading[] {
+    const rows = this.db.prepare(`
+      SELECT id, json_extract(snapshot, '$.javascript') AS javascript,
+        json_extract(snapshot, '$.mobile') AS mobile
+      FROM audits WHERE seed = ? AND (javascript OR mobile) ORDER BY id
+    `)
+    return rows.all(seed).map(({ id, javascript, mobile }) => ({
+      id: Number(id),
+      ...(javascript ? { javascript: true } : {}),
+      ...(mobile ? { mobile: true } : {}),
+    }))
   }
 
   /** Audit auquel comparer une visite de total pages. Même choix que pickReference. */
   baseline(
     seed: string,
-    javascript: boolean,
+    { javascript, mobile }: Mode,
     before = Number.MAX_SAFE_INTEGER,
     server: string | null = null,
     total = 0,
@@ -207,11 +221,12 @@ export class History {
       SELECT id, ${this.server} AS server FROM audits
       LEFT JOIN audit_metadata ON audit_id = audits.id
       WHERE id < ? AND seed = ? AND COALESCE(json_extract(snapshot, '$.javascript'), 0) = ?
+      AND COALESCE(json_extract(snapshot, '$.mobile'), 0) = ?
       AND (server IS NULL OR server = ?)
-      ORDER BY server IS NOT NULL, total * 2 < ?, id DESC LIMIT 1
+      ORDER BY server IS NOT NULL, total * 2 < ? OR truncated IS ${fromList}, id DESC LIMIT 1
     `,
       )
-      .get(before, seed, Number(javascript), server, total)
+      .get(before, seed, Number(!!javascript), Number(!!mobile), server, total)
     return row ? Number(row.id) : undefined
   }
 

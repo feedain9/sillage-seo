@@ -19,6 +19,8 @@ Pour une préproduction en ligne, indiquer aussi le site qu’elle prépare. Dan
 node src/cli.ts crawl https://www.example.org 100 --server https://preprod.example.org > apres.json
 ```
 
+Pour ne relire que les pages corrigées, donne leur [liste](crawl.md#une-liste-dadresses). Si la préproduction demande un mot de passe, [Sillage peut l’envoyer](crawl.md#site-protégé-par-un-mot-de-passe).
+
 ## Les pages gardent l’adresse du site
 
 Deux audits se comparent seulement si leurs pages portent les mêmes adresses. Sillage demande donc chaque page au serveur, mais l’enregistre sous son adresse publique. Il la trouve dans cet ordre :
@@ -27,7 +29,7 @@ Deux audits se comparent seulement si leurs pages portent les mêmes adresses. S
 2. **La canonique de la page de départ**, si elle désigne cette même page sur un domaine public. L’audit précise que cette adresse n’a pas d’autre preuve.
 3. **L’adresse du serveur**, à défaut. L’audit se compare alors à la visite précédente du même serveur.
 
-La référence proposée est toujours un audit du site en ligne, s’il en existe un. Sillage prend le dernier. S’il compte moins de la moitié des pages à comparer, un audit plus large passe devant. À l’inverse, un audit de serveur n’est jamais proposé comme référence du site en ligne. Tu peux toujours en choisir une autre dans la comparaison. Le tableau, l’historique et les rapports indiquent quel serveur a répondu.
+La référence proposée est toujours un audit du site en ligne, s’il en existe un. Sillage prend le dernier. S’il compte moins de la moitié des pages à comparer, ou s’il n’a lu qu’une liste d’adresses, un audit plus large passe devant. À l’inverse, un audit de serveur n’est jamais proposé comme référence du site en ligne. Tu peux toujours en choisir une autre dans la comparaison. Dans le [suivi](suivi.md), les audits d’un serveur ont leur propre courbe. Le tableau, l’historique et les rapports indiquent quel serveur a répondu.
 
 ## Trois sortes de serveurs
 
@@ -65,7 +67,7 @@ Pour une telle application, coche **Rendu JavaScript** dans les **Options du cra
 ## Avant de lancer
 
 - **Un crawl suit chaque lien.** Si un simple lien supprime une donnée ou déclenche un envoi, le crawl le fera aussi. Utilise une base de test.
-- **Aucun mot de passe n’est envoyé.** Une préproduction protégée par identifiant, par Vercel ou par Cloudflare Access est refusée.
+- **Une page de connexion arrête Sillage.** C’est le cas de la protection de Vercel et de Cloudflare Access. Seul le mot de passe que demande la boîte du navigateur est [pris en charge](crawl.md#site-protégé-par-un-mot-de-passe).
 - Les visites planifiées restent réservées aux sites en ligne.
 
 ## Si le serveur ne répond pas
@@ -75,5 +77,7 @@ Pour une telle application, coche **Rendu JavaScript** dans les **Options du cra
 | « ne répond pas » | Démarrer le serveur. Vérifier le port, puis le choix entre `http` et `https`. |
 | « ne répond plus depuis /page » | Lire le journal du serveur, car cette page l’a peut-être fait tomber. Le redémarrer, puis cliquer sur **Reprendre**. Un agent relance son crawl. |
 | « redirige vers… » | Indiquer cette adresse, ou corriger l’adresse du site dans la configuration du serveur. |
-| « refuse l’accès (HTTP 401) » | Lever la protection le temps de l’audit, ou auditer la version locale. |
+| « demande un mot de passe (HTTP 401) » | Cliquer sur **Indiquer le mot de passe**, puis relancer le crawl. |
+| « refuse cet identifiant ou ce mot de passe (HTTP 401) » | Corriger la saisie dans les **Options du crawl**. |
+| « refuse l’accès à la page de départ (HTTP 403) » | Autoriser l’adresse IP de ce Mac ou `SillageBot`, ou auditer la version locale. |
 | « Réseau local », demandé par macOS | Accepter pour un serveur du réseau privé. Le choix se modifie dans **Réglages Système → Confidentialité et sécurité → Réseau local**. |

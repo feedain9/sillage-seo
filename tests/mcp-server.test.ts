@@ -7,6 +7,8 @@ import { crawl, crawlWithTransport } from '../src/crawler.ts'
 import { localCall } from '../src/mcp-call.ts'
 import type { Start } from '../src/server.ts'
 import type { Crawl, Server } from '../src/types.ts'
+import { triagePath, writeTriage } from '../src/triage-store.ts'
+import { ignore, untouched } from '../src/triage.ts'
 import { call, memory, names, project, reject, type Run } from './mcp-client.ts'
 
 const site = 'https://exemple.test'
@@ -97,7 +99,7 @@ test('Un seul accord ouvre les serveurs de ce Mac, comparés à l’audit du sit
     assert.deepEqual([counts, from], [{ new: 0, persistent: 0, resolved: 1, unknown: 0 }, server])
   }
   assert.equal(messages.length, 1)
-  assert.deepEqual(p.access().servers, [{ network: 'local', scripts: true }])
+  assert.deepEqual(p.access().servers, [{ network: 'local', scripts: true, external: true }])
   assert.equal(p.read()?.origin, site)
 })
 
@@ -115,6 +117,11 @@ test('Une adresse locale seule suffit, avec sa visite précédente pour référe
   assert.deepEqual([second.before, second.beforeServer], [first.created, origin])
   const changes = await call(client, 'audit_changes', { code: 'http_4xx' })
   assert.deepEqual([changes.beforeServer, (changes.rows as Row[])[0].change], [origin, 'resolved'])
+  // Ce port sert peut-être à un autre projet. Le tri que la personne y a fait ne se lit pas.
+  const { path } = p.save('org.sillage.native')
+  const every = ignore(untouched, { path: '/' })
+  writeTriage(triagePath(path), origin, every)
+  assert.equal((await call(client, 'audit_overview')).ignored, undefined)
   // Avec un site autorisé, l’agent apprend comment obtenir la comparaison avec lui.
   p.site(site)
   assert.match(
@@ -126,12 +133,19 @@ test('Une adresse locale seule suffit, avec sa visite précédente pour référe
 test('Chaque capture suit son propre accord, celui du serveur ou celui du site', async (t) => {
   const p = project(t)
   const { state, server, origin } = await serve(t)
-  p.save('Sillage', await online())
+  const { path } = p.save('Sillage', await online())
+  writeTriage(triagePath(path), site, ignore(untouched, { code: 'broken_link' }))
   p.site(site)
   p.serve({ origin, network: 'local' })
   const client = await memory(t, await p.start(visit, 20_000))
+  const ignored = async () => (await call(client, 'audit_overview')).ignored
   assert.ok((await call(client, 'crawl_site', { server: origin })).before)
-  // Un autre site prive la capture de sa référence en ligne. Le serveur reste autorisé.
+  assert.deepEqual(await ignored(), { rules: 1, findings: 1 })
+  // Un autre site prive la capture de sa référence en ligne et du tri. Le serveur reste autorisé.
+  p.site('https://autre.test')
+  assert.equal(await ignored(), undefined)
+  p.site(site)
+  assert.ok(await ignored())
   p.site('https://autre.test')
   const kept = await call(client, 'audit_summary')
   assert.deepEqual(
@@ -213,7 +227,7 @@ test('Aucun nom public n’est cherché avant l’accord, et un réseau privé d
   assert.deepEqual([done.seed, done.server], [site + '/', preview])
   // Le nombre annoncé est celui qui est enregistré, même pour une visite plus courte.
   assert.match(messages[1], /, 100 URL au plus par crawl/)
-  const open100 = { maxPages: 100, scripts: true }
+  const open100 = { maxPages: 100, scripts: true, external: true }
   assert.deepEqual(p.access().servers, [{ origin: preview, network: 'public', ...open100 }])
   assert.deepEqual([messages.length, asked], [2, ['preprod.exemple.com']])
   // L’accord suffit ensuite. Un plafond plus haut ou une autre origine en demande un nouveau.
@@ -256,7 +270,7 @@ test('Un nom de domaine qui mène à ce Mac n’est demandé qu’une fois, sans
   assert.equal(messages.length, 2)
   assert.match(messages[0], /la préproduction https:\/\/local\.exemple\.com pour .*, 100 URL/)
   assert.match(messages[1], /local\.exemple\.com, un nom qui mène à ce Mac.*, 100 URL/)
-  const local = { network: 'local', scripts: true }
+  const local = { network: 'local', scripts: true, external: true }
   const named = { origin, ...local, maxPages: 100 }
   assert.deepEqual(p.access().servers, [named])
   for (const place of [{ server: origin }, { url: origin + '/tarifs' }])
@@ -288,7 +302,7 @@ test('Un nom de domaine qui mène à ce Mac n’est demandé qu’une fois, sans
   assert.equal(seen.length, 2)
   assert.match(seen[1], /un nom qui mène à ce Mac.*, 100 URL/)
   assert.deepEqual(alone.access(), {
-    site: { origin: site, maxPages: 400, scripts: true },
+    site: { origin: site, maxPages: 400, scripts: true, external: true },
     servers: [named],
   })
   // Choisi comme site avant cette version, il est reconnu à la visite suivante.

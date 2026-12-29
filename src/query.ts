@@ -1,4 +1,5 @@
 import { comparisonIntent } from './comparison-chat.ts'
+import { wantsFewLinks, wantsIdeas, withoutFewLinks } from './link-questions.ts'
 import { createQuery, normalize, queryLabels, type PageFilter, type PageQuery } from './query-engine.ts'
 import type { Crawl, Page } from './types.ts'
 import { mapping } from './urls.ts'
@@ -21,7 +22,7 @@ function direct(index: Index, address: string, question: string): QueryAnswer {
   }
   const { graph } = index
   const inbound =
-    /point\w* vers|renvoi\w* vers|mene\w* (?:a|vers)|sources?|liens? (?:entrants?|vers)|qui lie/.test(
+    /point\w* vers|renvoi\w* vers|mene\w* (?:a|vers)|sources?|liens? (?:internes? )?(?:entrants?|vers)|qui lie/.test(
       question,
     )
   const outbound = /sortant|liens? (?:de|sur|depuis)|ou pointe|vers (?:quoi|quelles)/.test(question)
@@ -57,15 +58,17 @@ function direct(index: Index, address: string, question: string): QueryAnswer {
 // On retire les quantités avant d’interpréter les nombres comme des codes HTTP.
 function numeric(text: string, query: PageQuery, parts: string[]) {
   const pattern =
-    /(?<!\w)(plus de|moins de|au moins|au maximum|au plus|maximum|min(?:imum)?|exactement|a|de|>=|<=|>|<)?\s*(\d{1,6})\s+(clics?|mots?|liens? entrants?|liens? sortants?|caracteres?|h1)\b/g
+    /(?<!\w)(plus de|moins de|au moins|au maximum|au plus|max(?:imum)?|min(?:imum)?|exactement|a|de|>=|<=|>|<)?\s*(\d{1,6})\s+(clics?|mots?|liens? entrants?|liens? sortants?|caracteres?|h1)\b(?:\s+((?:ou|au) (?:plus|moins)|et (?:plus|moins)(?!\s+d(?:['’]|e\b(?!\s+(?:l.accueil|la\s+(?:page|racine|home)|\W*$))))|(?:au )?(?:min|max)(?:imum)?)\b(?!\s+(?:(?:de\s+)?\d|bien\b|mal\b|(?:re)?liee|maillee)))?/g
   return text.replace(
     pattern,
-    (match: string, op: string, raw: string, unit: string, index: number) => {
+    (match: string, before: string, raw: string, unit: string, after: string, index: number) => {
+      // « 2 clics ou plus » vaut « au moins 2 clics ».
+      const op = after ? (/(?:ou|et) plus|au moins|min/.test(after) ? 'au moins' : 'au plus') : before
       const quantity = Number(raw)
       const min =
         op === 'plus de' || op === '>'
           ? quantity + 1
-          : ['moins de', 'au plus', 'au maximum', 'maximum', '<', '<='].includes(op)
+          : ['moins de', 'au plus', 'au maximum', 'maximum', 'max', '<', '<='].includes(op)
             ? undefined
             : quantity
       const max =
@@ -102,7 +105,11 @@ function numeric(text: string, query: PageQuery, parts: string[]) {
           ? query.minDescriptionLength !== undefined || query.maxDescriptionLength !== undefined
             ? 'description '
             : 'titre '
-          : '') + match.trim().replace('caractere', 'caractère'),
+          : '') +
+          match
+            .trim()
+            .replace(/^(?:a|de) (?=\d)/, '')
+            .replace('caractere', 'caractère'),
       )
       return ' '
     },
@@ -113,6 +120,9 @@ function numeric(text: string, query: PageQuery, parts: string[]) {
 export function queryAnswer(data: Crawl, question: string): QueryAnswer | undefined {
   const raw = question.trim()
   const address = raw.match(/(?:^|\s|[«"'(])((?:https?:\/\/|\/)[^\s»"')]*?)(?=[.,!?]?(?:\s|[»"')]|$))/i)
+  const asked = normalize(raw)
+  if (wantsIdeas(asked)) return
+  const few = wantsFewLinks(asked)
   let q = normalize(address ? raw.replace(address[0], ' ') : raw)
   if (comparisonIntent(q, 'title') && !(address && /liens? (?:sortants? )?depuis/.test(q))) return
   const query: PageQuery = {}
@@ -144,12 +154,17 @@ export function queryAnswer(data: Crawl, question: string): QueryAnswer | undefi
       /profondeur\s*(?:de\s+)?(plus de|moins de|au moins|au plus|>=|<=|>|<|=|a)?\s*(\d+)\b/,
       (match, op, value) => (op && op !== '=' ? op + ' ' : '') + value + ' clics',
     )
+  if (few) q = withoutFewLinks(q)
   q = numeric(q, query, parts)
-  if (/le plus de liens entrants|plus (?:liees|maillees)|plus de liens? internes? entrants?/.test(q)) {
+  if (
+    /le plus de liens entrants|plus (?:(?:re)?liees|maillees)|plus de liens? internes? entrants?/.test(
+      q,
+    )
+  ) {
     query.orderBy = 'incoming'
     query.direction = 'desc'
     parts.push('plus de liens entrants')
-  } else if (/le moins de liens entrants|moins (?:liees|maillees)/.test(q)) {
+  } else if (few || /le moins de liens entrants|moins (?:(?:re)?liees|maillees)/.test(q)) {
     query.orderBy = 'incoming'
     parts.push('moins de liens entrants')
   } else if (/le plus de liens sortants/.test(q)) {
@@ -243,10 +258,15 @@ export function queryAnswer(data: Crawl, question: string): QueryAnswer | undefi
     }
   }
   if (address) {
-    const prefix = /dans|sous|commenc|dossier|prefixe/.test(q)
+    // « Les pages de /blog » sont celles d’un dossier. « /blog manque de liens face aux autres pages » nomme une page.
+    const before = normalize(raw.slice(0, address.index))
+    const prefix =
+      /dans|sous|commenc|dossier|prefixe/.test(q) ||
+      (few && /\b(?:pages|urls)\b(?!.*\b(?:a|avec|vers)[\s«"'(]*$)/.test(before))
     if (
       !prefix &&
-      ((!terms.length && !parts.length) ||
+      (few ||
+        (!terms.length && !parts.length) ||
         /point\w* vers|liens?|source|fiche|analys|diagnostic/.test(q))
     )
       return direct(createQuery(data, true), address[1], q)
@@ -276,6 +296,8 @@ export function queryAnswer(data: Crawl, question: string): QueryAnswer | undefi
       (terms.length === 1 || query.inSitemap || (codes.length === 1 && codes[0] === 404)))
   )
     return
+  // Sans autre critère, l’écran des liens à ajouter répond mieux qu’un classement de tout le site.
+  if (few && !top && !Object.keys(query).some((key) => key !== 'orderBy')) return
   const index = createQuery(data, true)
   const limit = top ? Math.max(1, Number(top[1])) : undefined
   let matches: Page[]

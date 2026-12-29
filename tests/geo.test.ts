@@ -139,6 +139,7 @@ test('missing metadata and unreadable robots remain unknown, malformed counters 
   const geo = data.pages[0].geo!
   assert.ok(isGeo(geo))
   assert.equal(isGeo({ ...geo, bots: {} }), false)
+  assert.equal(isGeo({ ...geo, bots: { ...geo.bots, InconnuBot: null } }), false)
   assert.equal(isGeo({ ...geo, bots: { ...geo.bots, GPTBot: { allowed: 'oui', line: 9 } } }), false)
   assert.equal(isGeo({ ...geo, document: { ...geo.document, types: ['<script>'] } }), false)
   assert.equal(isGeo({ ...geo, document: { ...geo.document, passages: 2 } }), false)
@@ -153,6 +154,25 @@ test('missing metadata and unreadable robots remain unknown, malformed counters 
     assert.ok(robots.every((r) => r.unknown === 1 && !r.allowed && !r.blocked))
     assert.match(geoAnswer(sample, 'Bilan GEO')!.text, /inconnus/)
   }
+})
+
+test('un audit d’avant la 0.5.0-beta.9 reste lisible, sans décision pour les agents ajoutés depuis', async () => {
+  const data = await html('<title>Avant</title>')
+  const { bots } = data.pages[0].geo!
+  const kept = ['OAI-SearchBot', 'Claude-SearchBot', 'PerplexityBot', 'GPTBot', 'ClaudeBot']
+  data.pages[0].geo!.bots = Object.fromEntries(Object.entries(bots).filter(([a]) => kept.includes(a)))
+  assert.ok(isGeo(data.pages[0].geo))
+  const { robots, summary } = geoAudit(data)
+  assert.equal(summary.observed, 1)
+  const unknown = robots.filter((r) => r.unknown).map((r) => r.agent)
+  assert.equal(unknown.length + kept.length, robots.length)
+  assert.ok(unknown.every((agent) => !kept.includes(agent)))
+  // Un assistant externe ne reçoit pas de zéro à la place d’une décision inconnue.
+  const refusals = Object.keys(geoStats(data)).filter((name) => name.startsWith('Refus robots.txt'))
+  assert.deepEqual(
+    refusals.map((name) => name.split(' ').pop()),
+    kept,
+  )
 })
 
 test('demo and chat expose exact URL selections locally, only fixed numeric statistics for assistants', async () => {

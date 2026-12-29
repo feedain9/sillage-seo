@@ -1,5 +1,7 @@
 import { closeSync, existsSync, lstatSync, openSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
+import type { ScopeOptions } from './scope.ts'
 import { validSignals } from './snapshot.ts'
 import type { Crawl, Page, Server } from './types.ts'
 
@@ -9,6 +11,11 @@ type Settings = {
   sitemap?: string
   javascript: boolean
   resources?: true
+  external?: true
+  mobile?: true
+  /** Le site demande un mot de passe. Il faut le redonner pour reprendre, il n’est jamais écrit. */
+  login?: true
+  scope?: ScopeOptions
   server?: Server
 }
 /** outdated : pages lues par une autre version de la collecte. Le crawl ne peut plus reprendre. */
@@ -26,13 +33,17 @@ export function pending(path: string): Pending | null {
   try {
     const row = db.prepare('SELECT settings,total,version FROM session WHERE id=1').get()
     if (!row) return null
-    const { seed, limit, javascript, sitemap, resources, server } = JSON.parse(String(row.settings))
+    const { seed, limit, javascript, sitemap, scope, server, ...asked } = JSON.parse(
+      String(row.settings),
+    )
+    const flags = (['resources', 'external', 'mobile', 'login'] as const).filter((key) => asked[key])
     return {
       seed,
       limit,
       javascript,
       ...(sitemap ? { sitemap } : {}),
-      ...(resources ? { resources: true } : {}),
+      ...Object.fromEntries(flags.map((key) => [key, true])),
+      ...(scope ? { scope } : {}),
       ...(server ? { server } : {}),
       total: Number(row.total),
       ...(row.version === rulesVersion ? {} : { outdated: true }),
@@ -42,6 +53,11 @@ export function pending(path: string): Pending | null {
   } finally {
     db.close()
   }
+}
+
+/** Supprimer un point de reprise, avec les fichiers que SQLite pose à côté. */
+export async function clearCheckpoint(path: string) {
+  for (const suffix of ['-shm', '-wal', '-journal', '']) await rm(path + suffix, { force: true })
 }
 
 function invalid(): never {
@@ -55,14 +71,18 @@ export class Checkpoint {
   private insertJob: StatementSync
   private finishJob: StatementSync
   private progress: StatementSync
+  /** La visite commence. Une reprise trouve ses réglages déjà enregistrés. */
+  readonly fresh: boolean
 
-  constructor(path: string, settings: Settings) {
+  /** first commence par la page de départ. Une liste d’URL la suit. */
+  constructor(path: string, settings: Settings, first: Job[]) {
     if (!existsSync(path)) closeSync(openSync(path, 'wx', 0o600))
     if (!lstatSync(path).isFile()) invalid()
     this.db = new DatabaseSync(path)
     try {
       const sessionExists = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='session'").get()
       if (!sessionExists && this.db.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get()) invalid()
+      this.fresh = !sessionExists
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=1000')
       const json = JSON.stringify(settings)
       this.transaction(() => {
@@ -71,7 +91,7 @@ export class Checkpoint {
             CREATE TABLE session (
               id INTEGER PRIMARY KEY CHECK(id=1), settings TEXT NOT NULL, version TEXT NOT NULL,
               total INTEGER NOT NULL DEFAULT 0, reasons TEXT NOT NULL DEFAULT '[]',
-              finished TEXT
+              started TEXT, finished TEXT
             );
             CREATE TABLE sitemap (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
             CREATE TABLE queue (
@@ -79,9 +99,10 @@ export class Checkpoint {
             );
           `)
           this.db
-            .prepare('INSERT INTO session(id,settings,version) VALUES(1,?,?)')
-            .run(json, rulesVersion)
-          this.db.prepare('INSERT INTO queue(url,depth) VALUES(?,0)').run(settings.seed)
+            .prepare('INSERT INTO session(id,settings,version,started) VALUES(1,?,?,?)')
+            .run(json, rulesVersion, new Date().toISOString())
+          const insert = this.db.prepare('INSERT INTO queue(url,depth) VALUES(?,?)')
+          for (const job of first) insert.run(job.url, job.depth)
         }
         const row = this.db.prepare('SELECT settings, version FROM session WHERE id=1').get()
         if (row?.version !== rulesVersion)
@@ -112,7 +133,7 @@ export class Checkpoint {
   }
 
   restore(settings: Settings, trusted: (url: string) => boolean) {
-    const row = this.db.prepare('SELECT total,reasons,finished FROM session WHERE id=1').get()
+    const row = this.db.prepare('SELECT * FROM session WHERE id=1').get()
     if (!row) invalid()
     const pages: Page[] = []
     const queue: Job[] = []
@@ -132,8 +153,6 @@ export class Checkpoint {
       queue.push({ url, depth })
       if (job.page === null) continue
       if (typeof job.page !== 'string' || job.id !== pages.length + 1) invalid()
-      bytes += Buffer.byteLength(job.page)
-      if (bytes > pageBudget) invalid()
       const page: Page = JSON.parse(job.page)
       if (
         page.url !== url ||
@@ -143,6 +162,8 @@ export class Checkpoint {
         !validSignals({ ...page }, page.links.length)
       )
         invalid()
+      bytes += Buffer.byteLength(job.page) - (page.prose?.length ?? 0)
+      if (bytes > pageBudget) invalid()
       pages.push(page)
     }
     if (queue[0]?.url !== settings.seed || pages.length !== row.total) invalid()
@@ -158,6 +179,8 @@ export class Checkpoint {
       reasons: new Set<string>(reasons),
       bytes,
       sitemap,
+      // Une version plus ancienne ne le notait pas.
+      started: row.started as string | undefined,
       finished: row.finished as string | null,
     }
   }
@@ -185,6 +208,6 @@ export class Checkpoint {
   }
 
   close() {
-    this.db.close()
+    if (this.db.isOpen) this.db.close()
   }
 }

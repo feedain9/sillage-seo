@@ -6,18 +6,24 @@ export const maxDistance = 6
 const maxWords = 20_000
 const words = /[\p{L}\p{N}][\p{L}\p{N}\p{M}'’\u002d]*/gu
 
+const encoder = new TextEncoder()
 // Les deux moitiés de l’empreinte partent d’une valeur différente et lisent les mêmes octets.
-function hash(word: string): [number, number] {
+export function hash(word: string): [number, number] {
   let a = 0x811c9dc5
   let b = 0x9747b28c
-  for (const byte of Buffer.from(word)) {
+  for (const byte of encoder.encode(word)) {
     a = Math.imul(a ^ byte, 0x01000193)
     b = Math.imul(b ^ byte, 0x01000193)
   }
   return [a, b]
 }
+/** Résumé d’un ensemble de lignes, sans tenir compte de leur ordre. */
+export const digest = (lines: string[]) =>
+  hash(lines.toSorted().join('\n'))
+    .map((half) => (half >>> 0).toString(36))
+    .join('-')
 const rotate = (h: number, n: number) => (h << n) | (h >>> (32 - n))
-function mix(h: number) {
+export function mix(h: number) {
   h = Math.imul(h ^ (h >>> 16), 0x85ebca6b)
   h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35)
   return h ^ (h >>> 16)

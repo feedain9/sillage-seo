@@ -10,6 +10,19 @@ export function resolveUrl(raw: string | undefined, base?: string, home?: Home):
   return url.href.length <= 4096 ? url : null
 }
 
+/** Chemin à lire, accents compris. Mal encodé, il reste tel quel. */
+export function pathText(url: string) {
+  const { pathname, search } = new URL(url)
+  return decodedText(pathname + search)
+}
+export function decodedText(path: string) {
+  try {
+    return decodeURI(path)
+  } catch {
+    return path
+  }
+}
+
 export const hostOf = (url: URL) => url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
 
 /** Personne ne peut détenir ce nom sur Internet. Le chercher ne révèle rien à un tiers. */

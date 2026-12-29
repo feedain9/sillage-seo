@@ -1,10 +1,11 @@
 //! A single request owns its Node subprocess. No HTTP listener, shell or user-supplied path.
+use crate::awake::Awake;
 use crate::Result;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub const FAILED: &str = "Le service local de Sillage ne répond pas.";
 const MAX_LINE: u64 = 160 * 1024 * 1024;
@@ -41,29 +42,67 @@ fn write_line(pipe: &mut ChildStdin, value: &Value) -> Result<()> {
     pipe.write_all(&line).map_err(|_| FAILED.to_owned())
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// Crawl lancé dans la fenêtre.
+    Crawl,
+    /// Visite planifiée. Elle peut durer une heure, et laisse utiliser le reste de Sillage.
+    Planned,
+    /// Question, import ou suppression.
+    Other,
+}
+
+/// Travail en cours. Un seul crawl à la fois, et une seule demande de la fenêtre.
 #[derive(Default)]
-pub struct Tasks(Mutex<Option<Arc<Job>>>);
+pub struct Tasks(Mutex<Vec<(Kind, Arc<Job>)>>);
+
 impl Tasks {
-    pub fn active(&self) -> Option<Arc<Job>> {
-        self.0.lock().ok()?.clone()
+    fn active(&self) -> MutexGuard<'_, Vec<(Kind, Arc<Job>)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    pub fn progress(&self) -> Value {
-        self.active()
-            .and_then(|job| job.progress.lock().ok().map(|p| p.clone()))
+    pub fn progress(&self, kind: Kind) -> Value {
+        let active = self.active();
+        let job = active.iter().find(|(other, _)| *other == kind);
+        job.and_then(|(_, job)| job.progress.lock().ok().map(|progress| progress.clone()))
             .unwrap_or_default()
     }
-    pub fn exclusive(&self, f: impl FnOnce(&Job) -> Result<Value>) -> Result<Value> {
+    pub fn cancel(&self, kinds: &[Kind]) {
+        let active = self.active();
+        let asked = active.iter().filter(|(kind, _)| kinds.contains(kind));
+        let jobs: Vec<_> = asked.map(|(_, job)| job.clone()).collect();
+        // Le service peut tarder à lire son arrêt. Personne ne l’attend.
+        drop(active);
+        jobs.iter().for_each(|job| job.cancel());
+    }
+    pub fn run(&self, kind: Kind, f: impl FnOnce(&Job) -> Result<Value>) -> Result<Value> {
         let job = Arc::new(Job::default());
         {
-            let mut active = self.0.lock().map_err(|_| FAILED)?;
-            if active.is_some() {
-                return Err("Une opération est déjà en cours.".into());
+            let mut active = self.active();
+            let apart = |other: Kind| {
+                matches!(
+                    (kind, other),
+                    (Kind::Planned, Kind::Other) | (Kind::Other, Kind::Planned)
+                )
+            };
+            match active.iter().find(|(other, _)| !apart(*other)) {
+                Some((Kind::Planned, _)) => {
+                    return Err("Une visite planifiée est en cours. Attends sa fin, ou arrête-la dans Outils → Planification.".into())
+                }
+                Some(_) => return Err("Une opération est déjà en cours.".into()),
+                None => active.push((kind, job.clone())),
             }
-            *active = Some(job.clone());
         }
-        let result = f(&job);
-        self.0.lock().map_err(|_| FAILED)?.take();
-        result
+        // Libère la place même si le travail s’interrompt par une erreur du programme.
+        let _place = Place(self, kind);
+        let _awake = (kind != Kind::Other).then(Awake::new);
+        f(&job)
+    }
+}
+
+struct Place<'a>(&'a Tasks, Kind);
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.active().retain(|(kind, _)| *kind != self.1);
     }
 }
 

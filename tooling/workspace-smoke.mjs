@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import executable from 'electron'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { readPdf } from './read-pdf.mjs'
 
 const profile = await mkdtemp(join(tmpdir(), 'sillage-workspace-'))
 delete process.env.ELECTRON_RUN_AS_NODE
@@ -75,13 +76,17 @@ try {
   for (const format of ['HTML', 'PDF']) {
     await click('Exporter ' + format)
     await win.getByText('Rapport ' + format + ' exporté.').waitFor({ timeout: 20000 })
-    const contents = await readFile(join(profile, 'sillage-rapport.' + format.toLowerCase()))
+    const file = join(profile, 'sillage-rapport.' + format.toLowerCase())
     if (format === 'PDF') {
-      assert.equal(contents.toString('ascii', 0, 5), '%PDF-')
-      assert.ok(contents.length > 10000)
+      const { about, pages } = readPdf(file)
+      assert.deepEqual(
+        [about.Title, pages.length],
+        ['Rapport d’audit · Maison Orme · Atelier fictif', 5],
+      )
     } else {
-      assert.match(contents.toString(), /Atelier fictif/)
-      assert.doesNotMatch(contents.toString(), /<script/i)
+      const contents = await readFile(file, 'utf8')
+      assert.match(contents, /Atelier fictif/)
+      assert.doesNotMatch(contents, /<script/i)
     }
   }
   console.log('OK · questions combinées, preuves, audit GEO et rapports HTML et PDF')
@@ -100,8 +105,29 @@ try {
     .getByText('https://maison-orme.test/lampe-iris', { exact: true })
     .waitFor()
   await click('Fermer la fiche')
+  // La démonstration a deux visites. Le chat puis Suivi disent ce qui a changé de l’une à l’autre.
+  await win.getByLabel('Question', { exact: true }).fill('Quels titres ont changé ?')
+  await win.getByLabel('Question', { exact: true }).press('Enter')
+  await click('Voir le suivi')
+  const tile = win.locator('.trackTiles [aria-pressed=true]')
+  await tile.getByText('Pages modifiées').waitFor()
+  assert.match(await win.locator('.trackHead strong').innerText(), /^61\s%$/)
+  await win.getByRole('button', { name: /^Titres modifiés/ }).click()
+  assert.deepEqual(await win.locator('.proofEdit dt').allInnerTexts(), ['Avant', 'Après'])
+  await shot('suivi')
+  // Les flèches parcourent la courbe, et Échap ferme un niveau à la fois.
+  const curve = win.locator('.curve')
+  await curve.press('ArrowLeft')
+  await curve.getByRole('status').getByText(/61\s%/).waitFor()
+  await curve.press('ArrowLeft')
+  await curve.getByRole('status').getByText(/65\s%/).waitFor()
+  await win.getByLabel('Mesure à suivre').selectOption('http_4xx')
+  await tile.press('Escape')
+  assert.equal(await win.locator('.auditProofs').count(), 0)
+  await tile.press('Escape')
+  const names = ['Planification', 'Rapports', 'Audit GEO', 'Audit technique', 'Suivi', 'Serveur MCP']
   await click('Outils')
-  for (const name of ['Planification', 'Rapports', 'Audit GEO', 'Audit technique', 'Serveur MCP']) {
+  for (const name of names) {
     await click(name)
     if (name === 'Audit technique') await shot('audit-technique')
     if (name === 'Serveur MCP') await shot('installation-mcp')
@@ -192,7 +218,7 @@ try {
   assert.ok(await tools.evaluate((button) => button === document.activeElement), 'clavier rendu')
   // Fermé depuis une case à cocher, l’écran garde ce qui a été saisi dans chaque onglet.
   const typed = {
-    Planification: ['Adresse du sitemap (facultatif)', '/plan.xml'],
+    Planification: ['Adresse à surveiller', 'exemple.test'],
     Rapports: ['Client', 'Client fictif'],
     'Serveur MCP': ['Origine autorisée', 'https://exemple.test'],
   }

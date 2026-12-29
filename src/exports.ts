@@ -3,9 +3,12 @@ import type { Comparison, Rule } from './contracts.ts'
 
 // Le masquage se fait après la comparaison. Deux URL de même chemin
 // mais de paramètres différents restent deux observations.
-function withoutQuery(url: string) {
+export function withoutQuery(url: string) {
   return url.split(/[?#]/, 1)[0]
 }
+
+/** Adresse d’un texte à partager. Ses paramètres désignent parfois la page, « ?… » dit donc qu’il en manque. */
+export const shortened = (url: string) => withoutQuery(url) + (/^[^#]*\?./.test(url) ? '?…' : '')
 
 function maskText(text: string) {
   return text.replace(/(?:https?:\/\/|\/)\S+/giu, withoutQuery)

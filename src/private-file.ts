@@ -1,3 +1,4 @@
+import { closeSync, fsyncSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { constants, open } from 'node:fs/promises'
 
 /** Écrire un fichier lisible par la personne seule, même s’il en remplace un plus ouvert. */
@@ -26,6 +27,25 @@ async function emptied(path: string) {
     return file
   } catch (error) {
     await file.close()
+    throw error
+  }
+}
+
+/** Remplacer d’un coup un fichier de Sillage. Une coupure laisse l’ancien intact. */
+export function replacePrivate(path: string, contents: string) {
+  const draft = `${path}.${process.pid}.tmp`
+  const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = constants
+  try {
+    const file = openSync(draft, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o600)
+    try {
+      writeFileSync(file, contents)
+      fsyncSync(file)
+    } finally {
+      closeSync(file)
+    }
+    renameSync(draft, path)
+  } catch (error) {
+    rmSync(draft, { force: true })
     throw error
   }
 }

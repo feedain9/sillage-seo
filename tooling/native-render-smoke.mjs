@@ -1,13 +1,17 @@
-// Le programme de rendu de Sillage Native devant les mêmes pages que Chromium, dans test-render.ts.
-// Chaque cas a son programme, quatre à la fois. Rien ne doit apparaître à l’écran, rester sur le disque, ni
-// faire chercher l’adresse d’un autre site.
+// Le programme de rendu de Sillage Native devant les mêmes pages que Chromium, dans test-render.ts, puis
+// devant un rapport à imprimer. Chaque cas a son programme, quatre à la fois. Rien ne doit apparaître à
+// l’écran, rester sur le disque, ni faire chercher l’adresse d’un autre site.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { buildRenderer } from './build-render.mjs'
+import { readPdf } from './read-pdf.mjs'
+import { demo } from '../src/demo.ts'
+import { defaultReportOptions, reportHtml } from '../src/report.ts'
 import { webkit } from '../src/webkit.ts'
 import { renderCases } from './render-cases.ts'
 
@@ -39,6 +43,7 @@ let searches = ''
 journal.stdout.setEncoding('utf8').on('data', (text) => (searches += text))
 const searched = (pid) => searches.includes(`pid: ${pid} (`)
 const engines = []
+const printers = []
 const start = () => {
   const engine = webkit(program)
   engines.push(engine)
@@ -86,6 +91,49 @@ async function orphan() {
   }
 }
 
+/** Un rapport en PDF, avec des adresses de plusieurs lignes et une plus haute qu’une page. */
+async function print() {
+  const home = mkdtempSync(join(tmpdir(), 'sillage-rendu-'))
+  const start = () => {
+    const env = { HOME: home, CFFIXED_USER_HOME: home, TMPDIR: home }
+    const child = spawn(program, ['pdf'], { cwd: home, env, stdio: ['pipe', 'ignore', 'inherit'] })
+    printers.push(child.pid)
+    return { child, exit: once(child, 'exit', { signal: AbortSignal.timeout(20_000) }) }
+  }
+  try {
+    const data = await demo()
+    const pages = Array.from({ length: 60 }, (_, i) => {
+      const name = i === 30 ? 'z'.repeat(4000) : 'dossier-'.repeat((i * 7) % 61)
+      return { ...data.pages[i % data.pages.length], url: `${data.seed}${i}/${name}fin` }
+    })
+    const options = { ...defaultReportOptions, client: 'Maison Orme', limit: 500 }
+    // Sans sa politique de contenu, le document tente ce qu’un rapport ne fait jamais.
+    const tries = `<script>document.body.textContent = 'Raté'</script>
+      <img src="${site}image"><link rel="dns-prefetch" href="${site}">`
+    const html = reportHtml({ ...data, pages }, options).replace(/<meta http-equiv[^>]+>/, tries)
+    writeFileSync(join(home, 'rapport.html'), html)
+    assert.deepEqual(await start().exit, [0, null])
+    const { about, pages: texts } = readPdf(join(home, 'rapport.pdf'))
+    assert.deepEqual(
+      [about.Title, about.Author],
+      ['Rapport d’audit · Maison Orme · Sillage', undefined],
+    )
+    // Une ligne du tableau tient sur une page. Plus haute, elle se poursuit sans rien perdre.
+    const urls = pages.map(({ url }) => url)
+    const split = urls.filter((url) => !texts.some((text) => text.includes(url)))
+    assert.deepEqual(split, [urls[30]])
+    assert.ok(texts.join('').split('z').length > 4000)
+    // Sillage quitté pendant l’impression.
+    const left = start()
+    left.child.stdin.end()
+    assert.deepEqual(await left.exit, [0, null])
+    assert.ok(!existsSync(home), 'Dossier laissé par le programme.')
+    return `rapport de ${texts.length} pages`
+  } finally {
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  }
+}
+
 /** Un simple lien peut faire chercher une adresse sans qu’aucune connexion s’ouvre. */
 async function lookups() {
   // Cette recherche ne sort pas du Mac. Elle prouve que le journal se lit.
@@ -95,7 +143,7 @@ async function lookups() {
   // Seul un compte administrateur lit ce journal. La CI en a un.
   assert.ok(searched(own.pid) || !process.env.CI, 'Journal de macOS illisible.')
   if (!searched(own.pid)) return 'recherches d’adresses non vérifiées'
-  const pids = engines.flatMap(({ children }) => children.map(({ pid }) => pid))
+  const pids = [...printers, ...engines.flatMap(({ children }) => children.map(({ pid }) => pid))]
   assert.ok(!pids.some(searched), 'WebKit a cherché l’adresse d’un autre site.')
   return 'aucune recherche d’adresse'
 }
@@ -111,11 +159,11 @@ try {
   const work = async () => {
     for (let next; (next = cases.shift());) results.push(await play(next))
   }
-  await Promise.all([work(), work(), work(), work().then(orphan)])
+  const [report] = await Promise.all([work().then(print), work(), work(), work().then(orphan)])
   const names = await lookups()
   assert.equal(screen.exitCode, null, 'Le relevé des fenêtres s’est arrêté.')
   assert.equal(shown, first + '\n', 'Une fenêtre est apparue.')
-  console.log(`OK · rendu WebKit · ${results.join(', ')} · ${names}`)
+  console.log(`OK · rendu WebKit · ${results.join(', ')} · ${report} · ${names}`)
 } finally {
   screen.kill()
   journal.kill()

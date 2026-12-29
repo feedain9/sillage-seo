@@ -9,11 +9,20 @@ import {
   comparisonPrompt,
   type ChatReply,
 } from './comparison-chat.ts'
+import {
+  countChanges,
+  evolutionAnswer,
+  evolutionIntent,
+  evolutionPrompt,
+  firstHealth,
+} from './evolution-chat.ts'
+import type { GoogleReport } from './google-types.ts'
 import { insightAnswer, insightPrompt } from './insight-chat.ts'
 import { validateOptions } from './model-options.ts'
 import { ProviderError } from './provider-errors.ts'
 import { askAgent, modelCatalog } from './providers.ts'
 import type { Mode } from './session.ts'
+import type { Triage } from './triage.ts'
 import type { Crawl } from './types.ts'
 import type { insights } from './insights.ts'
 
@@ -21,7 +30,11 @@ type Context = {
   data: Crawl
   previous: () => Promise<{ id: number; data: Crawl } | undefined>
   report?: ReturnType<typeof insights>
+  /** Tri de la personne pour ce site. */
+  triage?: Triage
   google?: {
+    /** Mesures chargées pour cet audit. */
+    report?: GoogleReport
     answer: () => (ChatReply['evidence'] & { text: string }) | undefined
     summary: () => unknown
   }
@@ -29,7 +42,7 @@ type Context = {
 }
 
 export async function answerQuestion(
-  { data, previous, google, signal, report }: Context,
+  { data, previous, google, signal, report, triage }: Context,
   question: string,
   mode: Mode,
   model = '',
@@ -37,23 +50,34 @@ export async function answerQuestion(
 ) {
   if (typeof question !== 'string' || !question.trim() || question.length > 1500)
     throw new Error('Question invalide.')
-  let result: ChatReply = insightAnswer(data, question, report) ?? answer(data, question)
-  const focus = comparisonIntent(question, result.filter)
-  let comparison
-  if (focus) {
+  let result: ChatReply =
+    insightAnswer(data, question, report, { google: google?.report, triage }) ?? answer(data, question)
+  const part = result.map ? undefined : evolutionIntent(question, result.filter)
+  const focus = part ? undefined : comparisonIntent(question, result.filter)
+  let changes: string | undefined
+  if (part || focus) {
     const prior = await previous()
     if (!prior)
       return {
         ...result,
-        focus,
-        text: 'Il manque un crawl antérieur pour cette adresse et ce mode de rendu. Relance le crawl depuis la même URL, ou ouvre un audit plus récent s’il y en a un.',
+        ...(part ? { filter: 'all' as const, track: {} } : { focus }),
+        text:
+          (part === 'all' && firstHealth(data, triage)) ||
+          'Il manque un crawl antérieur pour cette adresse et ce mode de rendu. Relance le crawl depuis la même URL, ou ouvre un audit plus récent s’il y en a un.',
       }
-    comparison = compare(prior.data, data, focus.check)
-    result = comparisonAnswer(comparison, { ...focus, baseline: prior.id }, result)
+    if (part) {
+      const counted = countChanges(prior.data, data, triage)
+      result = evolutionAnswer(counted, part, prior.id)
+      changes = evolutionPrompt(counted, question)
+    } else if (focus) {
+      const comparison = compare(prior.data, data, focus.check)
+      result = comparisonAnswer(comparison, { ...focus, baseline: prior.id }, result)
+      changes = comparisonPrompt(comparison, question)
+    }
   }
   const googleResult = google?.answer()
   const geo = geoAnswer(data, question)
-  if (!focus) {
+  if (!changes) {
     const selection =
       googleResult ?? (geo ? { ...geo, label: 'Audit GEO' } : queryAnswer(data, question))
     if (selection)
@@ -73,9 +97,8 @@ export async function answerQuestion(
   signal.throwIfAborted()
   const prompt = result.map
     ? insightPrompt(result.text, question)
-    : comparison
-      ? comparisonPrompt(comparison, question)
-      : promptFor(data, question) +
+    : (changes ??
+      promptFor(data, question) +
         (result.evidence
           ? '\n' +
             JSON.stringify({
@@ -83,7 +106,7 @@ export async function answerQuestion(
               geo: geo ? geoStats(data) : undefined,
               google: googleResult ? google?.summary() : undefined,
             })
-          : '')
+          : ''))
   try {
     const explanation =
       mode === 'ollama'

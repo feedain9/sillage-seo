@@ -1,6 +1,6 @@
 import { Worker } from 'node:worker_threads'
 import { join } from 'node:path'
-import { rm } from 'node:fs/promises'
+import { clearCheckpoint } from '../src/checkpoint.ts'
 import type { ReadResource, RenderBudget } from '../src/crawler.ts'
 import type { ScanConfig, Snapshot } from './bridge.ts'
 import { renderPage } from './render.ts'
@@ -25,10 +25,6 @@ type FromWorker =
   | { kind: 'cancel'; id: number }
   | { kind: 'done'; snapshot: Snapshot }
   | { kind: 'error'; message: string }
-
-export async function clearCheckpoint(path: string) {
-  for (const suffix of ['-shm', '-wal', '-journal', '']) await rm(path + suffix, { force: true })
-}
 
 export async function runScan(
   options: Work,

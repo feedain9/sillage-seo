@@ -1,121 +1,69 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Check, Download, FileKey, FlaskConical, Info, Plus, Trash2 } from 'lucide-react'
 import {
-  ArrowDown,
-  ArrowUp,
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  FileKey,
-  FlaskConical,
-  Gauge,
-  Info,
-  Search,
-  Trash2,
-} from 'lucide-react'
-import { eligiblePage, googleMetrics, googlePeriod, googlePreview, isDemo } from '../src/google.ts'
+  eligiblePage,
+  googlePeriod,
+  googlePreview,
+  inspectable,
+  isDemo,
+  mostSpeed,
+  periodProblem,
+} from '../src/google.ts'
 import type {
   GoogleBridge,
   GoogleCommand,
-  GoogleLab,
   GoogleRequest,
-  GoogleRow,
   GoogleSource,
   GoogleState,
+  GoogleView,
 } from '../src/google-types.ts'
 import { standalone } from '../src/technical-server.ts'
 import type { Crawl } from '../src/types.ts'
+import { GoogleResults } from './google-table.tsx'
 import { useDraft } from './use-draft.ts'
 import { useEscapeHold } from './use-escape.ts'
 import './google.css'
 
 type Props = { data: Crawl; id: number; inspect: (url: string) => void }
-const format = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format
 const day = (date: string) =>
   new Date(date + 'T12:00Z').toLocaleDateString('fr-FR', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
   })
-const short = (url: string) => {
-  const u = new URL(url)
-  return u.pathname + u.search
-}
-const number = (value?: number | null) => (value === undefined || value === null ? '—' : format(value))
-const columns = {
-  clicks: 'Clics',
-  impressions: 'Impressions',
-  position: 'Position',
-  sessions: 'Sessions',
-  mobile: 'Mobile',
-  desktop: 'Bureau',
-} as const
-type SortKey = keyof typeof columns
-const score = (row: GoogleRow, key: SortKey) =>
-  key === 'mobile' || key === 'desktop' ? row[key]?.score : row[key]
-function labInfo(lab: GoogleLab) {
-  return [
-    'LCP ' + number(lab.lcpMs) + ' ms',
-    'CLS ' + number(lab.cls),
-    'TBT ' + number(lab.tbtMs) + ' ms',
-    new Date(lab.at).toLocaleString('fr-FR'),
-    lab.redirected ? 'URL finale différente' : '',
-  ]
-    .filter(Boolean)
-    .join(' · ')
-}
-function Score({ lab }: { lab?: GoogleLab }) {
-  if (!lab) return <>—</>
-  return (
-    <span
-      className={'ggScore ' + (lab.score >= 90 ? 'good' : lab.score >= 50 ? 'mid' : 'low')}
-      title={labInfo(lab)}
-    >
-      {lab.score}
-      {lab.redirected ? '*' : ''}
-    </span>
-  )
-}
 function Coverage({ name, source }: { name: string; source?: GoogleSource }) {
   if (!source) return null
   return (
     <div>
-      <strong>{name}</strong> · {source.matched} URL rapprochées sur {format(source.received)} reçues ·{' '}
-      {day(source.start)} – {day(source.end)}{' '}
-      {source.limited ? '· Rapport limité par Google ou par le plafond de lignes.' : ''}
+      <strong>{name}</strong> · {source.matched} URL rapprochées sur{' '}
+      {source.received.toLocaleString('fr-FR')} reçues · {day(source.start)} – {day(source.end)}
     </div>
   )
 }
 
 function GoogleContent({ data, id, inspect }: Props) {
+  const home = new URL(data.seed).origin + '/'
   const [state, setState] = useState<GoogleState>()
   const running = useRef(false)
+  const form = useRef<HTMLDivElement>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState<GoogleCommand['action']>()
   const [period, setPeriod] = useDraft(id, 'google.period', googlePeriod)
-  const [search, setSearch] = useState('')
-  const [sort, setSort] = useState<SortKey>('clicks')
-  const [desc, setDesc] = useState(true)
-  const [page, setPage] = useState(0)
-  const [pages, setPages] = useDraft<number[]>(id, 'google.pages', [])
+  const [view, setView] = useDraft<GoogleView>(id, 'google.view', 'pages')
+  const [picked, setPicked] = useDraft<string[]>(id, 'google.pages', [])
   const [device, setDevice] = useDraft<GoogleRequest['device']>(id, 'google.device', 'mobile')
-  const [gsc, setGsc] = useDraft(id, 'google.gsc', new URL(data.seed).origin + '/')
+  const [gsc, setGsc] = useDraft(id, 'google.gsc', home)
   const [ga4, setGa4] = useDraft(id, 'google.ga4', '')
   const [includeSearch, setIncludeSearch] = useDraft(id, 'google.search', false)
   const [includeGa, setIncludeGa] = useDraft(id, 'google.analytics', false)
+  const [includeSpeed, setIncludeSpeed] = useDraft<boolean | undefined>(id, 'google.speed', undefined)
+  const [includeIndex, setIncludeIndex] = useDraft<boolean | undefined>(id, 'google.index', undefined)
   const [filled, setFilled] = useDraft(id, 'google.filled', false)
-  const [showLab, setShowLab] = useState(false)
-  const [filters, setFilters] = useState(false)
+  // Une fois les mesures reçues, le tableau prend la place du formulaire.
+  const [folded, setFolded] = useDraft(id, 'google.folded', false)
+  const [reached, setReached] = useState(0)
   const demo = isDemo(data)
   const report = state?.report
-  const metrics = useMemo(() => report && googleMetrics(report), [report])
-  const request: GoogleRequest = {
-    ...period,
-    gsc: demo || includeSearch ? gsc.trim() : '',
-    ga4: includeGa ? ga4.trim() : '',
-    device,
-    pages,
-  }
   const bridge: GoogleBridge = window.sillage
   function fail(error: unknown) {
     setError(String(error).split('Error: ').pop() || 'Impossible de récupérer les mesures.')
@@ -144,6 +92,9 @@ function GoogleContent({ data, id, inspect }: Props) {
       if (running.current) void bridge.google(id, { action: 'cancel' }).catch(() => {})
     }
   }, [id, bridge])
+  useEffect(() => {
+    if (reached) form.current?.focus()
+  }, [reached])
   useEscapeHold(!!busy)
   async function send(command: GoogleCommand) {
     setError('')
@@ -160,13 +111,22 @@ function GoogleContent({ data, id, inspect }: Props) {
     try {
       const next = await bridge.google(id, command)
       setState(next)
+      if (command.action === 'run' && next.message === 'Mesures reçues.') {
+        const { stats, ga4, inspect, speed } = command.request
+        setFolded(true)
+        setPicked([])
+        if (!stats && !ga4 && inspect.length + speed.length) setView('health')
+      }
       if (command.action === 'clear') {
         setIncludeSearch(false)
         setIncludeGa(false)
+        setIncludeSpeed(undefined)
+        setIncludeIndex(undefined)
         setGa4('')
-        setPages([])
-        setGsc(new URL(data.seed).origin + '/')
-        setFilters(false)
+        setPicked([])
+        setGsc(home)
+        setView('pages')
+        setFolded(false)
       }
     } catch (e) {
       fail(e)
@@ -175,36 +135,90 @@ function GoogleContent({ data, id, inspect }: Props) {
       setBusy(undefined)
     }
   }
-  const visible = useMemo(() => {
-    const text = search.trim().toLowerCase()
-    return (report?.rows ?? [])
-      .filter(
-        (row) =>
-          (!text || row.url.toLowerCase().includes(text)) && (!filters || pages.includes(row.page)),
-      )
-      .sort((a, b) => {
-        const x = score(a, sort),
-          y = score(b, sort)
-        if (x === undefined) return y === undefined ? 0 : 1
-        if (y === undefined) return -1
-        return (desc ? -1 : 1) * (x - y)
-      })
-  }, [report, search, sort, desc, filters, pages])
-  const size = 25
-  const total = Math.max(1, Math.ceil(visible.length / size))
-  const current = Math.min(total - 1, page)
-  if (!state || !metrics || !report)
-    return <div role="status">{error || 'Chargement des mesures…'}</div>
-  const hasData = !!report.gsc || !!report.ga4 || !!metrics.labPages
-  const needAuth = (includeGa || includeSearch) && state.credential === 'none'
-  const disabled =
-    !!busy ||
-    !period.start ||
-    !period.end ||
-    needAuth ||
-    (!demo && !includeGa && !includeSearch && !pages.length) ||
-    (includeGa && !ga4.trim()) ||
-    (includeSearch && !gsc.trim())
+  if (!state || !report) return <div role="status">{error || 'Chargement des mesures…'}</div>
+  const received =
+    !!report.gsc ||
+    !!report.ga4 ||
+    [...report.rows, ...report.outside].some((row) => row.index || row.mobile || row.desktop)
+
+  const property = gsc.trim()
+  const rows = new Map([...report.rows, ...report.outside].map((row) => [row.url, row]))
+  const pages = picked.flatMap((url) => rows.get(url) ?? [])
+  const canIndex = pages.filter((row) => inspectable(row.url, property)).map((row) => row.page)
+  const canSpeed = pages
+    .filter((row) => row.page >= 0 && eligiblePage(data.pages[row.page], data.seed))
+    .map((row) => row.page)
+  // Sans choix de la personne, l’indexation attend un accès et la vitesse reste à cinq pages.
+  const index = includeIndex ?? state.credential !== 'none'
+  const timed = includeSpeed ?? canSpeed.length <= mostSpeed
+  const inspected = index ? canIndex : []
+  const speed = timed ? canSpeed : []
+  const stats = demo || includeSearch
+  const request: GoogleRequest = {
+    ...period,
+    gsc: stats || inspected.length ? property : '',
+    stats,
+    inspect: inspected,
+    ga4: includeGa ? ga4.trim() : '',
+    speed,
+    device,
+  }
+  const requested = stats || !!inspected.length || includeGa || !!speed.length
+  const tooMany = `PageSpeed mesure ${mostSpeed} pages au plus par demande. Décoches-en ${canSpeed.length - mostSpeed}, ou demande seulement l’indexation.`
+  const wrongPeriod = periodProblem(period, stats)
+  const obstacle =
+    wrongPeriod ??
+    (!requested
+      ? canSpeed.length > mostSpeed
+        ? tooMany
+        : 'Coche une source, ou des pages dans le tableau.'
+      : !demo && state.credential === 'none' && (request.gsc || includeGa)
+        ? 'Importe un accès pour les sources cochées.'
+        : (stats && !property) || (includeGa && !request.ga4)
+          ? 'Indique la propriété de chaque source cochée.'
+          : speed.length > mostSpeed
+            ? tooMany
+            : '')
+  const run = () => send({ action: 'run', request })
+  function unfold() {
+    setFolded(false)
+    // Ce message répondait à la demande d’avant.
+    setState((last) => last && { ...last, message: undefined })
+  }
+  const dates = (
+    <div className="ggActions">
+      {(['start', 'end'] as const).map((field) => (
+        <label className="ggDate" key={field}>
+          {field === 'start' ? 'Du' : 'au'}
+          <input
+            type="date"
+            disabled={!!busy}
+            aria-label={field === 'start' ? 'Début des mesures' : 'Fin des mesures'}
+            value={period[field]}
+            onChange={(e) => setPeriod({ ...period, [field]: e.target.value })}
+          />
+        </label>
+      ))}
+      {demo ? (
+        <button className="ggBtn" onClick={run} disabled={!!busy || !!obstacle}>
+          Actualiser la démo
+        </button>
+      ) : (
+        <span className="ggHint">La période concerne Search Console et GA4.</span>
+      )}
+    </div>
+  )
+  const check = (label: string, checked: boolean, change: (checked: boolean) => void) => (
+    <label>
+      <input
+        disabled={!!busy}
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => change(e.target.checked)}
+      />
+      {label}
+    </label>
+  )
   return (
     <div className="googlePanel">
       <div className="ggTop">
@@ -218,19 +232,32 @@ function GoogleContent({ data, id, inspect }: Props) {
           <span className="ggHint">Accès en mémoire pour cet audit.</span>
         )}
         <div className="ggActions">
-          {(['csv', 'json'] as const).map((format) => (
-            <button
-              className="ggBtn"
-              key={format}
-              aria-label={'Exporter les mesures ' + format.toUpperCase()}
-              title="Export local sans paramètres d’URL"
-              disabled={!hasData || !!busy}
-              onClick={() => send({ action: 'export', format })}
-            >
-              <Download size={14} />
-              {format.toUpperCase()}
+          {folded && (
+            <button className="ggBtn" disabled={!!busy} onClick={unfold}>
+              <Plus size={14} />
+              Nouvelle demande
             </button>
-          ))}
+          )}
+          <button
+            className="ggBtn"
+            aria-label="Exporter ce tableau en CSV"
+            title="Le tableau affiché, sans paramètres d’URL"
+            disabled={!received || !!busy}
+            onClick={() => send({ action: 'export', format: 'csv', view })}
+          >
+            <Download size={14} />
+            CSV
+          </button>
+          <button
+            className="ggBtn"
+            aria-label="Exporter toutes les mesures en JSON"
+            title="Toutes les mesures, sans paramètres d’URL"
+            disabled={!received || !!busy}
+            onClick={() => send({ action: 'export', format: 'json' })}
+          >
+            <Download size={14} />
+            JSON
+          </button>
           {!demo && (
             <button
               className="ggBtn"
@@ -244,93 +271,59 @@ function GoogleContent({ data, id, inspect }: Props) {
           )}
         </div>
       </div>
-      <div className="ggControls">
-        <div className="ggActions">
-          {(['start', 'end'] as const).map((field) => (
-            <label className="ggDate" key={field}>
-              {field === 'start' ? 'Du' : 'au'}
-              <input
-                type="date"
-                disabled={!!busy}
-                aria-label={field === 'start' ? 'Début des mesures' : 'Fin des mesures'}
-                value={period[field]}
-                onChange={(e) => setPeriod({ ...period, [field]: e.target.value })}
-              />
-            </label>
-          ))}
-          {!demo && <span className="ggHint">La période concerne Search Console et GA4.</span>}
-          {demo && (
-            <button
-              className="ggBtn"
-              onClick={() => send({ action: 'run', request })}
-              disabled={disabled}
-            >
-              Actualiser la démo
+      {demo && dates}
+      {!demo && !folded && (
+        <div className="ggControls" ref={form} tabIndex={-1} aria-label="Demande à Google" role="group">
+          <div className="ggAccess">
+            <button className="ggBtn" disabled={!!busy} onClick={() => send({ action: 'auth' })}>
+              <FileKey size={14} />
+              {state.credential === 'none' ? 'Importer un accès Google' : 'Remplacer l’accès'}
             </button>
-          )}
-        </div>
-        {!demo && (
-          <>
+            <span className="ggHint">
+              {state.credential === 'service'
+                ? 'Compte de service chargé'
+                : state.credential === 'token'
+                  ? 'Jeton OAuth chargé'
+                  : 'Compte de service JSON ou jeton OAuth temporaire dans un fichier texte.'}
+            </span>
+          </div>
+          <div className="ggProps">
+            {check('Search Console', includeSearch, setIncludeSearch)}
+            <input
+              disabled={!!busy}
+              aria-label="Propriété Search Console"
+              className="ggField"
+              value={gsc}
+              onChange={(e) => {
+                setGsc(e.target.value)
+                setIncludeSearch(true)
+              }}
+              placeholder="Préfixe d’URL ou sc-domain:exemple.fr"
+            />
+            {check('GA4', includeGa, setIncludeGa)}
+            <input
+              disabled={!!busy}
+              aria-label="Numéro de propriété GA4"
+              className="ggField"
+              value={ga4}
+              onChange={(e) => {
+                setGa4(e.target.value)
+                setIncludeGa(true)
+              }}
+              placeholder="N° de propriété"
+            />
+          </div>
+          {dates}
+          {pages.length ? (
             <div className="ggAccess">
-              <button className="ggBtn" disabled={!!busy} onClick={() => send({ action: 'auth' })}>
-                <FileKey size={14} />
-                {state.credential === 'none' ? 'Importer un accès Google' : 'Remplacer l’accès'}
-              </button>
-              <span className="ggHint">
-                {state.credential === 'service'
-                  ? 'Compte de service chargé'
-                  : state.credential === 'token'
-                    ? 'Jeton OAuth chargé'
-                    : 'Compte de service JSON ou jeton OAuth temporaire dans un fichier texte.'}
-              </span>
-            </div>
-            <div className="ggProps">
-              <label>
-                <input
-                  disabled={!!busy}
-                  type="checkbox"
-                  checked={includeSearch}
-                  onChange={(e) => setIncludeSearch(e.target.checked)}
-                />
-                Search Console
-              </label>
-              <input
-                disabled={!!busy}
-                aria-label="Propriété Search Console"
-                className="ggField"
-                value={gsc}
-                onChange={(e) => {
-                  setGsc(e.target.value)
-                  setIncludeSearch(true)
-                }}
-                placeholder="Préfixe d’URL ou sc-domain:exemple.fr"
-              />
-              <label>
-                <input
-                  disabled={!!busy}
-                  type="checkbox"
-                  checked={includeGa}
-                  onChange={(e) => setIncludeGa(e.target.checked)}
-                />
-                GA4
-              </label>
-              <input
-                disabled={!!busy}
-                aria-label="Numéro de propriété GA4"
-                className="ggField"
-                value={ga4}
-                onChange={(e) => {
-                  setGa4(e.target.value)
-                  setIncludeGa(true)
-                }}
-                placeholder="N° de propriété"
-              />
-            </div>
-            <div className="ggAccess">
-              <Gauge size={16} /> <strong>PageSpeed Insights</strong>
+              <strong>
+                {pages.length} page{pages.length > 1 ? 's cochées' : ' cochée'}
+              </strong>
+              {check('Indexation, avec Search Console', index, setIncludeIndex)}
+              {check('Vitesse, avec PageSpeed', timed, setIncludeSpeed)}
               <select
                 className="ggField"
-                disabled={!!busy}
+                disabled={!!busy || !timed}
                 aria-label="Profil PageSpeed"
                 value={device}
                 onChange={(e) => setDevice(e.target.value as GoogleRequest['device'])}
@@ -343,43 +336,45 @@ function GoogleContent({ data, id, inspect }: Props) {
                 {state.apiKey ? <Check size={14} /> : <FileKey size={14} />}
                 {state.apiKey ? 'Clé API chargée' : 'Clé API facultative'}
               </button>
-              <span className="ggHint">{pages.length}/5 URL cochées</span>
             </div>
+          ) : (
             <p className="ggHint">
-              Coche les pages à mesurer dans le tableau. PageSpeed teste les pages HTML en 200 sans
-              paramètres, au moment de la demande.
+              Coche des pages dans un tableau pour demander à Google si elles sont indexées, ou leur
+              vitesse. PageSpeed fonctionne sans compte.
             </p>
-            {(request.gsc || request.ga4 || pages.length > 0) && (
-              <div className="ggPreview">
-                <strong>Aperçu des demandes</strong>
-                <p>{googlePreview(data, request, state.credential === 'service', state.apiKey)}</p>
-              </div>
-            )}
-            <div className="ggActions">
-              {busy === 'run' ? (
-                <button className="ggBtn" onClick={() => send({ action: 'cancel' })}>
-                  Arrêter la série
-                </button>
-              ) : (
-                <button
-                  className="primary"
-                  disabled={disabled}
-                  onClick={() => send({ action: 'run', request })}
-                >
-                  Vérifier et envoyer…
-                </button>
-              )}
-              <span className="ggHint">
-                {needAuth
-                  ? 'Importe un accès pour les sources cochées.'
-                  : busy === 'run'
-                    ? 'Demande en cours…'
-                    : 'Une confirmation est requise avant tout envoi.'}
-              </span>
+          )}
+          {requested && !wrongPeriod && (
+            <div className="ggPreview" role="region" aria-label="Aperçu des demandes" tabIndex={0}>
+              <strong>Aperçu des demandes</strong>
+              <p>
+                {googlePreview({
+                  data,
+                  report,
+                  request,
+                  service: state.credential === 'service',
+                  key: state.apiKey,
+                })}
+              </p>
             </div>
-          </>
-        )}
-      </div>
+          )}
+          <div className="ggActions">
+            {busy === 'run' ? (
+              <button className="ggBtn" onClick={() => send({ action: 'cancel' })}>
+                Arrêter la série
+              </button>
+            ) : (
+              <button className="primary" disabled={!!busy || !!obstacle} onClick={run}>
+                Vérifier et envoyer…
+              </button>
+            )}
+            <span className="ggHint">
+              {busy === 'run'
+                ? 'Demande en cours…'
+                : obstacle || 'Une confirmation est requise avant tout envoi.'}
+            </span>
+          </div>
+        </div>
+      )}
       {!!error && (
         <p role="alert" className="ggError">
           {error}
@@ -397,216 +392,33 @@ function GoogleContent({ data, id, inspect }: Props) {
           ))}
         </div>
       )}
-      {hasData && (
-        <div className="ggStats">
-          <div>
-            <span>Clics</span>
-            <strong>{number(metrics.clicks)}</strong>
-            <small>Search Console</small>
-          </div>
-          <div>
-            <span>Impressions</span>
-            <strong>{number(metrics.impressions)}</strong>
-            <small>{metrics.searchPages} URL rapprochées</small>
-          </div>
-          <div>
-            <span>Sessions max. par URL</span>
-            <strong>{number(metrics.bestSessions?.sessions)}</strong>
-            <small>GA4 · {metrics.gaPages} URL</small>
-          </div>
-          <div>
-            <span>
-              {metrics.slowDesktop && !metrics.slowMobile
-                ? 'Score bureau minimum'
-                : 'Score mobile minimum'}
-            </span>
-            <strong>
-              {number(metrics.slowMobile?.mobile?.score ?? metrics.slowDesktop?.desktop?.score)}
-              <small> / 100</small>
-            </strong>
-            <small>PageSpeed · laboratoire</small>
-          </div>
-        </div>
-      )}
-      <div className="ggTools">
-        <label className="search">
-          <Search size={14} />
-          <input
-            aria-label="Rechercher une URL Google"
-            type="search"
-            placeholder="Rechercher une URL"
-            value={search}
-            onChange={(e) => {
-              setPage(0)
-              setSearch(e.target.value)
-            }}
-          />
-        </label>
-        <span className="ggHint">{format(visible.length)} URL</span>
-        {!demo && (
-          <button
-            className="ggBtn"
-            aria-pressed={filters}
-            onClick={() => {
-              setFilters(!filters)
-              setPage(0)
-            }}
-          >
-            Sélection ({pages.length})
-          </button>
-        )}
-        <button className="ggBtn" aria-pressed={showLab} onClick={() => setShowLab(!showLab)}>
-          <Gauge size={14} />
-          Détail PageSpeed
-        </button>
-        {total > 1 && (
-          <div className="ggActions">
-            <button
-              aria-label="URL précédentes"
-              disabled={!current}
-              onClick={() => setPage(current - 1)}
-            >
-              <ChevronLeft size={16} />
-            </button>
-            {current + 1}/{total}
-            <button
-              aria-label="URL suivantes"
-              disabled={current >= total - 1}
-              onClick={() => setPage(current + 1)}
-            >
-              <ChevronRight size={16} />
-            </button>
-          </div>
-        )}
-      </div>
-      <div className="ggScroll">
-        <table aria-label="Mesures Google par URL">
-          <thead>
-            <tr>
-              <th>Page du crawl</th>
-              <th>HTTP</th>
-              {(Object.keys(columns) as SortKey[]).map((key) => (
-                <th key={key} aria-sort={sort !== key ? 'none' : desc ? 'descending' : 'ascending'}>
-                  <button
-                    onClick={() => {
-                      setPage(0)
-                      setSort(key)
-                      setDesc(sort === key ? !desc : key !== 'position')
-                    }}
-                  >
-                    {columns[key]}
-                    {sort === key && (desc ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}
-                  </button>
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {visible.slice(current * size, (current + 1) * size).map((row) => (
-              <GoogleLine
-                key={row.page}
-                row={row}
-                inspect={inspect}
-                demo={demo}
-                showLab={showLab}
-                checked={pages.includes(row.page)}
-                disabled={
-                  !!busy ||
-                  (!pages.includes(row.page) && pages.length >= 5) ||
-                  !eligiblePage(data.pages[row.page], data.seed)
-                }
-                select={() =>
-                  setPages(
-                    pages.includes(row.page)
-                      ? pages.filter((n) => n !== row.page)
-                      : [...pages, row.page],
-                  )
-                }
-              />
-            ))}
-          </tbody>
-        </table>
-        {!visible.length && <p className="ggMessage">Aucune URL ne correspond à cette sélection.</p>}
-      </div>
+      <GoogleResults
+        {...{ data, report, received, view, setView, inspect, property }}
+        busy={!!busy}
+        picked={demo ? undefined : picked}
+        pick={setPicked}
+        measure={() => {
+          // Relire les statistiques n’apprendrait rien de plus sur ces pages.
+          if (report.gsc) setIncludeSearch(false)
+          if (report.ga4) setIncludeGa(false)
+          unfold()
+          setReached(reached + 1)
+        }}
+      />
       <div className="ggNotes">
         <Coverage name="Search Console" source={report.gsc} />
         <Coverage name="GA4" source={report.ga4} />
         <p>
-          <Info size={13} /> Un tiret indique une mesure absente. La position est une moyenne. Une
-          session peut concerner plusieurs pages. Les scores PageSpeed sont sur 100. Un astérisque
-          indique une URL finale différente.
+          <Info size={13} /> Un tiret indique une mesure absente, un zéro une mesure reçue. La position
+          est une moyenne. Une session peut concerner plusieurs pages. Google tait les requêtes trop
+          rares.
         </p>
         <p>
-          Les exports excluent les paramètres d’URL et les identifiants de propriété. Les chemins
-          restent visibles.
+          Les exports excluent les paramètres d’URL et les identifiants de propriété. Les chemins et les
+          requêtes restent visibles.
         </p>
       </div>
     </div>
-  )
-}
-
-function GoogleLine({
-  row,
-  inspect,
-  demo,
-  showLab,
-  checked,
-  disabled,
-  select,
-}: {
-  row: GoogleRow
-  inspect: Props['inspect']
-  demo: boolean
-  showLab: boolean
-  checked: boolean
-  disabled: boolean
-  select: () => void
-}) {
-  const address = short(row.url)
-  return (
-    <>
-      <tr>
-        <td>
-          <div className="ggUrl">
-            {!demo && (
-              <input
-                type="checkbox"
-                aria-label={'Mesurer ' + address}
-                checked={checked}
-                disabled={disabled}
-                onChange={select}
-              />
-            )}
-            <button
-              aria-label={'Inspecter ' + address}
-              title={row.url}
-              onClick={() => inspect(row.url)}
-            >
-              <span>{address}</span>
-            </button>
-          </div>
-        </td>
-        <td>{row.status ?? '—'}</td>
-        <td>{number(row.clicks)}</td>
-        <td>{number(row.impressions)}</td>
-        <td>{number(row.position)}</td>
-        <td>{number(row.sessions)}</td>
-        <td>
-          <Score lab={row.mobile} />
-        </td>
-        <td>
-          <Score lab={row.desktop} />
-        </td>
-      </tr>
-      {showLab && (row.mobile || row.desktop) && (
-        <tr>
-          <td className="ggLab" colSpan={8}>
-            {row.mobile && <p>Mobile · {labInfo(row.mobile)}</p>}
-            {row.desktop && <p>Bureau · {labInfo(row.desktop)}</p>}
-          </td>
-        </tr>
-      )}
-    </>
   )
 }
 

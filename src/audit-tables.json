@@ -1,4 +1,5 @@
 {
+  "mobileAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Mobile Safari/537.36",
   "anchors": [
     "ici",
     "cliquez ici",
@@ -81,5 +82,17 @@
     "ProfilePage": { "need": ["mainEntity"] },
     "Course": { "need": ["name", "description"] },
     "Dataset": { "need": ["name", "description"] }
+  },
+  "prose": {
+    "inline": "abbr b bdi bdo big cite data del dfn em font i ins mark q s small span strike strong sub sup time tt u wbr",
+    "silent": "a audio button canvas code datalist h1 h2 h3 h4 h5 h6 iframe kbd label legend noembed noframes object option output pre samp select summary textarea var video",
+    "common": {
+      "de": "am an auf aus bei beim das dem den der die ein eine einem einen einer eines er es für ihr ihre im ins ist mit nach sie sind um und unser unsere vom von wie wir zu zum zur über",
+      "en": "an and are as at be been by can could did do does for from had has have he her his how in into is it its me my of our s she so t than that the their them then there these they this those to was we were what when where which who why will with would you your",
+      "es": "al como con del el esta estas este estos las lo los nuestra nuestras nuestro nuestros por que su sus una unas uno unos y",
+      "fr": "a au aux avec ce ces cet cette chez combien comment dans de des dont du elle elles en est et il ils je la le les leur leurs lui ma mes mon ne nos notre nous on ont ou où par pour pourquoi quand que quel quelle quelles quels qui quoi sa se ses son sont sur ta tes ton tous tout toute toutes tu un une vos votre vous à ça",
+      "it": "agli alla alle allo che ci da dagli dai dal dalla dalle dallo degli dei dell della delle dello di fra gli ha hanno il loro negli nei nel nell nella nelle nello sugli sui sul sull sulla sulle sullo tra è",
+      "pt": "ao aos com das do em na nas nos para pela pelo seu sua são uma"
+    }
   }
 }

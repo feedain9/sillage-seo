@@ -23,6 +23,7 @@ const access = set(
   'robots_blocked',
   'search_engine_blocked',
   'search_bot_blocked',
+  'user_bot_blocked',
   'resource_blocked',
   'sitemap_blocked',
   'robots_missing',
@@ -48,13 +49,14 @@ const identity = set(
 const reference = set('canonical_homepage', 'noindex_canonical', 'sitemap_noncanonical')
 const targetReference = set('canonical_chain', 'hreflang_noncanonical')
 
-const html = (p: Page) => !p.error && p.status === 200 && /html/i.test(p.contentType)
+type Seen = Pick<Page, 'error' | 'status' | 'contentType' | 'noindex'>
+const html = (p: Seen) => !p.error && p.status === 200 && /html/i.test(p.contentType)
 
 /**
  * Toutes les pages portent noindex. La directive vise ce serveur, pas une page en particulier.
  * Une page lue seule ne permet pas de le dire.
  */
-export function sealed({ server, pages }: Crawl) {
+export function sealed({ server, pages }: Pick<Crawl, 'server'> & { pages: Seen[] }) {
   if (!server) return false
   const read = pages.filter(html)
   return read.length > 1 && read.every((p) => p.noindex)

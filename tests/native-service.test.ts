@@ -12,6 +12,7 @@ import { compare } from '../src/compare.ts'
 import { demo, demoBefore } from '../src/demo.ts'
 import type { GoogleAudit } from '../src/google-types.ts'
 import { lines } from '../src/lines.ts'
+import { ignore, untouched } from '../src/triage.ts'
 
 const service = new URL('../desktop/native-service.ts', import.meta.url).pathname
 const start = () => spawn(process.execPath, [service], { timeout: 10_000 })
@@ -30,6 +31,45 @@ test('un séparateur de ligne Unicode dans une page ne coupe pas la demande', as
   assert.equal(await text(child.stdout), JSON.stringify({ event: 'result', value }) + '\n')
 })
 
+test('le tri de la fenêtre accompagne chaque demande qui juge un audit', async () => {
+  const [data, previous] = [await demo(), await demoBefore()]
+  const triage = ignore(untouched, { code: 'broken_link' })
+  const quality = { agency: '', client: '', sections: ['seo'], filter: '', priority: 'all', limit: 50 }
+  // Comme Rust, qui répond à ce que le service demande en chemin.
+  async function serve(request: object, reply: unknown = null) {
+    const child = start()
+    child.stdin.write(JSON.stringify(request) + '\n')
+    for await (const line of lines(child.stdout)) {
+      const { event, value } = JSON.parse(line)
+      if (event === 'error') throw new Error(value)
+      if (event === 'result') return value
+      child.stdin.write(JSON.stringify({ value: reply }) + '\n')
+    }
+  }
+  for (const [chosen, expected] of [
+    [undefined, true],
+    [triage, false],
+  ] as const) {
+    const [measure] = await serve({ op: 'measures', args: [[2], chosen] }, data)
+    assert.equal('broken_link' in measure.found, expected)
+    const { parts } = await serve({ op: 'evolution', args: [{ a: 1, b: 2 }, chosen], data, previous })
+    const codes = parts.new.groups.map(({ code }: { code: string }) => code)
+    assert.equal(codes.includes('broken_link'), expected)
+    const options = { ...quality, redact: false }
+    const html = await serve({ op: 'saveReportFile', args: [0, options, 'html', chosen], data })
+    assert.equal(html.includes('Lien vers une erreur HTTP'), expected)
+    // Une visite planifiée reçoit le tri que Rust a lu.
+    const { alert } = await serve({ op: 'outcome', args: [chosen], data, previous })
+    assert.equal(alert.includes('Lien interne en erreur'), expected, alert)
+    const question = [0, 'Qu’est-ce qui a changé ?', 'local', '', '', chosen]
+    const { text } = await serve({ op: 'ask', args: question, data }, { id: 1, data: previous })
+    assert.match(text, expected ? /compte 9 problèmes apparus/ : /compte 8 problèmes apparus/)
+  }
+  // false signale un tri illisible.
+  const strange = { op: 'measures', args: [[2], false] }
+  await assert.rejects(serve(strange, data), /tri de ce site est illisible/)
+})
+
 test('le service s’arrête quand la fenêtre ferme le tube', async () => {
   const child = start()
   child.stdin.end()
@@ -46,8 +86,13 @@ test('Google passe par le tube, sans accès affiché ni envoi avant l’accord',
     status: 200,
     error: '',
     contentType: 'text/html',
+    title: '',
+    h1: [],
+    noindex: false,
+    canonical: '',
+    redirect: '',
   })
-  const data: GoogleAudit = { seed: page('').url, pages: ['', 'guide'].map(page) }
+  const data: GoogleAudit = { seed: page('').url, truncated: false, pages: ['', 'guide'].map(page) }
   // Comme Rust. Un processus par demande, qui répond à ce que le service demande en chemin.
   async function serve(request: object, reply: (event: string, value: any) => unknown) {
     const env = { ...process.env, TMPDIR: folder }
@@ -79,9 +124,12 @@ test('Google passe par le tube, sans accès affiché ni envoi avant l’accord',
   assert.doesNotMatch(JSON.stringify(imported.state), /PRIVATE KEY|gserviceaccount/)
 
   const session = { access: imported.access, report: imported.state.report }
-  const request = { start: '2026-11-01', end: '2026-11-28', gsc: '', ga4: '123456789', device: 'both' }
-  const run = (pages: number[], reply: Parameters<typeof serve>[1]) =>
-    google({ action: 'run', request: { ...request, pages } }, session, reply)
+  const period = { start: '2026-11-01', end: '2026-11-28' }
+  const search = { gsc: '', stats: false, inspect: [] }
+  const run = (speed: number[], reply: Parameters<typeof serve>[1]) => {
+    const request = { ...period, ...search, ga4: '123456789', speed, device: 'both' }
+    return google({ action: 'run', request }, session, reply)
+  }
   const refused = await run([], (event, detail) => {
     assert.equal(event, 'confirm')
     assert.match(detail, /GA4 · Propriété 123456789/)
@@ -97,7 +145,10 @@ test('Google passe par le tube, sans accès affiché ni envoi avant l’accord',
   const measured = await run([], () => ({ value: true }))
   assert.equal(measured.state.message, 'Mesures reçues.')
   assert.equal(measured.state.report.rows[1].sessions, 65)
-  assert.equal(await sent(), 'OAuth\nGA4 · 123456789\n')
+  const asked = ['pages', 'assistants par page', 'assistants'].map(
+    (name) => 'GA4 · 123456789 · ' + name,
+  )
+  assert.equal(await sent(), ['OAuth', ...asked, ''].join('\n'))
 
   const question = 'Quelles pages ont le plus de sessions GA4 ?'
   const sample = await demo()

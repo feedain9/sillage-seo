@@ -1,7 +1,11 @@
 import { audit, type Filter } from './audit.ts'
 import { partialReasons } from './coverage.ts'
 import { blockedForSearch, geoAudit, geoBots, indexLabels, type GeoRow } from './geo.ts'
+import { scopeNotes } from './scope.ts'
+import { technicalAudit } from './technical-audit.ts'
+import type { AuditCode } from './technical-rules.ts'
 import { sealed, serverNotes } from './technical-server.ts'
+import { designates, untouched, type Triage } from './triage.ts'
 import type { Crawl } from './types.ts'
 
 export const reportSections = {
@@ -87,44 +91,69 @@ function displayUrl(value: string, redact: boolean) {
 }
 
 type Finding = { priority: Priority; label: string; action: string }
-const checks: [Filter, Priority, string, string][] = [
+/** Le dernier nom est le contrôle de l’audit technique qui dit la même chose. */
+const checks: [Filter, Priority, string, string, AuditCode?][] = [
   [
     'broken',
     'high',
     'Erreur HTTP',
     'Corriger la réponse HTTP ou mettre à jour les liens vers cette URL.',
+    'http_4xx',
   ],
   [
     'incoming',
     'high',
     'Lien vers une erreur HTTP',
     'Remplacer chaque lien cassé par sa destination finale.',
+    'broken_link',
   ],
   [
     'failed',
     'high',
     'Lecture incomplète',
     'Contrôler la disponibilité du site, le certificat et les conditions du crawl.',
+    'crawl_failed',
   ],
-  ['title', 'medium', 'Titre absent', 'Rédiger un titre distinct qui résume la page.'],
+  ['title', 'medium', 'Titre absent', 'Rédiger un titre distinct qui résume la page.', 'title_missing'],
   [
     'duplicate',
     'medium',
     'Titre dupliqué',
     'Différencier les titres des pages aux intentions distinctes.',
+    'duplicate_title',
   ],
-  ['h1', 'medium', 'H1 absent', 'Vérifier la présence d’un titre principal dans la version publiée.'],
-  ['description', 'low', 'Description absente', 'Rédiger un résumé pour les pages importantes.'],
+  [
+    'h1',
+    'medium',
+    'H1 absent',
+    'Vérifier la présence d’un titre principal dans la version publiée.',
+    'h1_missing',
+  ],
+  [
+    'description',
+    'low',
+    'Description absente',
+    'Rédiger un résumé pour les pages importantes.',
+    'description_missing',
+  ],
   [
     'canonical',
     'low',
     'Canonique absente',
     'Vérifier si d’autres adresses donnent accès à ce contenu.',
+    'canonical_missing',
   ],
-  ['noindex', 'low', 'Noindex', 'Confirmer que la directive noindex est intentionnelle.'],
-  ['robots', 'low', 'Refus à SillageBot', 'Vérifier le périmètre autorisé dans robots.txt.'],
+  ['noindex', 'low', 'Noindex', 'Confirmer que la directive noindex est intentionnelle.', 'noindex'],
+  [
+    'robots',
+    'low',
+    'Refus à SillageBot',
+    'Vérifier le périmètre autorisé dans robots.txt.',
+    'robots_blocked',
+  ],
   ['redirects', 'low', 'Redirection', 'Contrôler la destination finale de la redirection.'],
 ]
+const levels = { error: 'high', warning: 'medium', notice: 'low' } as const
 const rank = { high: 0, medium: 1, low: 2, info: 3 }
 type Row = {
   position: number
@@ -157,8 +186,16 @@ function geoDetail(row: GeoRow) {
   return text.join(' · ')
 }
 
-// The preview and both exports share the same scopes, priority ordering and row cap.
-export function reportModel(data: Crawl, options: ReportOptions) {
+/**
+ * The preview and both exports share the same scopes, priority ordering and row cap. Ce que la personne
+ * ignore n’y figure pas, et ses propres contrôles s’y ajoutent.
+ */
+export function reportModel(
+  data: Crawl,
+  options: ReportOptions,
+  triage: Triage = untouched,
+  audited = () => technicalAudit(data, triage),
+) {
   validateReportOptions(options)
   const show = (s: Section) => options.sections.includes(s)
   const query = options.filter.trim().toLowerCase()
@@ -175,8 +212,31 @@ export function reportModel(data: Crawl, options: ReportOptions) {
   const actionsOnly = show('actions') && !show('seo') && !show('geo')
   const geo = show('geo') || actionsOnly ? geoAudit(scope) : null
   const findings = new Map<string, Finding[]>()
-  function add(url: string, priority: Priority, label: string, action: string) {
-    if (options.priority !== 'all' && priority !== options.priority) return
+  const report = triage.ignored.length || triage.rules.length ? audited() : undefined
+  const skips = designates(triage.ignored, new URL(data.seed).origin)
+  const pairs = (rows: { code: string; url: string }[] = []) =>
+    new Set(rows.map(({ code, url }) => code + ' ' + url))
+  const [found, dropped] = [pairs(report?.findings), pairs(report?.ignored)]
+  const kept = new Set(scope.pages.map((page) => page.url))
+  let ignored = 0
+  /** Écarté avec son contrôle, sa page ou son dossier, ou preuve par preuve jusqu’à la dernière. */
+  function skipped(url: string, code: AuditCode | '') {
+    const pair = code + ' ' + url
+    return !!skips?.({ code, url }) || (dropped.has(pair) && !found.has(pair))
+  }
+  const wanted = (priority: Priority) => options.priority === 'all' || priority === options.priority
+  function aside(url: string, priority: Priority) {
+    if (wanted(priority) && kept.has(url)) ignored++
+  }
+  function add(
+    url: string,
+    priority: Priority,
+    label: string,
+    action: string,
+    code: AuditCode | '' = '',
+  ) {
+    if (skipped(url, code)) return aside(url, priority)
+    if (!wanted(priority)) return
     const list = findings.get(url) ?? []
     list.push({ priority, label, action })
     findings.set(url, list)
@@ -185,9 +245,19 @@ export function reportModel(data: Crawl, options: ReportOptions) {
     const groups = audit(data).groups
     // Une directive posée sur tout un serveur ne concerne aucune page en particulier.
     const excluded = sealed(data)
-    for (const [key, priority, label, action] of checks)
-      if (key !== 'noindex' || !excluded)
-        for (const page of groups[key]) add(page.url, priority, label, action)
+    for (const [key, priority, label, action, code] of checks) {
+      if (key === 'noindex' && excluded) continue
+      for (const { url, status } of groups[key]) {
+        const failed = key === 'broken' && (status ?? 0) >= 500
+        add(url, priority, label, action, failed ? 'http_5xx' : code)
+      }
+    }
+    for (const { code } of triage.rules) {
+      const { severity, title, fix } = report!.rules[code]
+      const priority = levels[severity]
+      for (const row of report!.findings) if (row.code === code) add(row.url, priority, title, fix)
+      for (const row of report!.ignored) if (row.code === code) aside(row.url, priority)
+    }
   }
   for (const row of geo?.rows ?? []) {
     if (row.document?.invalidJson)
@@ -196,6 +266,7 @@ export function reportModel(data: Crawl, options: ReportOptions) {
         'medium',
         'Syntaxe JSON-LD incorrecte',
         'Corriger les erreurs JSON puis vérifier le balisage avec le contenu visible.',
+        'jsonld_invalid',
       )
     if (row.document?.limited)
       add(
@@ -210,6 +281,7 @@ export function reportModel(data: Crawl, options: ReportOptions) {
         'low',
         'Accès de recherche IA restreint',
         'Confirmer les refus de recherche IA avant de modifier robots.txt.',
+        'search_bot_blocked',
       )
     if (row.index === 'canonical')
       add(
@@ -249,6 +321,7 @@ export function reportModel(data: Crawl, options: ReportOptions) {
       ? reportPriorities.all
       : 'Priorité ' + reportPriorities[options.priority].toLowerCase(),
     options.redact ? 'Paramètres masqués' : 'Paramètres conservés',
+    ...(ignored ? ['Constats ignorés · ' + ignored] : []),
   ]
   return {
     agency: options.agency.trim() || 'Sillage',
@@ -263,14 +336,14 @@ export function reportModel(data: Crawl, options: ReportOptions) {
       : 'Date inconnue',
     rules: data.rulesVersion ?? 'inconnues',
     mode:
-      data.javascript === undefined
+      (data.javascript === undefined
         ? 'Rendu inconnu'
         : data.javascript
           ? 'Rendu JavaScript demandé'
-          : 'HTML initial',
+          : 'HTML initial') + (data.mobile ? ' · Version mobile' : ''),
     scope: scope.pages.length + ' URL sur ' + data.pages.length + ' · ' + filters.join(' · '),
     coverage,
-    server: serverNotes(data).join(' '),
+    notes: [...scopeNotes({ scope: data.scope }, options.redact), ...serverNotes(data)].join(' '),
     summary: show('summary')
       ? ([
           ['URL retenues', scope.pages.length],
@@ -301,6 +374,7 @@ function escape(value: string | number) {
     .replaceAll("'", '&#39;')
 }
 
+// À l’impression, les lignes d’un tableau sont des blocs. WebKit couperait sinon une ligne entre deux pages.
 const sheet = `
 @page{size:A4;margin:16mm}
 *{box-sizing:border-box}
@@ -312,18 +386,18 @@ small,.muted{color:#605d57;font-size:.9em}
 .metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px}
 .metrics p{padding:10px 12px;border:1px solid #d6d5cf;border-radius:8px;font-size:.9em}
 .metrics strong{display:block;color:#26251e;font-size:1.7em;font-weight:550}
-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:.94em}
+table{width:100%;margin-bottom:10px;border-collapse:collapse;table-layout:fixed;font-size:.94em}
 th,td{text-align:left;padding:9px 5px;border-bottom:1px solid #e6e5e0;vertical-align:top}
 th{font-size:.9em;background:#ebeae5}tr,li,.metrics{break-inside:avoid}
 td p:last-child{margin:0}ul{padding-left:18px;margin:6px 0}
 .high{color:#ac1c40}.medium{color:#824d04}.low{color:#096348}.info{color:#605d57}
 footer{margin-top:24px;padding-top:12px;border-top:1px solid #d6d5cf;font-size:.86em;color:#605d57}
 @media(max-width:600px){body{font-size:13px}.metrics{grid-template-columns:1fr 1fr}}
-@media print{body{padding:0;font-size:10pt}thead{display:table-header-group}}
+@media print{body{padding:0;font-size:10pt}table,thead,tbody{display:block}tr{display:flex}th,td{flex:1 1 0;min-width:0}}
 `
 
-export function reportHtml(data: Crawl, options: ReportOptions): string {
-  const model = reportModel(data, options)
+export function reportHtml(data: Crawl, options: ReportOptions, triage?: Triage): string {
+  const model = reportModel(data, options, triage)
   const { geo } = model
   const stat = geo?.summary
   const client = model.client ? ' · ' + escape(model.client) : ''
@@ -345,7 +419,7 @@ export function reportHtml(data: Crawl, options: ReportOptions): string {
     .map(
       (row) => `<tr>
    <td><strong class="${row.priority}">${row.priority === 'info' ? 'Observation' : reportPriorities[row.priority]}</strong><br>${escape(row.url)}<br><small>${row.status === null ? 'Sans statut HTTP' : 'HTTP ' + escape(row.status)}</small></td>
-   <td>${row.labels.length ? `<p>${row.labels.join(' · ')}</p>` : model.showSeo ? '<p>Aucun constat priorisé</p>' : ''}
+   <td>${row.labels.length ? `<p>${escape(row.labels.join(' · '))}</p>` : model.showSeo ? '<p>Aucun constat priorisé</p>' : ''}
    ${row.detail ? '<p class="muted">' + escape(row.detail) + '</p>' : ''}
    ${row.actions.length ? '<ul>' + row.actions.map((a) => '<li>' + escape(a) + '</li>').join('') + '</ul>' : ''}</td></tr>`,
     )
@@ -357,7 +431,7 @@ export function reportHtml(data: Crawl, options: ReportOptions): string {
 <title>Rapport d’audit${client} · ${escape(model.agency)}</title><style>${sheet}</style></head>
 <body><header><p class="kicker">${escape(model.agency)}</p><h1>Rapport d’audit${client}</h1>
 <p>${escape(model.site)}</p><p class="muted">${escape(model.created)} · Règles ${escape(model.rules)} · ${model.mode}</p>
-<strong>${escape(model.coverage)}</strong><p>${escape(model.scope)}</p>${model.server ? `<p>${escape(model.server)}</p>` : ''}</header>
+<strong>${escape(model.coverage)}</strong><p>${escape(model.scope)}</p>${model.notes ? `<p>${escape(model.notes)}</p>` : ''}</header>
 ${model.summary ? `<h2>Synthèse</h2><div class="metrics">${model.summary.map(([k, n]) => `<p><strong>${n}</strong>${k}</p>`).join('')}</div>` : ''}
 ${geoSummary}
 ${model.showRows ? `<p class="muted">La priorité filtre les constats et les actions. Les totaux de synthèse et GEO portent sur le périmètre URL.</p>` : ''}

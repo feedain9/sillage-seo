@@ -1,5 +1,6 @@
 //! Single-origin HTTP transport. The crawler owns robots, pacing and redirects.
 //! Une visite reste sur le réseau de son départ, même si un nom change de réponse DNS.
+use crate::html::TABLES;
 use flate2::bufread::GzDecoder;
 use reqwest::{
     dns::{Addrs, Name, Resolve, Resolving},
@@ -12,7 +13,8 @@ use std::collections::BTreeMap;
 use std::error::Error as _;
 use std::future::Future;
 use std::io::{self, Read};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use tokio::runtime::{Builder, Runtime};
 use url::{Host, Origin, Url};
@@ -30,6 +32,15 @@ pub(crate) const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_URL: usize = 4096;
 pub(crate) const INVALID: &str = "Une URL HTTP ou HTTPS sans identifiants est requise.";
 const PRIVATE: &str = "Seules les adresses publiques sont autorisées.";
+const AGENT: &str = "SillageBot/0.5";
+/// Celui d’un téléphone, comme le robot mobile de Google. Il annonce aussi Sillage.
+pub(crate) static MOBILE_AGENT: LazyLock<String> =
+    LazyLock::new(|| format!("{} (compatible; {AGENT})", TABLES.mobile_agent));
+/// Textes de macOS pour un nom qui n’existe pas. std ne donne pas le code de l’erreur.
+const UNKNOWN_NAME: [&str; 2] = [
+    "nodename nor servname provided",
+    "No address associated with nodename",
+];
 const KEPT: [&str; 7] = [
     "content-type",
     "location",
@@ -68,6 +79,8 @@ pub enum Kind<'a> {
     Sitemap,
     /// Image, feuille de style ou script. Seuls les en-têtes sont lus.
     File,
+    /// Lien vers un autre site. Seuls son statut et sa redirection sont lus.
+    Link,
 }
 
 impl Kind<'_> {
@@ -79,6 +92,7 @@ impl Kind<'_> {
             Kind::Script(_) => Kind::Script(&[]),
             Kind::Sitemap => Kind::Sitemap,
             Kind::File => Kind::File,
+            Kind::Link => Kind::Link,
         }
     }
 }
@@ -103,6 +117,8 @@ pub struct Reply {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Error {
     Fetch,
+    /// Nom introuvable. Le site n’existe plus, ou ce Mac est hors ligne.
+    Dns,
     Tls,
     Body,
     /// Plafond de lecture atteint. Le document existe, mais sa fin reste inconnue.
@@ -110,6 +126,8 @@ pub enum Error {
     Cancelled,
     /// Le serveur de la personne a répondu, puis a disparu.
     Gone,
+    /// Le site demande un mot de passe.
+    Locked,
 }
 
 /// Échec d’un seul essai.
@@ -117,7 +135,7 @@ pub enum Error {
 enum Failure {
     /// Connexion refusée ou coupée, ou nom introuvable. Derrière Docker, un serveur arrêté accepte
     /// la connexion, puis la coupe.
-    Silent,
+    Silent(Error),
     Final(Error),
 }
 
@@ -304,7 +322,7 @@ impl Resolve for Dns {
     }
 }
 
-fn client_builder(network: Network) -> ClientBuilder {
+fn client_builder(network: Network, agent: &str) -> ClientBuilder {
     // Le trafic local ne quitte pas l’ordinateur. Son certificat est presque toujours auto-signé.
     let local = network == Network::Local;
     Client::builder()
@@ -317,13 +335,23 @@ fn client_builder(network: Network) -> ClientBuilder {
         .retry(reqwest::retry::never())
         .pool_max_idle_per_host(0)
         .http1_only()
-        .user_agent("SillageBot/0.5")
+        .user_agent(agent)
         // Read wire bytes under the same limit even if a different crate
         // enables automatic decompression via Cargo feature unification.
         .no_gzip()
         .no_brotli()
         .no_deflate()
         .no_zstd()
+}
+
+fn build(builder: ClientBuilder) -> Result<Client, String> {
+    let client = builder.build();
+    client.map_err(|_| "Impossible d’initialiser le client HTTPS.".into())
+}
+
+fn unknown_name(error: &io::Error) -> bool {
+    let text = error.to_string();
+    UNKNOWN_NAME.iter().any(|message| text.contains(message))
 }
 
 fn transport_error(error: reqwest::Error) -> Failure {
@@ -337,13 +365,16 @@ fn transport_error(error: reqwest::Error) -> Failure {
         if io.is_some_and(|io| io.kind() == io::ErrorKind::PermissionDenied) {
             return Error::Fetch.into();
         }
+        if io.is_some_and(unknown_name) {
+            return Failure::Silent(Error::Dns);
+        }
         // std::io::Error::source skips the wrapped error itself.
         cause = match io.and_then(io::Error::get_ref) {
             Some(inner) => Some(inner),
             None => err.source(),
         };
     }
-    Failure::Silent
+    Failure::Silent(Error::Fetch)
 }
 
 fn header(headers: &HeaderMap, name: &str) -> String {
@@ -374,11 +405,17 @@ async fn measure(mut response: Response) -> String {
     }
 }
 
-async fn fetch(client: &Client, url: &Url, kind: Kind<'_>, limit: usize) -> Result<Reply, Failure> {
+async fn fetch(
+    client: &Client,
+    url: &Url,
+    kind: Kind<'_>,
+    limit: usize,
+    login: Option<&Login>,
+) -> Result<Reply, Failure> {
     let gzip = match kind {
         Kind::Html | Kind::File => true,
         Kind::Sitemap => !url.path().to_ascii_lowercase().ends_with(".gz"),
-        Kind::Resource | Kind::Script(_) => false,
+        Kind::Resource | Kind::Script(_) | Kind::Link => false,
     };
     let accept = if gzip { "gzip, identity" } else { "identity" };
     let mut request = client.get(url.clone()).header(ACCEPT_ENCODING, accept);
@@ -387,12 +424,15 @@ async fn fetch(client: &Client, url: &Url, kind: Kind<'_>, limit: usize) -> Resu
             request = request.header(name, value);
         }
     }
+    if let Some((name, password)) = login {
+        request = request.basic_auth(name, Some(password));
+    }
     let start = Instant::now();
     let mut response = request.send().await.map_err(transport_error)?;
-    let kept: &[&str] = if kind == Kind::File {
-        &KEPT_FOR_FILES
-    } else {
-        &KEPT
+    let kept: &[&str] = match kind {
+        Kind::File => &KEPT_FOR_FILES,
+        Kind::Link => &["location"],
+        _ => &KEPT,
     };
     let mut reply = Reply {
         status: response.status().as_u16(),
@@ -403,6 +443,9 @@ async fn fetch(client: &Client, url: &Url, kind: Kind<'_>, limit: usize) -> Resu
         body: Vec::new(),
         ms: Some((start.elapsed().as_secs_f64() * 1000.0).round() as u64),
     };
+    if kind == Kind::Link {
+        return Ok(reply);
+    }
     if kind == Kind::File {
         if response.status().is_success() && reply.headers["content-length"].is_empty() {
             let size = measure(response).await;
@@ -492,6 +535,23 @@ impl Drop for Waits {
     }
 }
 
+/// Le Mac a une route vers Internet. Ces adresses, réservées aux documentations, ne reçoivent aucun
+/// paquet : connect() ne fait ici que chercher la route.
+pub fn online() -> bool {
+    let routes = [("0.0.0.0:0", "192.0.2.1:9"), ("[::]:0", "[2001:db8::1]:9")];
+    let reaches = |(from, to)| UdpSocket::bind(from).and_then(|socket| socket.connect(to));
+    routes.into_iter().any(|route| reaches(route).is_ok())
+}
+
+/// Le nom de ce site mène quelque part. Rien ne lui est envoyé.
+pub fn resolves(seed: &str) -> bool {
+    match Url::parse(seed).ok().as_ref().and_then(Url::host) {
+        Some(Host::Domain(name)) => lookup(name, &|| false).is_ok_and(|found| !found.is_empty()),
+        Some(_) => true,
+        None => false,
+    }
+}
+
 /// Réponses DNS d’un nom, sans aucune connexion.
 pub(crate) fn lookup(host: &str, cancelled: &dyn Fn() -> bool) -> Result<Vec<SocketAddr>, Error> {
     let waits = Waits::new().map_err(|_| Error::Fetch)?;
@@ -501,10 +561,24 @@ pub(crate) fn lookup(host: &str, cancelled: &dyn Fn() -> bool) -> Result<Vec<Soc
     })
 }
 
+/// Identifiant et mot de passe d’un site protégé.
+type Login = (String, String);
+
+/// Comment une visite se présente au site.
+#[derive(Clone, Copy, Default)]
+pub struct Identity<'a> {
+    /// Agent d’un téléphone.
+    pub mobile: bool,
+    /// identifiant:mot de passe. Il n’est écrit nulle part.
+    pub login: Option<&'a str>,
+}
+
 pub struct Http {
     origin: Origin,
     network: Network,
     client: Client,
+    /// Il ne part que vers cette origine.
+    login: Option<Login>,
     deadline: Duration,
     waits: Waits,
     /// Attente d’un serveur de la personne. Absente pour un site ou une préproduction en ligne.
@@ -515,21 +589,27 @@ pub struct Http {
 
 impl Http {
     /// Une seule origine, contactée sur ce réseau et sur aucun autre.
-    pub fn new(url: &Url, network: Network) -> Result<Self, String> {
+    pub fn new(url: &Url, network: Network, identity: Identity) -> Result<Self, String> {
         if !on_network(url, network) {
             return Err(PRIVATE.into());
         }
-        Self::build(url, network, client_builder(network))
+        let agent = if identity.mobile {
+            MOBILE_AGENT.as_str()
+        } else {
+            AGENT
+        };
+        let mut http = Self::build(url, network, client_builder(network, agent))?;
+        let login = identity.login.and_then(|login| login.split_once(':'));
+        http.login = login.map(|(name, password)| (name.into(), password.into()));
+        Ok(http)
     }
 
     fn build(url: &Url, network: Network, builder: ClientBuilder) -> Result<Self, String> {
-        let client = builder
-            .build()
-            .map_err(|_| "Impossible d’initialiser le client HTTPS.")?;
         Ok(Self {
             origin: url.origin(),
             network,
-            client,
+            client: build(builder)?,
+            login: None,
             deadline: match network {
                 Network::Local => LOCAL_DEADLINE,
                 _ => DEADLINE,
@@ -552,7 +632,7 @@ impl Http {
         // qui coupe sa propre connexion, ou qui fait tomber le serveur à chaque essai, échoue seule.
         for _ in 1..MAX_TRIES {
             match self.attempt(url, kind, cancelled) {
-                Err(Failure::Silent) if self.returns(cancelled)? => {}
+                Err(Failure::Silent(_)) if self.returns(cancelled)? => {}
                 answer => return self.keep(url, kind, answer),
             }
         }
@@ -565,7 +645,8 @@ impl Http {
         kind: Kind,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Reply, Failure> {
-        let work = fetch(&self.client, url, kind, size_limit(kind, self.network));
+        let limit = size_limit(kind, self.network);
+        let work = fetch(&self.client, url, kind, limit, self.login.as_ref());
         self.waits.run(self.deadline, cancelled, work)
     }
 
@@ -575,7 +656,7 @@ impl Http {
                 self.known.replace(Some((url.clone(), kind.bare())));
                 Ok(reply)
             }
-            Err(Failure::Silent) => Err(Error::Fetch),
+            Err(Failure::Silent(_)) => Err(Error::Fetch),
             Err(Failure::Final(error)) => Err(error),
         }
     }
@@ -586,7 +667,7 @@ impl Http {
         let end = Instant::now() + wait;
         loop {
             match self.attempt(url, kind, cancelled) {
-                Err(Failure::Silent) if Instant::now() < end => self.pause(cancelled)?,
+                Err(Failure::Silent(_)) if Instant::now() < end => self.pause(cancelled)?,
                 answer => return answer,
             }
         }
@@ -609,11 +690,57 @@ impl Http {
         loop {
             match self.attempt(url, *kind, cancelled) {
                 Err(Failure::Final(Error::Cancelled)) => return Err(Error::Cancelled),
-                Err(Failure::Silent) if Instant::now() >= end => return Err(Error::Gone),
-                Err(Failure::Silent) => {}
+                Err(Failure::Silent(_)) if Instant::now() >= end => return Err(Error::Gone),
+                Err(Failure::Silent(_)) => {}
                 _ => return Ok(true),
             }
             self.pause(cancelled)?;
+        }
+    }
+}
+
+/// Les autres sites, sur Internet seulement. Aucun identifiant ne part vers eux.
+pub(crate) struct Web {
+    client: Client,
+    waits: Waits,
+}
+
+impl Web {
+    pub(crate) fn new() -> Result<Self, String> {
+        Ok(Self {
+            client: build(client_builder(Network::Public, AGENT))?,
+            waits: Waits::new()?,
+        })
+    }
+
+    pub(crate) fn get(
+        &self,
+        url: &Url,
+        kind: Kind,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Reply, Error> {
+        if !on_network(url, Network::Public) || !well_formed(url) {
+            return Err(Error::Fetch);
+        }
+        let limit = size_limit(kind, Network::Public);
+        let work = fetch(&self.client, url, kind, limit, None);
+        self.waits
+            .run(DEADLINE, cancelled, work)
+            .map_err(|failure| match failure {
+                Failure::Silent(error) | Failure::Final(error) => error,
+            })
+    }
+
+    /// Des noms d’essai menés à des serveurs de cet ordinateur.
+    #[cfg(test)]
+    pub(crate) fn resolved(names: &[(&str, SocketAddr)]) -> Self {
+        let builder = names.iter().fold(
+            client_builder(Network::Public, AGENT),
+            |builder, (name, address)| builder.resolve(name, *address),
+        );
+        Self {
+            client: build(builder).unwrap(),
+            waits: Waits::new().unwrap(),
         }
     }
 }
@@ -764,7 +891,8 @@ mod tests {
             ("http://10.0.0.5", Network::Local),
             ("http://169.254.169.254", Network::Private),
         ] {
-            assert!(Http::new(&Url::parse(url).unwrap(), network).is_err());
+            let url = Url::parse(url).unwrap();
+            assert!(Http::new(&url, network, Identity::default()).is_err());
         }
     }
 
@@ -784,7 +912,7 @@ mod tests {
                 host.unwrap()
             });
             let url = Url::parse(&format!("http://dev.localhost:{port}/")).unwrap();
-            let client = Http::new(&url, Network::Local).unwrap();
+            let client = Http::new(&url, Network::Local, Identity::default()).unwrap();
             assert_eq!(client.get(&url, Kind::Html, &|| false).unwrap().body, b"ok");
             let host = server.join().unwrap();
             assert!(host.ends_with(&format!("dev.localhost:{port}")), "{host}");
@@ -806,7 +934,7 @@ mod tests {
         let mut listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let url = Url::parse(&format!("http://{address}/")).unwrap();
-        let mut client = Http::new(&url, Network::Local).unwrap();
+        let mut client = Http::new(&url, Network::Local, Identity::default()).unwrap();
         client.restart = Some(Duration::from_millis(1500));
         let server = thread::spawn(move || {
             for step in steps {
@@ -915,7 +1043,7 @@ mod tests {
     #[test]
     fn rejects_scope_changes_even_with_an_existing_client() {
         let site = start_url("https://exemple.test").unwrap();
-        let client = Http::new(&site, Network::Public).unwrap();
+        let client = Http::new(&site, Network::Public, Identity::default()).unwrap();
         for other in [
             "http://exemple.test/",
             "https://exemple.test:8443/",
@@ -941,8 +1069,8 @@ mod tests {
     // HTTP exchange to test request headers and the wire-byte limits.
     fn local(path: &str) -> (TcpListener, Http, Url) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let builder =
-            client_builder(Network::Public).resolve("fixture.test", listener.local_addr().unwrap());
+        let builder = client_builder(Network::Public, AGENT)
+            .resolve("fixture.test", listener.local_addr().unwrap());
         let url = start_url(path).unwrap();
         let client = Http::build(&url, Network::Public, builder).unwrap();
         (listener, client, url)
@@ -1018,6 +1146,98 @@ mod tests {
         assert!(response.ms.is_some_and(|ms| ms < 5_000));
         assert!(!response.headers.contains_key("set-cookie"));
         assert_eq!(response.body, b"<title>Orme</title>");
+    }
+
+    #[test]
+    fn a_phone_and_a_password_only_change_the_request_that_needs_them() {
+        let headers = |identity: Identity| {
+            let (listener, _, url) = local("http://fixture.test/");
+            let mut client = Http::new(&url, Network::Public, identity).unwrap();
+            let agent = if identity.mobile {
+                &*MOBILE_AGENT
+            } else {
+                AGENT
+            };
+            client.client = client_builder(Network::Public, agent)
+                .resolve("fixture.test", listener.local_addr().unwrap())
+                .build()
+                .unwrap();
+            let socket = thread::spawn(move || {
+                let mut stream = accept(&listener);
+                let lines = BufReader::new(&stream).lines().map(Result::unwrap);
+                let head: Vec<_> = lines.take_while(|line| !line.is_empty()).collect();
+                stream
+                    .write_all(b"HTTP/1.1 204 Vide\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+                head
+            });
+            client.get(&url, Kind::Html, &|| false).unwrap();
+            let head = socket.join().unwrap();
+            move |name: &str| {
+                head.iter().find_map(|line| {
+                    let (found, value) = line.split_once(": ")?;
+                    found.eq_ignore_ascii_case(name).then(|| value.to_owned())
+                })
+            }
+        };
+        let plain = headers(Identity::default());
+        assert_eq!(plain("user-agent").unwrap(), "SillageBot/0.5");
+        assert_eq!(plain("authorization"), None);
+        let phone = headers(Identity {
+            mobile: true,
+            login: Some("été:mot de:passe"),
+        });
+        let agent = phone("user-agent").unwrap();
+        assert!(agent.starts_with("Mozilla/5.0 (Linux; Android "), "{agent}");
+        assert!(agent.ends_with(" (compatible; SillageBot/0.5)"), "{agent}");
+        // été:mot de:passe en UTF-8, comme Buffer.from dans src/transport.ts.
+        let expected = "Basic w6l0w6k6bW90IGRlOnBhc3Nl";
+        assert_eq!(phone("authorization").unwrap(), expected);
+    }
+
+    #[test]
+    fn a_link_gives_its_status_and_destination_without_its_body() {
+        let header =
+            "302 Found\r\nLocation: /ailleurs\r\nContent-Type: text/html\r\nSet-Cookie: a=b";
+        let (response, request) = exchange("lien", Kind::Link, header, vec![b' '; 40]);
+        let response = response.unwrap();
+        assert_eq!((response.status, response.body.len()), (302, 0));
+        let kept = BTreeMap::from([("location".to_owned(), "/ailleurs".to_owned())]);
+        assert_eq!(response.headers, kept);
+        assert!(request.contains("accept-encoding: identity"));
+        // Une réponse sans fin n’est pas attendue.
+        let endless = "200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 90000000";
+        let started = Instant::now();
+        let response = exchange("video", Kind::Link, endless, vec![0; 1000]).0;
+        assert_eq!(response.unwrap().status, 200);
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn an_unknown_name_is_told_apart_from_a_silent_server() {
+        // Le système refuse lui-même une partie de plus de 63 caractères. Rien ne part sur le réseau.
+        let name = format!("{}.example", "a".repeat(64));
+        let error = std::net::ToSocketAddrs::to_socket_addrs(&(name.as_str(), 80)).unwrap_err();
+        assert!(unknown_name(&error), "{error}");
+        let web = Web::new().unwrap();
+        let url = Url::parse(&format!("http://{name}/")).unwrap();
+        let answer = web.get(&url, Kind::Link, &|| false);
+        assert_eq!(answer.unwrap_err(), Error::Dns);
+        // Pendant la visite du site, ce nom reste une panne ordinaire.
+        let own = Http::new(&url, Network::Public, Identity::default()).unwrap();
+        let answer = own.get(&url, Kind::Html, &|| false);
+        assert_eq!(answer.unwrap_err(), Error::Fetch);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let web = Web::resolved(&[("ferme.example", listener.local_addr().unwrap())]);
+        drop(listener);
+        let closed = Url::parse("http://ferme.example/").unwrap();
+        let answer = web.get(&closed, Kind::Link, &|| false);
+        assert_eq!(answer.unwrap_err(), Error::Fetch);
+        for private in ["http://127.0.0.1/", "http://10.0.0.1/", "ftp://a.example/"] {
+            let answer = web.get(&Url::parse(private).unwrap(), Kind::Link, &|| panic!());
+            assert_eq!(answer.unwrap_err(), Error::Fetch, "{private}");
+        }
     }
 
     #[test]
@@ -1176,6 +1396,7 @@ mod tests {
             "/absent".as_ref(),
             None,
             Some(&args),
+            None,
             &|| false,
             &mut |_, _| {},
             &mut |url, kind| client.get(url, kind, &|| false),

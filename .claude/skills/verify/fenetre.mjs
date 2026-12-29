@@ -16,10 +16,11 @@ import { parseArgs } from 'node:util'
 import { connect } from './client.mjs'
 import { commands, startSite } from './site.mjs'
 
-const help = `cliquer <nom exact, ou css=sélecteur>     écrire <champ> = <valeur>
+const help = `cliquer <nom exact, ou css=sélecteur>     écrire <champ> = <valeur>, où \\n passe à la ligne
 choisir <liste> = <option>                touche <Entrée, Échap, Tab, Meta+l…>
 attendre <texte nouveau depuis la dernière action, 25 s au plus>
 voir <texte affiché>                      absent <texte à faire disparaître>
+copié <texte de la dernière copie>        le vrai presse-papiers ne change pas
       un texte peut s’écrire re=expression régulière
 site <commande de site.mjs>               photo <nom>
 demandes [n]          ce que le site a reçu depuis la dernière fois. Plus de n chemins déjà demandés
@@ -39,7 +40,7 @@ const steps = readFileSync(0, 'utf8')
   .split('\n')
   .map((line) => line.trim())
   .filter((line) => line && !line.startsWith('#'))
-if (!steps.some((step) => /^(?:attendre|voir|absent|photo) /.test(step))) {
+if (!steps.some((step) => /^(?:attendre|voir|absent|copié|photo) /.test(step))) {
   console.error('Ce scénario ne vérifie rien.\n' + help)
   process.exit(2)
 }
@@ -69,6 +70,7 @@ let received = 0
 let view
 let before = ''
 let seen = ''
+let copied = ''
 
 async function screen() {
   const text = clean(await view.text())
@@ -113,6 +115,10 @@ const verbs = {
     await until((text) => !has(text, value), 25_000, 'Texte toujours affiché.')
     if (!known) return 'jamais affiché pendant ce scénario'
   },
+  copié(value) {
+    if (!has(clean(copied), value))
+      throw new Error(copied ? 'Absent de la dernière copie.\n' + copied : 'Rien n’a été copié.')
+  },
   async photo(value) {
     const path = await view.photo(join(shots, value + '.png'))
     const wide = await view.overflowing()
@@ -139,7 +145,7 @@ const verbs = {
 }
 const actions = {
   cliquer: (value) => view.click(value),
-  écrire: (value) => view.fill(...pair(value)),
+  écrire: (value) => view.fill(...pair(value).map((text) => text.replaceAll('\\n', '\n'))),
   choisir: (value) => view.choose(...pair(value)),
   touche: (value) => view.press({ Entrée: 'Enter', Échap: 'Escape' }[value] ?? value),
   taille: (value) => view.resize(...value.split('x').map(Number)),
@@ -162,7 +168,7 @@ const actions = {
       return [`${pages} URL`, audit, notice].filter(Boolean).join(' · ')
     } finally {
       await client.close()
-      // La personne revient à Sillage. Cachée, la fenêtre d’essai ne relit pas l’historique seule.
+      // La personne revient à Sillage, qui relit l’historique sans attendre cinq secondes.
       await view.focus()
     }
   },
@@ -202,6 +208,7 @@ try {
     else throw new Error('Étape inconnue.\n' + help)
     console.log('✓ ' + current + (note ? `   (${note})` : ''))
     for (const line of await view.events()) console.log('  ' + line)
+    for (copied of await view.copies()) console.log('  copié · ' + short(clean(copied)))
   }
   current = 'fermeture'
   await leave()

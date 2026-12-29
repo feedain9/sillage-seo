@@ -15,7 +15,7 @@
     "build": "node tooling/build.mjs",
     "start": "npm run build && env -u ELECTRON_RUN_AS_NODE electron dist/app",
     "package:mac": "npm run check && npm run build && node tooling/package.mjs",
-    "test:desktop": "npm run build && env -u ELECTRON_RUN_AS_NODE node tooling/smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/migration-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/render-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/scan-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/workspace-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/google-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/session-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/server-smoke.mjs",
+    "test:desktop": "npm run build && env -u ELECTRON_RUN_AS_NODE node tooling/smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/migration-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/render-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/scan-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/workspace-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/google-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/session-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/server-smoke.mjs && env -u ELECTRON_RUN_AS_NODE node tooling/triage-smoke.mjs",
     "format": "prettier --write src tests desktop tooling '.claude/skills/**/*.{cjs,mjs}'",
     "benchmark": "node tooling/benchmark.mjs",
     "benchmark:native": "cargo build --manifest-path native/Cargo.toml --release --locked --features simulation --bin parity && node tooling/native-parity.mjs",

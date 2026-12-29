@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key><string>org.sillage.native.render</string>
-  <key>CFBundleName</key><string>Sillage Rendu</string>
+  <key>CFBundleName</key><string>Sillage</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>LSBackgroundOnly</key><true/>
 </dict>

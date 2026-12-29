@@ -1,73 +1,115 @@
 # Croiser les mesures Google avec un crawl
 
-Disponible dans Sillage classique, et dans [Sillage Native](native.md) à partir de la 0.5.0-beta.8.
+**Outils → Google** rapproche Search Console, GA4 et PageSpeed Insights des pages de l’audit. Huit tableaux en tirent ce qu’il faut reprendre. Rien ne part chez Google sans ton accord.
 
-Ouvrir un audit, puis **Outils → Google**. Chaque ligne représente une URL du crawl. Cliquer sur son chemin pour consulter sa fiche, sur un en-tête pour changer le tri ou sur **Détail PageSpeed** pour lire les temps et la date du test. La recherche filtre le tableau. Les compteurs et les exports conservent le périmètre de l’audit.
+Ces tableaux arrivent avec [Sillage Native](native.md) 0.5.0-beta.9. Sillage classique les recevra à sa prochaine publication.
 
-Sur un domaine `.test`, le bandeau **Données fictives** identifie un jeu de mesures calculé sur le Mac. Changer les dates puis choisir **Actualiser la démo** recalcule les exemples. Ce mode désactive l’import des accès et les appels Google. Les réponses du chat et les exports portent aussi la mention de démonstration.
+![Pages du crawl avec leurs clics, leur évolution et leur position, sur des données fictives](google.png)
 
-## Première utilisation sur un site public
+## Essai hors ligne
 
-1. Choisir les sources utiles. Search Console et GA4 demandent une autorisation de lecture. PageSpeed peut fonctionner seul sans compte.
-2. Pour Search Console, indiquer le préfixe exact enregistré, par exemple `https://www.exemple.fr/`, ou la propriété de domaine `sc-domain:exemple.fr`. Pour GA4, saisir le numéro de propriété, par exemple `123456789`. Un identifiant de collecte commençant par `G-` désigne un autre objet.
-3. Choisir une période de 1 à 366 jours inclus. Par défaut, Sillage propose 28 jours se terminant trois jours avant la date UTC courante. Une mesure PageSpeed a toujours lieu au moment de la demande.
-4. Pour PageSpeed, cocher une à cinq pages dans le tableau et choisir mobile, bureau ou les deux. Seules les pages HTML en 200 de la même origine, sans paramètres ni fragment et dont l’adresse ne dépasse pas 2 048 caractères, peuvent être envoyées.
-5. Lire l’aperçu puis cliquer sur **Vérifier et envoyer…**. Une fenêtre native récapitule les données transmises et demande une confirmation. Vérifier notamment les chemins susceptibles de contenir des identifiants. Elle coupe une adresse de plus de 200 caractères, que l’aperçu montre en entier. **Arrêter la série** interrompt les demandes en cours. Les appels déjà partis peuvent être décomptés du quota.
+Ouvre la démonstration, puis **Outils → Google**. Le bandeau **Données fictives** annonce des mesures calculées sur le Mac. Changer les dates puis choisir **Actualiser la démo** les recalcule. Aucun accès ne s’importe et rien ne part. Le chat et les exports portent la même mention.
 
-Les demandes sont indépendantes. Par exemple, pour ajouter PageSpeed à un tableau de trafic déjà chargé, décocher Search Console et GA4, puis choisir les pages. Les mesures des sources non sélectionnées restent en mémoire. La relance remplace les mesures demandées, y compris si certaines deviennent indisponibles. Une interruption conserve le dernier tableau terminé.
+## Les huit tableaux
 
-Ces mesures portent toujours sur la version en ligne. L’audit d’un [serveur local ou d’une préproduction](serveurs.md) les reçoit pour les mêmes adresses, sans rien dire de la correction en cours. Si l’adresse publique du site n’est pas connue, le panneau l’explique et n’envoie rien.
+| Carte | Ce qui y entre |
+|---|---|
+| **Pages du crawl** | Toutes les pages de l’audit. L’évolution compare les clics à ceux de la période d’avant, de même durée. |
+| **Réponses des IA** | Impressions et clics dans les AI Overviews et le Mode IA, d’après Search Console. Sessions venues de ChatGPT, Gemini, Copilot, Perplexity, Claude ou d’un autre assistant, d’après GA4. |
+| **Presque en première page** | Requêtes au-delà de la 10e position et jusqu’à la 20e, avec au moins 10 impressions, si aucune page du site n’est mieux placée. La dernière colonne cite les mots absents du titre et du H1. |
+| **Peu cliquées** | Pages en première page de Google qui reçoivent moins de la moitié des clics attendus, avec au moins 10 clics d’écart. Le taux attendu est la médiane des pages de ton site à ces positions. Il en faut cinq avec 50 impressions. |
+| **En concurrence** | Requêtes que plusieurs pages se partagent, chacune avec au moins 20 % des impressions et 10 impressions. Les versions de langue sont écartées, comme les requêtes où une page est déjà première. |
+| **En perte** | Pages qui ont perdu au moins 10 clics et 30 %. La raison vient d’abord du crawl, comme une page en 404 ou en noindex, puis de Google, comme une position en recul. |
+| **Écarts avec le crawl** | Pages que Google montre alors que le crawl ne les a pas trouvées, ou y relève un problème. Celles que tes [réglages](crawl.md) écartent sont signalées ainsi. Ensuite, les pages indexables sans impression connue. |
+| **Vitesse et indexation** | Pages que tu as cochées, avec leur état dans l’index de Google, leur score PageSpeed et l’avis des vrais visiteurs de Chrome. |
+
+Une carte **inconnu** manque de mesures et dit quoi demander. Cliquer sur un en-tête trie le tableau. La flèche d’une ligne ouvre ses dix premières requêtes et ses autres mesures. Un chemin en gras ouvre la fiche de la page.
+
+## Première demande
+
+1. **Importer un accès Google**, préparé [plus bas](#autoriser-search-console-et-ga4). PageSpeed s’en passe.
+2. Cocher **Search Console** et indiquer le préfixe exact enregistré, par exemple `https://www.exemple.fr/`, ou la propriété de domaine `sc-domain:exemple.fr`. Pour **GA4**, saisir le numéro de propriété, par exemple `123456789`. Un identifiant qui commence par `G-` désigne un autre objet.
+3. Choisir une période de 1 à 366 jours. Sillage propose 28 jours. Search Console finit de compter en [deux à trois jours](https://developers.google.com/webmaster-tools/v1/how-tos/all-your-data) : une période plus récente s’arrête au dernier jour complet, et celle d’avant garde la même durée.
+4. Lire l’aperçu, puis **Vérifier et envoyer…**. Une fenêtre du Mac récapitule ce qui part et demande ton accord. Elle montre dix adresses au plus et coupe les plus longues. L’aperçu les montre toutes en entier.
+
+**Arrêter la série** interrompt les demandes. Celles déjà parties peuvent compter dans le quota.
+
+Les demandes sont indépendantes. Une source non cochée garde ses mesures. Une source redemandée perd les anciennes, même si Google refuse la nouvelle demande. Un arrêt conserve le dernier tableau terminé.
+
+## Vérifier l’indexation ou la vitesse d’une page
+
+Coche des pages dans n’importe quel tableau, puis **Mesurer n pages…**.
+
+- **Indexation.** 50 pages au plus par demande, y compris hors du crawl. Google en accepte [2 000 par jour et par site](https://developers.google.com/webmaster-tools/limits). Il donne ce qu’il sait déjà de la page, sans la tester en direct.
+- **Vitesse.** 5 pages au plus, en mobile, en bureau ou les deux. Elles doivent être en HTML, répondre 200 et appartenir à l’origine explorée.
+
+Une page dont l’adresse porte des paramètres, ou dépasse 2 048 caractères, ne se coche pas. Un paramètre peut contenir un jeton.
+
+Google mesure toujours la version en ligne. L’audit d’un [serveur local ou d’une préproduction](serveurs.md) reçoit les mesures des mêmes adresses, sans rien dire de la correction en cours. Si l’adresse publique du site est inconnue, le panneau l’explique et n’envoie rien.
 
 ## Autoriser Search Console et GA4
 
-Activer les API utilisées dans le projet Google Cloud. Donner à l’identité utilisée le droit de consulter la [propriété Search Console](https://support.google.com/webmasters/answer/7687615) et, si nécessaire, la [propriété Google Analytics](https://developers.google.com/analytics/devguides/reporting/data/v1/quickstart). Pour un compte de service, utiliser l’adresse `client_email` de ce compte.
+Active les API utilisées dans un projet Google Cloud. Donne à l’identité choisie le droit de consulter la [propriété Search Console](https://support.google.com/webmasters/answer/7687615) et, si besoin, la [propriété Google Analytics](https://developers.google.com/analytics/devguides/reporting/data/v1/quickstart). Pour un compte de service, c’est l’adresse `client_email`.
 
-**Importer un accès Google** ouvre un sélecteur de fichiers local. Sillage accepte deux formats de 64 Kio maximum.
+Sillage accepte deux fichiers, de 64 Kio au plus.
 
-| Format                 | Utilisation                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Jeton OAuth temporaire | Fichier texte contenant uniquement le jeton d’accès, sans le mot `Bearer`, ou JSON contenant `access_token`. Utiliser les portées de lecture nécessaires. Un jeton expiré doit être remplacé.                                                                                                                                                                                                                                |
-| Compte de service      | Fichier JSON Google de type `service_account` avec une clé privée RSA. Sillage produit localement une assertion signée et demande un jeton temporaire au [service OAuth de Google](https://developers.google.com/identity/protocols/oauth2/service-account) à chaque série confirmée. Seule l’assertion, qui contient l’adresse du compte et les portées demandées, part dans cette requête. La clé privée reste sur le Mac. |
+- **Jeton OAuth temporaire.** Un fichier texte qui contient seulement le jeton, sans le mot `Bearer`, ou un JSON avec `access_token`. Un jeton expiré se remplace.
+- **Compte de service.** Le JSON de Google, de type `service_account`. Sillage signe une demande sur le Mac et reçoit un [jeton temporaire](https://developers.google.com/identity/protocols/oauth2/service-account) à chaque série confirmée. La clé privée ne part pas.
 
-Les portées sont `https://www.googleapis.com/auth/webmasters.readonly` et `https://www.googleapis.com/auth/analytics.readonly`. Pour un compte de service, seules les portées des sources cochées sont demandées. Le jeton importé conserve les droits qui lui ont été accordés. Sillage ne demande aucun mot de passe, ne renouvelle pas un jeton importé et ne propose pas de connexion Google par navigateur.
+Les portées sont `webmasters.readonly` et `analytics.readonly`, en lecture seule. Un compte de service ne demande que celles des sources cochées. Un jeton importé garde les droits qu’il a reçus.
 
-Conserver les fichiers d’accès à l’écart du dépôt et des dossiers partagés. Privilégier un accès temporaire lorsqu’il est disponible. Un fichier de compte de service donne accès aux ressources autorisées tant que sa clé reste active. Voir les [précautions de gestion des clés de compte de service](https://cloud.google.com/iam/docs/best-practices-for-managing-service-account-keys).
+Range ces fichiers hors du dépôt et des dossiers partagés. Un compte de service donne accès tant que sa clé est active. Google détaille les [précautions à prendre](https://cloud.google.com/iam/docs/best-practices-for-managing-service-account-keys).
 
-## Données envoyées et lecture du tableau
+## Ce qui part chez Google
 
-**Search Console** reçoit la propriété, la période et une demande de [statistiques de recherche Web par page](https://developers.google.com/webmaster-tools/v1/searchanalytics/query). Une seule requête récupère jusqu’à 25 000 lignes de données finalisées. Les URL sont rapprochées localement avec leur protocole, hôte, chemin et paramètres. Les clics et impressions affichés sont ceux des pages rapprochées. La position est une moyenne calculée par Google. L’API peut ne renvoyer que les principales lignes.
+| Demande | Google reçoit | Google renvoie |
+|---|---|---|
+| [Statistiques Search Console](https://developers.google.com/webmaster-tools/v1/searchanalytics/query) | La propriété et les dates. Aucune adresse du crawl. | Quatre réponses de 25 000 lignes au plus : pages, période d’avant, réponses des IA, requêtes par page. |
+| [Indexation](https://developers.google.com/webmaster-tools/v1/urlInspection.index/inspect) | La propriété et chaque adresse cochée. | L’état de la page dans l’index, la dernière visite de Google et l’adresse canonique retenue. |
+| [GA4](https://developers.google.com/analytics/devguides/reporting/data/v1/rest/v1beta/properties/runReport) | Le numéro de propriété et les dates. Aucune adresse du crawl. | Les sessions par page, puis celles des assistants, par page et au total. |
+| [PageSpeed Insights](https://developers.google.com/speed/docs/insights/v5/about) | Chaque adresse cochée et le profil. Google visite la page et suit ses redirections. | Un test Lighthouse et la mesure des visiteurs de Chrome. |
 
-**Google Analytics 4** reçoit le numéro de propriété, les dates et une requête [runReport](https://developers.google.com/analytics/devguides/reporting/data/v1/rest/v1beta/properties/runReport) pour les 25 000 premières lignes par sessions décroissantes. La dimension [fullPageUrl](https://developers.google.com/analytics/devguides/reporting/data/v1/api-schema) contient l’hôte, le chemin et les paramètres, sans protocole. Une session peut concerner plusieurs pages. Le résumé affiche le maximum sur une URL pour éviter de présenter une somme par page comme un total de sessions du site. Les fuseaux horaires et les définitions de session et de clic peuvent différer.
+PageSpeed répond sans clé. Pour utiliser le quota d’un projet, restreins une clé à PageSpeed Insights et importe-la dans un fichier texte avec **Clé API facultative**.
 
-Aucune liste des URL du crawl n’est jointe à ces deux demandes. Les lignes Google sans correspondance sont écartées. Un tiret peut indiquer une page absente des résultats, une différence d’adresse, un seuil de confidentialité ou un échec. Un zéro correspond à une mesure reçue. Le nombre de lignes rapprochées et la période de chaque source figurent sous le tableau.
+Le rapprochement se fait sur le Mac, par adresse exacte. GA4 ne donne pas le protocole.
 
-**PageSpeed Insights** reçoit chaque URL cochée et la stratégie mobile ou bureau. Il peut charger les ressources et suivre les redirections de la page. Deux profils pour cinq pages représentent dix appels successifs au maximum. Le [service PageSpeed](https://developers.google.com/speed/docs/insights/v5/get-started) accepte les requêtes sans clé. Pour utiliser le quota d’un projet, activer son API, restreindre une clé à PageSpeed Insights et importer un fichier texte contenant cette clé via **Clé API facultative**. Sillage utilise [l’en-tête X-Goog-Api-Key](https://cloud.google.com/docs/authentication/api-keys-best-practices). Il réserve les jetons OAuth aux deux autres sources.
+Search Console sert aussi à classer les [liens à ajouter](maillage.md). Les pages les plus affichées passent d’abord, et les recherches des visiteurs aident à trouver qui en parle.
 
-Les résultats [Lighthouse de PageSpeed](https://developers.google.com/speed/docs/insights/rest/v5/pagespeedapi/runpagespeed) sont des tests de laboratoire. Le score de performance est sur 100. Le panneau affiche aussi le rendu du plus grand élément visible (LCP en millisecondes), l’instabilité visuelle (CLS sans unité) et le temps de blocage total (TBT en millisecondes). Un astérisque indique une URL finale différente. Les conditions du test peuvent changer entre deux mesures.
+## Lire les chiffres
+
+- **Un tiret n’est pas un zéro.** Le tiret dit que la mesure manque. Le zéro a été reçu.
+- **Les requêtes ne font pas le total de la page.** Google [tait les plus rares](https://developers.google.com/search/blog/2022/10/performance-data-deep-dive) et les compte quand même.
+- **La position est une moyenne.** Une page vue une fois 2e et une fois 20e affiche 11.
+- **Une réponse de 25 000 lignes est coupée.** Chaque tableau qui en vient le dit à côté de son nombre de lignes, et la colonne `partiel` du CSV aussi. Une page absente n’y vaut plus zéro.
+- **Une session passe par plusieurs pages.** Le total des assistants vient donc d’un rapport à part. Une application qui ne dit pas d’où vient le visiteur compte en accès direct.
+- **Les réponses des IA se mesurent depuis le 18 mai 2026.** Google n’en donne ni la position ni la question. Si ta période commence avant, leur part n’est pas calculée.
+- **Search Console garde [seize mois](https://support.google.com/analytics/answer/13682862).** Au-delà, la période d’avant est inconnue.
+- **Le score PageSpeed est un test en laboratoire**, qui change d’une mesure à l’autre. L’avis des visiteurs porte sur [28 jours](https://developers.google.com/speed/docs/insights/v5/about), au 75e centile. Quand une page a trop peu de visites, Google donne celui de tout le site, et le tableau le dit.
 
 ## Chat, fichiers et durée de conservation
 
-Après avoir ouvert le tableau, revenir au crawl et demander par exemple « Quelles pages ont le plus de sessions GA4 ? », « Quels scores PageSpeed sur mobile ? » ou « Quelles sont les opportunités SEO ? ». La dernière question classe jusqu’à dix URL par impressions décroissantes parmi celles en position moyenne de 4 à 15 avec au moins une impression. Cette sélection éditoriale mérite une vérification des requêtes et du contenu de chaque page.
+Après avoir ouvert le panneau, reviens au crawl et demande par exemple « Quelles pages ont perdu des clics ? », « Quelles pages se font concurrence ? » ou « Combien de visites viennent de ChatGPT ? ». « Quelles sont les opportunités SEO ? » classe jusqu’à dix pages en position moyenne de 4 à 15, par impressions.
 
-En mode local, le chat lit les résultats sans nouvel appel. Avec un assistant externe, une question sur ces mesures part avec leur résumé, sans autre confirmation. Ce résumé ne contient ni adresse de page ni propriété. Le texte saisi dans la question pourrait en contenir.
+En mode local, le chat lit les mesures déjà reçues. Un assistant externe reçoit ta question et des comptes, sans adresse, requête ni propriété.
 
-Les accès restent en mémoire dans le processus principal de l’application. La fenêtre ne les reçoit jamais. Sillage Native les confie à son service Node le temps de chaque demande, par un tube privé. **Déconnecter**, ouvrir le panneau Google d’un autre audit, supprimer l’audit ou fermer la fenêtre retire la session. Cette action laisse intacts le fichier d’origine, les autorisations chez Google et les éventuels exports. Les mesures ne sont pas ajoutées à la base SQLite.
+**CSV** enregistre le tableau affiché, avec toutes ses lignes, les mesures du détail et les dates de chaque source. **JSON** enregistre tout. Les paramètres d’URL et les propriétés n’y sont pas. Les chemins et les requêtes restent lisibles. Une page hors du crawl a un numéro `page` négatif.
 
-Les boutons **CSV** et **JSON** enregistrent toutes les lignes du crawl, sans paramètres d’URL ni identifiants de propriété. Les domaines et chemins restent visibles. Le champ `page` est l’indice dans la liste du crawl, à partir de zéro. Il distingue deux URL dont les chemins deviennent identiques après masquage. Un export de démonstration porte `demo=true`.
+Les accès et les mesures restent en mémoire et n’entrent pas dans l’historique. La fenêtre ne reçoit jamais un accès. Sillage Native le confie à son service Node, le temps d’une demande. **Déconnecter**, ouvrir ce panneau pour un autre audit, supprimer l’audit ou quitter l’application efface tout, sauf le fichier importé et les exports.
 
 ## Dépannage
 
-| Signal                      | Vérification                                                                                                                                                                           |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HTTP 400 ou 404             | Contrôler le préfixe exact, le numéro GA4 et la plage de dates. Pour un compte de service, vérifier aussi la clé et l’horloge du Mac.                                                  |
-| HTTP 401 ou 403             | Remplacer le jeton expiré. Vérifier que l’identité a accès à la propriété, que l’API est activée et que ses règles de quota autorisent la demande.                                     |
-| HTTP 429                    | Attendre avant de relancer. Sur PageSpeed, la série s’arrête aussi sur 401 ou 403.                                                                                                     |
-| Rapport limité ou incomplet | Réduire la période, vérifier le domaine et comparer les adresses exactes. Chaque réponse est limitée à 16 Mio. Les requêtes expirent après 30 secondes, ou 90 secondes pour PageSpeed. |
+| Signal | Vérification |
+|---|---|
+| HTTP 400 ou 404 | Le préfixe exact, le numéro GA4 et les dates. Pour un compte de service, aussi la clé et l’heure du Mac. |
+| HTTP 401 ou 403 | Le jeton expiré, l’accès à la propriété, l’API activée et son quota. |
+| HTTP 429 | Attendre. Les séries d’indexation et de vitesse s’arrêtent aussi sur 401 et 403. |
+| Une seule partie manque | Le message la nomme. Son tableau reste inconnu, les autres se lisent normalement. |
+| Google n’a pas tout renvoyé | Réduire la période ou choisir une propriété plus étroite. Une réponse est lue jusqu’à 16 Mio, pendant 30 secondes, ou 90 pour PageSpeed. |
 
-Les [tests unitaires](../tests/google.test.ts) injectent les réponses Google en mémoire. Le [test Electron](../tooling/google-smoke.mjs) vérifie la démonstration puis le parcours d’autorisation avec un audit synthétique, un jeton factice et quatre réponses simulées. Il vérifie notamment qu’un refus bloque tout envoi. `npm run test:native` joue ce parcours dans la fenêtre de Sillage Native, avec un [Google simulé](../tooling/google-fake.cjs). Le profil temporaire est supprimé à la fin. Après installation des dépendances et d’Electron, les commandes suivantes ne nécessitent ni compte ni quota.
+Les [règles des tableaux](../tests/google-insights.test.ts) et les [demandes](../tests/google.test.ts) se testent avec des réponses inventées. Les deux fenêtres jouent le parcours avec un [Google simulé](../tooling/google-fake.cjs), sans compte ni quota.
 
 ```sh
-node --test tests/google.test.ts
-npm run build
-env -u ELECTRON_RUN_AS_NODE node tooling/google-smoke.mjs
+node --test tests/google.test.ts tests/google-insights.test.ts
+npm run build && env -u ELECTRON_RUN_AS_NODE node tooling/google-smoke.mjs
+npm run test:native
 ```

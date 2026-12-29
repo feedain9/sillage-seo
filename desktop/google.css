@@ -61,6 +61,9 @@
   display: grid;
   gap: 12px;
 }
+.ggControls:focus {
+  outline: none;
+}
 .ggControls input:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
@@ -73,8 +76,7 @@
   width: 140px;
 }
 .ggHint,
-.ggNotes,
-.ggLab {
+.ggNotes {
   color: var(--mute);
   font-size: 12px;
   line-height: 1.55;
@@ -93,6 +95,11 @@
 }
 .ggProps label {
   font-weight: 550;
+}
+.ggAccess label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
 }
 .googlePanel input[type='checkbox'] {
   width: 14px;
@@ -117,6 +124,13 @@
   overflow-wrap: anywhere;
   white-space: pre-line;
 }
+.ggPreview {
+  max-height: 250px;
+  overflow: auto;
+}
+.ggPreview:focus-visible {
+  outline: 2px solid var(--focus);
+}
 .ggPreview strong {
   display: block;
   margin-bottom: 4px;
@@ -130,44 +144,52 @@
   background: var(--tint-danger);
   color: var(--danger);
 }
-.ggStats {
+.ggCards {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  border-block: 1px solid var(--line);
-  padding: 16px 0;
-  margin: 16px 0;
+  gap: 8px;
+  margin: 14px 0 10px;
 }
-.ggStats > div {
-  padding: 0 12px;
+.ggCards button {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
   min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--body);
+  font-size: 12px;
+  text-align: left;
 }
-.ggStats > div + div {
-  border-left: 1px solid var(--line);
+.ggCards button:hover {
+  background: var(--soft);
 }
-.ggStats span,
-.ggStats small {
-  font-size: 11.5px;
+.ggCards button[aria-pressed='true'] {
+  border-color: var(--edge);
+  background: var(--selected);
+  color: var(--ink);
+}
+.ggCards strong {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink);
+  font-weight: 560;
+  font-size: 18px;
+  line-height: 24px;
+}
+.ggCards small {
   color: var(--mute);
   font-weight: 450;
-  letter-spacing: 0;
-}
-.ggStats span {
-  font-weight: 540;
   font-size: 12px;
-}
-.ggStats strong {
-  display: block;
-  margin: 4px 0;
-  font-weight: 520;
-  font-size: 23px;
-  letter-spacing: -0.35px;
-  overflow-wrap: anywhere;
 }
 .ggTools {
   margin: 16px 0 10px;
 }
 .ggTools .search {
-  width: 240px;
+  width: 270px;
   max-width: 40%;
   flex: none;
 }
@@ -184,57 +206,70 @@
   width: 100%;
   border-spacing: 0;
   table-layout: fixed;
-  min-width: 720px;
   font-size: 12px;
+}
+.ggScroll > table {
+  min-width: 720px;
 }
 .googlePanel th,
 .googlePanel td {
   text-align: right;
-  padding: 9px 7px;
+  padding: 8px 7px;
   border-bottom: 1px solid var(--line);
 }
 .googlePanel th {
+  color: var(--body);
+  font-weight: 550;
+  vertical-align: bottom;
+}
+.ggScroll > table > thead th {
   position: sticky;
   top: 0;
   background: var(--raised);
-  color: var(--body);
-  font-weight: 550;
   z-index: 1;
 }
 .googlePanel th button {
-  width: 100%;
-  justify-content: flex-end;
   gap: 2px;
+  margin-left: auto;
   font: inherit;
+  text-align: inherit;
 }
 .googlePanel th button:hover,
 .googlePanel th[aria-sort]:not([aria-sort='none']) {
   color: var(--ink);
 }
-.googlePanel th:first-child,
-.googlePanel td:first-child {
+.googlePanel :is(.gg-page, .gg-text) {
+  text-align: left;
+}
+.googlePanel :is(.gg-page, .gg-text) button {
+  margin-left: 0;
+}
+/* À droite d’un nombre, un texte a besoin d’air. */
+.googlePanel .gg-text:not(:first-child) {
+  padding-left: 18px;
+}
+.gg-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.gg-count,
+.gg-change,
+.gg-share {
+  width: 92px;
+}
+.gg-rank,
+.gg-score {
+  width: 74px;
+}
+.gg-date {
+  width: 104px;
+}
+.googlePanel :is(th, td):first-child {
   text-align: left;
   padding-left: 12px;
 }
-.googlePanel th:nth-child(2) {
-  width: 56px;
-}
-.googlePanel th:nth-child(3) {
-  width: 70px;
-}
-.googlePanel th:nth-child(4) {
-  width: 110px;
-}
-.googlePanel th:nth-child(5),
-.googlePanel th:nth-child(6) {
-  width: 88px;
-}
-.googlePanel th:nth-child(7),
-.googlePanel th:nth-child(8) {
-  width: 76px;
-}
-.googlePanel th:last-child,
-.googlePanel td:last-child {
+.googlePanel :is(th, td):last-child {
   padding-right: 12px;
 }
 .googlePanel tr:last-child td {
@@ -252,10 +287,28 @@
 .ggUrl button:hover {
   text-decoration: underline;
 }
+td .ggUrl {
+  min-height: 18px;
+}
 .ggUrl span {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.ggUrl .ggMore {
+  flex: none;
+  padding: 2px;
+  border-radius: 6px;
+  color: var(--mute);
+}
+.ggMore[aria-expanded='true'] svg {
+  rotate: 180deg;
+}
+.ggUp {
+  color: var(--success);
+}
+.ggDown {
+  color: var(--danger);
 }
 .ggScore {
   display: inline-block;
@@ -277,8 +330,51 @@
   color: var(--danger);
   background: var(--tint-danger);
 }
-.ggLab {
+.googlePanel tbody tr:has(> .ggDetail),
+.ggDetail tbody tr:hover {
   background: var(--surface);
+}
+.ggDetail > div {
+  display: grid;
+  gap: 12px;
+  padding: 4px 0;
+}
+.ggDetail table {
+  max-width: 720px;
+}
+.ggDetail :is(th, td) {
+  padding-block: 4px;
+  border: 0;
+}
+.ggDetail :is(th, td):first-child {
+  padding-left: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ggDetail th,
+.ggDetail dt {
+  color: var(--mute);
+  font-weight: 500;
+}
+.ggDetail dl {
+  columns: 3 260px;
+  column-gap: 32px;
+}
+.ggDetail dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  border: 0;
+  break-inside: avoid;
+}
+.ggDetail dt {
+  flex: none;
+}
+.ggDetail dd {
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 .ggNotes {
   margin-top: 12px;

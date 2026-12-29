@@ -36,6 +36,27 @@ pub fn write(path: &Path, contents: &[u8]) -> Result<()> {
     file.write_all(contents)
 }
 
+/// Remplacer d’un coup un fichier de Sillage. Une coupure laisse l’ancien intact.
+pub fn replace(path: &Path, contents: &[u8]) -> Result<()> {
+    let draft = path.with_extension(format!("{}.tmp", std::process::id()));
+    let done = OpenOptions::new()
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&draft)
+        .and_then(|mut file| {
+            file.write_all(contents)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&draft, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&draft);
+    }
+    done
+}
+
 /// Un fichier qui existe garde ses droits. Les réduire avant de le vider : refusé, il reste intact.
 fn emptied(path: &Path) -> Result<File> {
     let file = OpenOptions::new()

@@ -1,3 +1,4 @@
+import { narrowed } from './scope.ts'
 import { sealed } from './technical-server.ts'
 import type { Crawl, Page } from './types.ts'
 
@@ -152,7 +153,8 @@ function coverage(data: Crawl, graph: ReturnType<typeof graphIndex>, html: Page[
   return {
     total: listed.size,
     covered: listed.size - unverified.length,
-    orphans,
+    // Un dossier laissé de côté contient peut-être le lien. null dit que la question reste ouverte.
+    orphans: narrowed(data) ? null : orphans,
     unverified,
     outside,
     issues,

@@ -2,17 +2,16 @@
 //! WebKit, une ligne JSON à la fois. Il reçoit le HTML déjà lu et demande ses scripts au moteur, seul
 //! à parler au site. Mêmes règles que rendered() dans src/crawler.ts.
 use super::{charset, Robots, Transport, INVALID, PAUSED};
-use crate::http::{web_address, Kind, Network, MAX_BYTES};
+use crate::http::{web_address, Kind, Network, MAX_BYTES, MOBILE_AGENT};
 use crate::server::home;
+use crate::webkit::{Home, Program};
 use encoding_rs::UTF_8;
 use serde::{de::IgnoredAny, Deserialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Child, ChildStdin, Command, Stdio};
+use std::process::ChildStdin;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -92,28 +91,18 @@ enum Message {
     Failed(IgnoredAny),
 }
 
-/// Un programme en marche. Le fermer arrête aussi WebKit.
+/// Le programme, et le dialogue ouvert avec lui.
 struct Process {
-    child: Child,
+    _program: Program,
     input: ChildStdin,
     output: Receiver<Message>,
 }
 
 impl Process {
-    fn start(program: &Path, folder: &Path) -> Option<Self> {
-        let mut child = Command::new(program)
-            .env_clear()
-            .env("LANG", "fr_FR.UTF-8")
-            // WebKit range ses fichiers dans le dossier personnel.
-            .envs(["HOME", "CFFIXED_USER_HOME", "TMPDIR"].map(|name| (name, folder)))
-            .current_dir(folder)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let input = child.stdin.take()?;
-        let mut lines = BufReader::new(child.stdout.take()?);
+    fn start(program: &Path, home: &Home) -> Option<Self> {
+        let mut program = home.start(program, &[])?;
+        let input = program.0.stdin.take()?;
+        let mut lines = BufReader::new(program.0.stdout.take()?);
         let (send, output) = channel();
         // Une lecture ne s’interrompt pas. À part, elle laisse la personne suspendre la visite.
         thread::spawn(move || {
@@ -129,7 +118,7 @@ impl Process {
             }
         });
         Some(Self {
-            child,
+            _program: program,
             input,
             output,
         })
@@ -173,33 +162,24 @@ impl Process {
     }
 }
 
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 /// Un seul programme sert toute la visite. Une page qui l’occupe trop longtemps le fait remplacer.
 pub(super) struct Renderer {
     program: PathBuf,
-    /// Dossier personnel du programme. Il disparaît avec lui.
-    folder: PathBuf,
+    /// Agent d’un téléphone. La page s’affiche alors sur un petit écran.
+    agent: Option<&'static str>,
     process: Option<Process>,
+    /// Après le programme, qui doit s’arrêter avant que son dossier disparaisse.
+    home: Home,
 }
 
 impl Renderer {
     /// Démarrer avant la visite. Sans WebKit, aucune de ses pages ne serait lue.
-    pub(super) fn start(program: &Path, cancelled: &Stopped) -> Result<Self, String> {
-        // Un arrêt brutal a pu laisser derrière lui un dossier du même nom.
-        let id = process::id();
-        let folder = (0..100)
-            .map(|n| std::env::temp_dir().join(format!("sillage-rendu-{id}-{n}")))
-            .find(|path| DirBuilder::new().mode(0o700).create(path).is_ok());
+    pub(super) fn start(program: &Path, mobile: bool, cancelled: &Stopped) -> Result<Self, String> {
         let mut renderer = Self {
             program: program.into(),
-            folder: folder.ok_or(UNAVAILABLE)?,
+            agent: mobile.then(|| MOBILE_AGENT.as_str()),
             process: None,
+            home: Home::new().ok_or(UNAVAILABLE)?,
         };
         renderer.process = Some(renderer.ready(cancelled)?);
         Ok(renderer)
@@ -208,7 +188,7 @@ impl Renderer {
     fn ready(&self, cancelled: &Stopped) -> Result<Process, String> {
         let end = Instant::now() + START;
         let stopped = || cancelled() || Instant::now() >= end;
-        let process = Process::start(&self.program, &self.folder);
+        let process = Process::start(&self.program, &self.home);
         match process.as_ref().and_then(|process| process.next(&stopped)) {
             Some(Message::Ready(true)) => process.ok_or(UNAVAILABLE.into()),
             _ if cancelled() => Err(PAUSED.into()),
@@ -256,7 +236,8 @@ impl Renderer {
         };
         let page = json!({
             "url": address.as_str(), "html": html,
-            "requests": budget.requests, "bytes": budget.bytes, "ms": budget.ms
+            "requests": budget.requests, "bytes": budget.bytes, "ms": budget.ms,
+            "agent": self.agent
         });
         let done = process.page(&page, &stopped, load);
         if cancelled() {
@@ -273,19 +254,6 @@ impl Renderer {
     }
 }
 
-impl Drop for Renderer {
-    fn drop(&mut self) {
-        self.process = None;
-        // Les autres programmes de WebKit s’arrêtent juste après le leur.
-        for _ in 0..20 {
-            if fs::remove_dir_all(&self.folder).is_ok() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::tests::{reply, temp, SEED};
@@ -293,6 +261,7 @@ mod tests {
     use super::*;
     use crate::http::Reply;
     use std::cell::RefCell;
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
     const READY: &str = r#"echo '{"ready":true}'"#;
@@ -340,7 +309,8 @@ mod tests {
                 Ok(answer(url))
             };
             let program = self.path();
-            let result = simulate(&program, None, Some(args), &|| false, &mut |_, _| {}, read);
+            let progress = &mut |_, _: &str| {};
+            let result = simulate(&program, None, Some(args), None, &|| false, progress, read);
             (result, paths.into_inner())
         }
     }
@@ -540,6 +510,7 @@ mod tests {
                     &fake.path(),
                     Some(pending),
                     Some(&args),
+                    None,
                     &|| false,
                     &mut |_, _| panic!(),
                     &mut |url, _| panic!("{url}"),
@@ -575,6 +546,7 @@ mod tests {
                 &program,
                 Some(path),
                 Some(&args),
+                None,
                 &cancelled,
                 progress,
                 site,
@@ -590,8 +562,9 @@ mod tests {
             // Sans programme, la reprise est refusée avant toute demande. La visite reste en pause.
             fs::remove_file(&program).unwrap();
             let silent = &mut |url: &Url, _: Kind| panic!("{url}");
-            let mut resume =
-                |read: &mut Fetch| simulate(&program, Some(path), None, &|| false, progress, read);
+            let mut resume = |read: &mut Fetch| {
+                simulate(&program, Some(path), None, None, &|| false, progress, read)
+            };
             assert_eq!(resume(silent).unwrap_err(), UNAVAILABLE);
             assert_eq!(pending(path).unwrap(), saved);
             fake.write(READY, DONE);

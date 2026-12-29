@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { parse, type DefaultTreeAdapterTypes as Dom } from 'parse5'
 import { collectGeo } from './geo-collect.ts'
+import { prose } from './prose.ts'
 import { fingerprint } from './similarity.ts'
 import { technicalCollector, type FoundResources } from './technical-collect.ts'
 import type { Page } from './types.ts'
@@ -118,6 +119,8 @@ export function extract(
   reasons: Set<string>,
   /** Présent quand un serveur local ou une préproduction répond à la place du site. */
   home?: Home,
+  /** Adresse sous laquelle un lien est exploré, sans les paramètres ignorés. */
+  follow = home,
 ): FoundResources {
   // Cible vers présence d’au moins un lien suivi depuis cette page.
   const links = new Map<string, boolean>()
@@ -179,7 +182,8 @@ export function extract(
         const href = attr('href')
         if (href === undefined) break
         technical.link(href, from)
-        const target = resolveUrl(href, from, home)
+        const target = resolveUrl(href, from, follow)
+        if (target && target.origin !== origin) technical.leave(target)
         if (target?.origin !== origin) break
         const label = el.tagName === 'a' ? anchorName(el) : undefined
         if (label !== undefined) technical.anchor(label)
@@ -206,9 +210,14 @@ export function extract(
   for (const _ of normalized.matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}'’\u002d]*/gu)) page.wordCount++
   if (page.wordCount) page.contentHash = createHash('sha256').update(normalized).digest('hex')
   if (page.geo && page.status === 200) {
-    const { data, editorial } = collectGeo(document, origin, base ?? page.url, home)
+    const { data, editorial, running } = collectGeo(document, origin, base ?? page.url, home)
     page.geo.document = data
     page.similarity = fingerprint(editorial.normalize('NFC'))
+    page.prose = prose(running)
   }
-  return { files: technical.files, external: technical.external.size }
+  return {
+    files: technical.files,
+    external: technical.external.size,
+    outbound: technical.outbound,
+  }
 }

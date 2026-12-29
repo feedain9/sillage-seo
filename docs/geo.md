@@ -2,7 +2,7 @@
 
 Sillage examine ce que le site publie pour les moteurs de recherche et les robots d’IA. L’audit aide à répondre à trois questions. Un robot a-t-il le droit de visiter cette URL selon `robots.txt` ? La page présente-t-elle un obstacle technique à l’indexation ? Quels passages et quelles références méritent une relecture ?
 
-L’analyse est locale. Elle ne lance aucune requête auprès d’un moteur d’IA et ne mesure aucune citation, part de voix ou position. Elle ne produit pas de note de visibilité. [Google décrit les principes de référencement utiles aux fonctionnalités génératives](https://developers.google.com/search/docs/fundamentals/ai-optimization-guide).
+L’analyse est locale. Elle ne lance aucune requête auprès d’un moteur d’IA et ne mesure aucune citation, part de voix ou position. Elle ne produit pas de note de visibilité. Pour savoir si Google montre une page dans ses réponses, et combien de visites viennent de ChatGPT ou de Gemini, ouvre [**Outils → Google**](google.md#les-huit-tableaux). [Google décrit les principes de référencement utiles aux fonctionnalités génératives](https://developers.google.com/search/docs/fundamentals/ai-optimization-guide).
 
 ![Décisions robots.txt par agent et par URL sur la démonstration](geo.png)
 
@@ -23,18 +23,23 @@ La commande `geo` renvoie les compteurs dans `summary`, les décisions par agent
 
 ## Règles d’accès
 
-| Usage documenté                          | Robots examinés                                      | Documentation officielle                                                                                                                                                                                                                                                         |
-| ---------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Recherche                                | `OAI-SearchBot`, `Claude-SearchBot`, `PerplexityBot` | [OpenAI](https://developers.openai.com/api/docs/bots), [Anthropic](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler), [Perplexity](https://docs.perplexity.ai/docs/resources/perplexity-crawlers) |
-| Collecte pouvant servir à l’entraînement | `GPTBot`, `ClaudeBot`                                | [OpenAI](https://developers.openai.com/api/docs/bots), [Anthropic](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler)                                                                              |
+| Usage documenté | Agents examinés | Documentation officielle |
+|---|---|---|
+| Recherche | `OAI-SearchBot`, `Claude-SearchBot`, `PerplexityBot` | [OpenAI](https://developers.openai.com/api/docs/bots), [Anthropic](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler), [Perplexity](https://docs.perplexity.ai/docs/resources/perplexity-crawlers) |
+| Visite demandée par une personne à son assistant | `ChatGPT-User`, `Claude-User`, `Perplexity-User` | Les mêmes pages |
+| Collecte pouvant servir à l’entraînement | `GPTBot`, `ClaudeBot`, `Google-Extended`, `__usage_ai-training` | Les mêmes pages, [Google](https://developers.google.com/crawling/docs/google-extended) et le [projet de norme](https://datatracker.ietf.org/doc/draft-kelley-aipref-training-preference-signal) |
+
+- **Une visite demandée peut passer outre.** OpenAI et Perplexity préviennent que `robots.txt` ne s’applique pas toujours à `ChatGPT-User` et `Perplexity-User`. Anthropic dit que `Claude-User` le respecte.
+- **`Google-Extended` ne visite rien.** Ce nom règle seulement l’usage de tes pages par Gemini, entraînement et réponses compris. Il ne change rien à la recherche Google. Pour les AI Overviews et le Mode IA, le réglage se trouve dans Search Console.
+- **`__usage_ai-training` est une préférence commune contre l’entraînement.** Anthropic la reconnaît depuis le 30 octobre 2026 et Google l’annonce pour début 2027. Une règle écrite pour tous les robots (`*`) ne la concerne pas. Un groupe au nom de `ClaudeBot` ou de `Google-Extended` passe avant elle.
 
 Sillage effectue les requêtes sous son propre nom. Il applique localement `robots-parser` pour chaque agent à chaque URL, paramètres compris. Le numéro de ligne correspond à la directive retenue dans le fichier lu au moment de la visite. Après une reprise, le site peut avoir changé ses règles entre deux URL. En cas de doute, relever le fichier actuel puis relancer un crawl complet.
 
 - **Accord par défaut** indique qu’aucune restriction applicable n’a été identifiée. Une réponse 404 ou 410 pour `robots.txt` est traitée comme un fichier vide.
 - **Refus** indique une directive applicable. Un refus à des fins d’entraînement peut être volontaire et n’entre pas dans le compteur des restrictions de recherche. Une URL refusée par plusieurs robots de recherche compte une seule fois dans ce compteur.
-- **Inconnu** indique qu’aucune décision exploitable n’est disponible. Une erreur de lecture de `robots.txt` interrompt les visites. Les captures 0.3 et antérieures ne possèdent pas de collecte GEO. Il faut relancer le crawl pour obtenir ces données.
+- **Inconnu** indique qu’aucune décision exploitable n’est disponible. Une erreur de lecture de `robots.txt` interrompt les visites. Les captures 0.3 et antérieures ne possèdent pas de collecte GEO. Celles d’avant la 0.5.0-beta.9 ne connaissent que `OAI-SearchBot`, `Claude-SearchBot`, `PerplexityBot`, `GPTBot` et `ClaudeBot`. Relancer le crawl complète ces données.
 
-Un accord ne garantit pas l’accès réel. Le pare-feu, un contrôle d’identité ou une réponse différente selon l’agent peuvent intervenir. Les agents déclenchés par une action utilisateur et les signaux distincts des directives `Allow` et `Disallow` sortent du périmètre. Avant toute modification, vérifier la politique d’accès et les journaux côté serveur.
+Un accord ne garantit pas l’accès réel. Le pare-feu, un contrôle d’identité ou une réponse différente selon l’agent peuvent intervenir. Les signaux distincts des directives `Allow` et `Disallow` sortent du périmètre. Avant toute modification, vérifier la politique d’accès et les journaux côté serveur.
 
 ## Preuves sur la page
 

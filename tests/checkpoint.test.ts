@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { pending } from '../src/checkpoint.ts'
 import { crawlWithTransport, type Transport } from '../src/crawler.ts'
+import { isCrawl } from '../src/snapshot.ts'
 import type { Server } from '../src/types.ts'
 
 const seed = 'https://reprise.test/'
@@ -153,6 +154,28 @@ test('parameter changes and an altered frontier cannot trigger requests on resum
   }
   await assert.rejects(crawlWithTransport(seed, transport, { checkpoint }), /invalide/)
   assert.deepEqual(calls, [])
+})
+
+test('une reprise garde le début de la visite, sans l’inventer pour un ancien crawl', async (t) => {
+  for (const known of [true, false]) {
+    const checkpoint = pathFor(t)
+    await suspend(checkpoint)
+    const db = new DatabaseSync(checkpoint)
+    const { started } = db.prepare('SELECT started FROM session').get()!
+    assert.equal(typeof started, 'string')
+    if (!known) db.exec('ALTER TABLE session DROP COLUMN started')
+    db.close()
+    await new Promise((next) => setTimeout(next, 5))
+    const data = await crawlWithTransport(seed, site, { checkpoint })
+    assert.equal(data.started, known ? started : undefined)
+    assert.equal('started' in data, known)
+    assert.ok(data.created! > String(started))
+    // Relire une visite finie rend les mêmes dates.
+    const again = await crawlWithTransport(seed, site, { checkpoint })
+    assert.deepEqual([again.started, again.created], [data.started, data.created])
+    assert.ok(isCrawl(data))
+    assert.ok(!isCrawl({ ...data, started: 'hier' }))
+  }
 })
 
 test('un crawl commencé par une autre version reste visible, sans pouvoir reprendre', async (t) => {

@@ -4,6 +4,7 @@ import * as https from 'node:https'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { getCACertificates } from 'node:tls'
 import { lookupIn } from './address.ts'
+import tables from './audit-tables.json' with { type: 'json' }
 import { rulesVersion } from './checkpoint.ts'
 import {
   checkEncoding,
@@ -19,6 +20,12 @@ import type { Network } from './types.ts'
 import { mapping } from './urls.ts'
 
 export const bot = 'SillageBot'
+const agents = {
+  computer: bot + '/' + rulesVersion,
+  /** Celui d’un téléphone, comme le robot mobile de Google. Il annonce aussi Sillage. */
+  mobile: `${tables.mobileAgent} (compatible; ${bot}/${rulesVersion})`,
+}
+export const mobileAgent = agents.mobile
 
 // ms mesure l’attente des en-têtes. Une simulation n’a aucun délai réel à déclarer.
 type Reply<T> = {
@@ -40,9 +47,9 @@ export type Transport<T = string> = (
 export type RawTransport = Transport<string | Uint8Array>
 /**
  * script nourrit le rendu JavaScript. file ne sert qu’à lire les en-têtes d’une image, d’une
- * feuille de style ou d’un script.
+ * feuille de style ou d’un script. link ne lit que la réponse d’un autre site.
  */
-type Kind = 'html' | 'resource' | 'script' | 'sitemap' | 'file'
+export type Kind = 'html' | 'resource' | 'script' | 'sitemap' | 'file' | 'link'
 
 // En développement, un module garde souvent sa carte source. react-dom dépasse alors 3 Mio.
 const sizeLimit = (kind: Kind, network: Network) =>
@@ -88,6 +95,10 @@ async function receive(
   ms: number,
 ): Promise<Reply<Uint8Array>> {
   const status = res.statusCode ?? 0
+  if (kind === 'link') {
+    res.destroy()
+    return { status, headers: { location: res.headers.location }, ms }
+  }
   const headers: Record<string, string> = {}
   for (const key of kind === 'file' ? keptForFiles : kept) headers[key] = String(res.headers[key] ?? '')
   if (kind === 'file') {
@@ -132,7 +143,7 @@ function certificates(network: Network) {
 }
 
 const fetchFrom =
-  (network: Network) =>
+  (network: Network, identity: Headers) =>
   (url: string, signal: AbortSignal, kind: Kind, headers?: Headers): Promise<Reply<Uint8Array>> => {
     const secure = url.startsWith('https:')
     const gzip =
@@ -145,7 +156,7 @@ const fetchFrom =
       lookup: lookupIn(network),
       headers: {
         ...headers,
-        'User-Agent': bot + '/' + rulesVersion,
+        ...identity,
         'Accept-Encoding': gzip ? 'gzip, identity' : 'identity',
       },
       ...(secure ? certificates(network) : {}),
@@ -232,14 +243,22 @@ type Options = {
   links?: ReturnType<typeof mapping>
   /** Attente d’un serveur qui redémarre, en millisecondes. */
   restart?: number
+  /** Se présenter comme un téléphone. */
+  mobile?: boolean
+  /** identifiant:mot de passe. Il ne part que vers les adresses de trusted, sans être conservé. */
+  login?: string
   /** Simulation. Elle reçoit toutes les requêtes, robots.txt compris. */
   fixture?: RawTransport
 }
 
 export function transport(options: Options) {
   const { trusted, reasons, signal, network = 'public', links = mapping(''), fixture } = options
-  const { restart = restartTime } = options
-  const send = fixture ?? fetchFrom(network)
+  const { restart = restartTime, mobile, login } = options
+  const identity = {
+    'User-Agent': mobile ? agents.mobile : agents.computer,
+    ...(login ? { Authorization: 'Basic ' + Buffer.from(login).toString('base64') } : {}),
+  }
+  const send = fixture ?? fetchFrom(network, identity)
   // Sur cet ordinateur, rien à ménager. La première compilation d’une page peut être longue.
   const local = network === 'local'
   let delay = local ? 0 : 500
@@ -341,6 +360,7 @@ export function transport(options: Options) {
     read,
     readDocument: (url: string) => request(url, 'sitemap'),
     readFile: (url: string) => request(url, 'file'),
+    readLink: (url: string) => request(url, 'link'),
     setDelay: (value: number) => {
       delay = Math.max(delay, value)
     },

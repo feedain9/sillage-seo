@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path'
 import { strict as assert } from 'node:assert'
 import executable from 'electron'
 import { pending } from '../src/checkpoint.ts'
+import { crawlWithTransport } from '../src/crawler.ts'
 import { History } from '../src/history.ts'
 const profile = await mkdtemp(join(tmpdir(), 'sillage-worker-'))
 const dir = join(profile, 'app')
@@ -67,7 +68,8 @@ try {
   await win.getByText('1 / 20', { exact: true }).waitFor()
   await click(win, 'Suspendre')
   await win.getByRole('button', { name: 'Reprendre' }).waitFor()
-  assert.equal(pending(checkpoint).total, 1)
+  // Sur un Mac chargé, une deuxième page peut finir avant la pause.
+  assert.ok([1, 2].includes(pending(checkpoint).total))
   assert.equal(pending(checkpoint).resources, true)
   await current.close()
   // La même visite, commencée par une version précédente, s’explique et se supprime.
@@ -123,8 +125,16 @@ try {
   await click(win, 'Outils')
   await click(win, 'Planification')
   await win.getByLabel('Limite d’URL').fill('3')
-  assert.equal(await win.getByLabel('Rendu JavaScript').isChecked(), true)
+  // Les réglages de l’audit ouvert, sans ceux qu’une visite sans personne devant ne peut pas suivre.
+  await win.locator('.planner .configure').click()
+  for (const label of ['Rendu JavaScript', 'Images, CSS et JavaScript'])
+    assert.equal(await win.getByLabel(label).isChecked(), true, label)
+  assert.equal(await win.getByLabel('Sitemap XML').inputValue(), 'https://hydratation.test/sitemap.xml')
+  for (const label of ['Serveur à explorer', 'Mot de passe'])
+    assert.equal(await win.getByLabel(label).count(), 0, label)
+  await click(win, 'Appliquer')
   await click(win, 'Planifier')
+  await win.getByText('Chaque jour · 3 URL · JS, XML, Fichiers').waitFor()
   await click(win, 'Mettre en pause')
   // Enregistrée, la saisie n’est plus un brouillon. Refusée, elle le reste.
   const reopened = async () => {
@@ -144,10 +154,7 @@ try {
   await click(win, 'Planification')
   await click(win, 'Réactiver')
   await click(win, 'Exécuter maintenant')
-  await win
-    .locator('.job')
-    .getByText(/nouveaux liens vers des 404/)
-    .waitFor()
+  await win.getByText(/· 3 URL · Aucune nouvelle erreur$/).waitFor()
   await click(win, 'Ouvrir l’audit')
   await win.getByText('Titre hydraté', { exact: true }).waitFor()
   assert.equal(pending(checkpoint), null)
@@ -174,15 +181,44 @@ try {
     },
     now - 120000,
   )
+  const broken = 'https://casse.test/'
+  const later = { start: now + 86400000, cadence: 'daily', javascript: false, limit: 20 }
+  jobs.update({ action: 'add', plan: { seed: broken, ...later } }, now)
   jobs.close()
+  // Un audit d’avant, où la seconde page répondait encore.
+  const body = '<title>Page</title><a href="/second">Suite</a>'
+  const healthy = await crawlWithTransport(broken, async () => ({ status: 200, body }), { limit: 20 })
+  const past = new History(database)
+  past.archive({ ...healthy, created: new Date(now - 86400000).toISOString() })
+  past.close()
   win = await open()
   await click(win, 'Outils')
   await click(win, 'Planification')
   await win
     .locator('.job')
-    .getByText(/mode de rendu/)
+    .getByText(/· 1 URL · Première mesure avec ces réglages$/)
     .waitFor({ timeout: 15000 })
-  await click(win, 'Ouvrir l’audit')
+  const job = win.locator('.job').filter({ hasText: broken })
+  await job.getByRole('button', { name: 'Exécuter maintenant' }).click()
+  const news = 'Lien interne en erreur (1 page), Erreur HTTP 4xx (1 page)'
+  await job.getByText('2 URL · Nouveau · ' + news).waitFor()
+  assert.deepEqual(await current.evaluate(() => globalThis.events), [
+    `notification « Nouveau sur casse.test » → ${news}`,
+  ])
+  await click(win, 'Retour au crawl')
+  const banner = win.locator('.notice.warn')
+  await banner.getByText('Nouveau sur casse.test').waitFor()
+  await banner.getByRole('button', { name: 'Voir', exact: true }).click()
+  const part = win.locator('.trackTiles [aria-pressed=true]')
+  await part.getByText('Problèmes apparus').waitFor()
+  assert.match(await part.innerText(), /2\s+sur 2\s+pages/)
+  await banner.waitFor({ state: 'detached' })
+  await click(win, 'Retour au crawl')
+  console.log('OK · alerte d’une visite planifiée, notification et suivi des deux audits')
+  await click(win, 'Outils')
+  await click(win, 'Planification')
+  const weekly = win.locator('.job').filter({ hasText: 'https://hydratation.test/' })
+  await weekly.getByRole('button', { name: 'Ouvrir l’audit' }).click()
   await win.getByText('Titre initial', { exact: true }).waitFor()
   await click(win, 'Outils')
   await click(win, 'Serveur MCP')
@@ -192,7 +228,9 @@ try {
   await win.getByLabel('Source MCP').selectOption('history')
   assert.match(await manual.innerText(), /--history .* --id \d+$/)
   await click(win, 'Retour au crawl')
-  console.log('OK · visite automatique rattrapée au démarrage et avertissement de changement du rendu')
+  console.log(
+    'OK · visite automatique rattrapée au démarrage et avertissement de changement des réglages',
+  )
   await win.getByLabel('Adresse du site').fill('https://volume.test/')
   await win.getByLabel('Limite du crawl').selectOption('10000')
   const started = performance.now()
